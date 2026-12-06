@@ -392,6 +392,10 @@ function circParams(path) {
     // veins behind a longer junction keep the AR and return it as a small wave:
     // the normal S peaks at ~0.25 of the cycle, any earlier forward peak <= 0.5 S.)
     Csv: 2.08, CsvMin: 0.3, svLink: 0.585,
+    // Lsv: inertance of the blood column in the caval junction (mmHg s2/mL; 0: none,
+    // the junction is the plain resistance above — every case but tamponade, whose
+    // block explains it)
+    Lsv: 0,
   };
   // graded severity (mild/moderate/severe) for valve lesions; default severe so
   // presets that set only the flag keep their original "severe by design" behaviour.
@@ -545,7 +549,12 @@ function circParams(path) {
     // pericardial constraint, filling is a short E (the ventricle soon full) and
     // a preserved A from both atria — in each respiratory phase — instead of one
     // wave fused across the short diastole
-    Object.assign(p, { TR: 0.105, TRrv: 0.047, aAt: 0.913, aW: 0.038, raW: 0.0225, raLead: -0.014 });
+    // (review 13, MOT-2: the RA booster rises as briefly as before, raW, peaks ~3 ms
+    // after the LA's, raLead, and relaxes over about twice that, raW2; see
+    // rightHeartParams. A relaxation slower still, 0.08, held the emptied atrium
+    // below its unstressed volume at the QRS, and the drawn inversion then closed
+    // the RA lumen under the free wall.)
+    Object.assign(p, { TR: 0.105, TRrv: 0.047, aAt: 0.913, aW: 0.038, raW: 0.02, raW2: 0.045, raLead: -0.0054 });
     // and the LV contracts harder (inotropy): the small, underfilled LV stays
     // hyperdynamic, LVEF ~57 % (not the borderline-low EF of a normal LV that
     // fills to only ~65 mL)
@@ -675,10 +684,32 @@ function rightHeartParams(path, g) {
     // A slightly stiffer RV (Ermin 0.018) ends the short E sooner and the RA
     // booster (aRa 4.8) is retuned to the larger atrial preload the descent leaves:
     // tricuspid A/E ~0.9-0.95, the A 7-13 % above the E-wave trough.)
-    Object.assign(r, { Ppc: 14, Kpc: 0.125, Era: 0.123, V0ra: 11.6, Ermin: 0.018, V0rv: 20, laOff: 3.7, respLa: 0.58, septShift: 0.33, V0la: 15, aWave: 9.4, aRa: 4.8,
-      raDesc: 10, Rsv: 0.009 });
-    // (vr: the venous return, up in inspiration as the pleural pressure falls)
-    if (path.resp === 'insp') r.vr = 1.47;
+    // (review 13, MOT-2: the caval junction also carries the inertia of its blood
+    // column, Lsv. The plethoric cavae are stiff — no soft segment takes up the
+    // atrial kick — so the kick has to move the whole column, which a contraction
+    // of 10-20 ms cannot: the 16-ms reversal spikes and the forward rebounds that
+    // drew vertical streaks before each QRS on the hepatic-vein strip are gone.
+    // What reverses the flow now is the atrium's own filling. The RA fills while
+    // the ventricles eject (the only time the tamponaded heart's volume falls: the
+    // S wave, ~0.4-0.5 m/s), the constrained RV takes part of that in its short E,
+    // and the rest returns to the cavae through the low junction resistance (Rsv
+    // 0.005, was 0.009): a smooth diastolic reversal of ~0.14 m/s over ~80 ms, every
+    // wave slower than 25 mL/s per 4 ms. For that the RA is more compliant (Era
+    // 0.083, was 0.123) inside a slightly stiffer sac (Kpc 0.143), with a weaker
+    // booster (aRa 3.06) whose relaxation is slower than its rise (circParams raW2).
+    // Tricuspid A/E 0.74 in expiration and 0.94 in inspiration, the A 9-22 % above
+    // the E-wave trough; the mitral E falls ~29 % and the tricuspid E rises ~44 %
+    // in inspiration; pulsus ~28 mmHg.
+    // Still open: the reversal is as large in inspiration as in expiration. Each
+    // breath is its own steady state, so the expiratory fall in venous return is a
+    // shift of the mean by ~50 mL/s, small against the ~±150 mL/s the RA exchanges
+    // with the cavae in a beat; and a reversal twice the normal AR needs slopes
+    // above 25 mL/s per 4 ms in inspiration.)
+    Object.assign(r, { Ppc: 14, Kpc: 0.1426, Era: 0.0834, V0ra: 11.59, Ermin: 0.018, V0rv: 20, laOff: 3.7, respLa: 0.58, septShift: 0.33, V0la: 15, aWave: 9.4, aRa: 3.061,
+      raDesc: 8.601, Rsv: 0.005, Lsv: 0.0004017 });
+    // (vr: the venous return, up in inspiration as the pleural pressure falls;
+    // 1.52, was 1.47, with the retuned atrium: RVEDV 104 mL in inspiration as before)
+    if (path.resp === 'insp') r.vr = 1.52;
     if (path.resp === 'exp') r.vr = 0.75;
   }
   return r;
@@ -753,6 +784,7 @@ function simulate(path) {
   // the vein pressure and its compliance (set each cycle from the mean RAP)
   const RsvJ = p.Rsv * p.svLink, RsvU = p.Rsv - RsvJ;
   let Pcv = Psv - RsvU * qvrTarget, Ccv = p.Csv;
+  let QvrI = qvrTarget;   // the inertial caval flow (Lsv)
   let ppaSum = 0, ppaMean = Ppa, pulseSum = 0, pulseMean = 0;
   let vtotSum = 0, vtotMean = Vlv + Vla + Vrv + Vra;
   // pulmonary wave reflection: coefficient and round-trip delay (see circParams)
@@ -879,9 +911,20 @@ function simulate(path) {
       // caval inflow (phasic) through the compliant central veins: the vein
       // pressure is updated semi-implicitly (stable at any compliance; a stiff
       // vein, Ccv -> 0, is the plain resistance Rsv)
+      // (Lsv > 0: the junction also carries the inertia of its blood column, so the
+      // caval flow follows the vein-to-atrium pressure difference with a lag,
+      // L dQ/dt = Pcv - Pra - RsvJ Q, semi-implicit like the valve inflows; the vein
+      // is then filled from upstream and drained by that flow)
       const kcv = dt / Ccv;
-      Pcv = (Pcv + kcv * (Psv / RsvU + Pra / RsvJ)) / (1 + kcv * (1 / RsvU + 1 / RsvJ));
-      const Qvr = (Pcv - Pra) / RsvJ;
+      let Qvr;
+      if (p.Lsv > 0) {
+        QvrI = (QvrI + dt / p.Lsv * (Pcv - Pra)) / (1 + dt * RsvJ / p.Lsv);
+        Pcv = (Pcv + kcv * (Psv / RsvU - QvrI)) / (1 + kcv / RsvU);
+        Qvr = QvrI;
+      } else {
+        Pcv = (Pcv + kcv * (Psv / RsvU + Pra / RsvJ)) / (1 + kcv * (1 / RsvU + 1 / RsvJ));
+        Qvr = (Pcv - Pra) / RsvJ;
+      }
       praSum += Pra; ppaSum += Ppa;
       const Qlung = (Ppa - Pla) / p.Rpvr;                 // through the pulmonary bed
       const dPasd = p.asdA ? Pla - Pra : 0, dPvsd = p.vsdA ? Plv - Prv : 0;

@@ -5536,16 +5536,15 @@ SECTION = 'Pathology';
   for (const [nm, bs] of [['normal', [hn]], ['severe TR', [htr]], ['PH', hvBeats(PATHS.phtn)], ['severe DCM', hvBeats(PATHS.dcm)], ['tamponade', ht]]) {
     check(g, `${nm} HV PW: peak reversal velocity (all beats)`, Math.max(...bs.map((b) => Math.max(b.Srev, b.Drev, b.AR))), [0, 0.8], 'm/s', bs.map((b) => `S ${b.S.toFixed(2)} D ${b.D.toFixed(2)} rev ${Math.max(b.Srev, b.Drev, b.AR).toFixed(2)}`).join('; '));
   }
-  // KNOWN-FAIL (open after the tamponade retune on the merged model): the
-  // expiratory hepatic-vein reversal comes from the RA kick alone and is about
-  // the size of the normal AR (~0.13 m/s). A kick strong enough to double it
-  // (an a wave ~2.5 mmHg above the mean RAP against the stiff, plethoric veins)
-  // makes the tricuspid A exceed the E in both respiratory phases, which the
-  // QtvA / QtvE rows forbid; the model has no separate mechanism for the
-  // expiratory diastolic reversal (the expiratory fall in venous return is a
-  // steady state here, not a transient).
+  // KNOWN-FAIL (open; review 13 moved it from 1.21 to 1.30 x the normal AR). The
+  // reversal is now the RA's diastolic return to the cavae (a smooth ~80 ms wave,
+  // the Circulation block's tamponade rows) instead of a 16-ms atrial spike, but
+  // it is the same in each breath: every breath is a steady state here, so the
+  // expiratory fall in venous return is a small shift of the mean, not the
+  // transient that empties the right heart; and a wave twice the normal AR needs
+  // caval slopes above the 25 mL/s per 4 ms of the smoothness rows in inspiration.
   KNOWN = true;
-  check(g, 'tamponade HV: expiratory diastolic reversal peak / normal', hn.AR > 0 ? ht[0].diaRev / hn.AR : null, [2, 10], '', `open: the RA kick alone, see comment; exp ${ht[0].diaRev.toFixed(2)} vs normal AR ${hn.AR.toFixed(2)} m/s`);
+  check(g, 'tamponade HV: expiratory diastolic reversal peak / normal', hn.AR > 0 ? ht[0].diaRev / hn.AR : null, [2, 10], '', `open: per-breath steady states, the reversal is not expiratory, see comment; exp ${ht[0].diaRev.toFixed(2)} vs normal AR ${hn.AR.toFixed(2)} m/s`);
   KNOWN = false;
   // the giant RA c-v wave of severe TR reverses systolic caval flow (the TR
   // right-atrial retune of the right-heart work item)
@@ -6057,16 +6056,15 @@ SECTION = 'Pathology';
       let dq = 0; for (let i = 0; i < C.N; i++) dq = Math.max(dq, Math.abs(C.T[(i + st) % C.N].Qvr - C.T[i].Qvr));
       let pk = 0; for (const x of C.T) if (x.ph >= 0.45) pk = Math.max(pk, -x.Qvr);
       let nh = 0; for (const x of C.T) if (x.ph >= 0.45 && -x.Qvr > pk / 2) nh++;
-      // (KNOWN where the retune stops short — b262fd2: 16 / 14 ms and 48 / 98 mL/s. The plethoric, stiff cavae
-      // are a plain low resistance, so the caval flow copies the RA pressure wave: a reversal of >= 40 ms needs an
-      // atrial contraction that lasts through the QRS, which moves the RA inversion onset past phase 1.0 (the
-      // onset rows) or, timed earlier, fuses the tricuspid A into the E at 110 bpm (the A/E and A-above-trough rows))
+      // (b262fd2: 16 / 14 ms and 48 / 98 mL/s — the plethoric, stiff cavae were a plain low resistance, so the
+      // caval flow copied the brief RA kick. With the inertia of the caval column, hemodynamics.js Lsv, the kick
+      // no longer reverses the flow; the reversal is the RA's diastolic return, ~80 ms wide.)
       const fw = pk > 5 ? nh * C.dt : null;
-      KNOWN = !(fw >= 40);
-      check(g, `tamponade ${r}: caval diastolic reversal, full width at half maximum`, fw, [40, 150], 'ms', `${KNOWN ? 'open: RA kick widened as far as the inversion-onset and A/E rows allow; ' : ''}peak ${pk.toFixed(0)} mL/s`);
-      KNOWN = !(dq <= 25);
-      check(g, `tamponade ${r}: largest change of the caval flow between 4-ms samples`, dq, [0, 25], 'mL/s', KNOWN ? 'open: as the width row above' : '');
-      KNOWN = false;
+      check(g, `tamponade ${r}: caval diastolic reversal, full width at half maximum`, fw, [40, 150], 'ms', `peak ${pk.toFixed(0)} mL/s`);
+      check(g, `tamponade ${r}: largest change of the caval flow between 4-ms samples`, dq, [0, 25], 'mL/s');
+      // and the atrial relaxation throws no forward surge before contraction (b262fd2: 0.33 / 0.79 of S)
+      let S = 0, pre = 0; for (const x of C.T) { if (x.ph >= 0.075 && x.ph < 0.45) S = Math.max(S, x.Qvr); if (x.ph >= 0.8) pre = Math.max(pre, x.Qvr); }
+      check(g, `tamponade ${r}: largest forward caval wave after phase 0.8 / S`, S > 0 ? pre / S : null, [0, 0.4], '', `S ${S.toFixed(0)}, late-diastolic ${pre.toFixed(0)} mL/s`);
     }
   }
 
