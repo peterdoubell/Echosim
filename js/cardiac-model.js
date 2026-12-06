@@ -332,9 +332,11 @@ const K_AO = 1.56;                    // peak/mean profile factor (peak ≈ k·m
 // the solved right heart (hemodynamics.js): ~4.3 in pulmonary hypertension (high
 // PVR), ~3.4 in severe MS (PA pressure riding on the LA pressure), and LOWER in
 // isolated severe TR (~2.5), its gradient blunted by the large RA v-wave.
+// (review 13, PAT-6: any case whose circulation carries a regurgitant orifice —
+// the trivial TR of the dilated right heart of an ASD — has a measurable jet)
 export function trPeak(path = {}) {
-  const RH = rightHeartLoad(path);
-  return path.tr || RH.msPH ? hemoSummary(path).trVmax : 0;
+  const RH = rightHeartLoad(path), s = hemoSummary(path);
+  return path.tr || RH.msPH || s.Atr > 0 ? s.trVmax : 0;
 }
 // TR jet envelope (0..1) on the right heart's clock: holosystolic (TV closure at
 // the QRS to TV opening ~0.50). With pressure overload it is the rounded,
@@ -415,9 +417,21 @@ function hemoFrame(hd, path, rvd0, phaseRV) {
   // peaking and triangular when torrential TR equalises RV and RA pressures).
   // (second guard, review 12 PHY-1: never while forward flow crosses the valve)
   const vMR = hd.Qmr > 0 && !(hd.Qmv > 0) ? Math.sqrt(Math.max(0, hd.Plv - hd.Pla) / 4) : 0;
-  const ejTr = vTRPeak > 0 ? trEnvelope(phaseRV != null ? phaseRV : hd.phase, path) : 0;
-  // (no TR jet while forward flow still crosses the open tricuspid valve)
-  const vTR = hd.Qtv > 0.5 ? 0 : vTRPeak * ejTr;
+  // TR (review 13, MOT-7): likewise Bernoulli on the solved RV-RA pressure drop
+  // while the circulation carries regurgitant flow through the shut valve, so the
+  // jet lasts from tricuspid closure to opening, through both isovolumic periods
+  // (RIMP from the TR jet = RIMP from the inflow), and its shape is the gradient's:
+  // rounded with pressure overload, early-peaking and triangular as the giant v
+  // wave of torrential TR equalises the pressures. (trEnvelope on the RV clock is
+  // kept only for a path with a peak but no solved regurgitant flow.)
+  // (the jet runs whenever the shut valve sees a positive RV-RA difference: in
+  // this lumped model the A-wave momentum shuts the valve ~45 ms before the RV
+  // contracts, and the regurgitant orifice leaks from that closure)
+  const solvedTr = (s.QtrMax || 0) > 0;
+  const vTR = vTRPeak <= 0 || hd.Qtv > 0.5 ? 0
+    : solvedTr ? (hd.Qtr > 0.5 || hd.Prv > hd.Pra ? Math.sqrt(Math.max(0, hd.Prv - hd.Pra) / 4) : 0)
+      : vTRPeak * trEnvelope(phaseRV != null ? phaseRV : hd.phase, path);
+  const ejTr = vTRPeak > 0 ? clamp(vTR / vTRPeak, 0, 1) : 0;
   return {
     Plv: hd.Plv, Pao: hd.Pao, Vlv: hd.Vlv, Pla: hd.Pla,
     Qao: hd.Qao, Qmv: hd.Qmv, Qmr: hd.Qmr, rho: hd.rho, kv: hd.kv,

@@ -147,9 +147,11 @@ function activation(tau, tr = TR, tc = TC) {
 // just as the ventricle contracts (mitral closure at the QRS, T1 ~25 ms later);
 // wrap-safe so its tail continues across tau = 0. It raises the LA elastance, so
 // the a-wave and the A wave come out of the LA volume it holds.
-function atrialAct(tau, at = 0.905, w = 0.045) {
+// w2 (optional): the width after the peak (the relaxation), when it differs from
+// the rise's (the right atrium, rightHeartParams raW2)
+function atrialAct(tau, at = 0.905, w = 0.045, w2 = w) {
   let dd = tau - at; dd -= Math.round(dd);
-  const d = dd / w;
+  const d = dd / (dd > 0 ? w2 : w);
   return Math.exp(-d * d);
 }
 
@@ -500,7 +502,7 @@ function circParams(path) {
   if (s !== 1) {
     p.TC *= s; p.TR *= s; p.TCrv *= s; p.TRrv *= s;
     p.rvDelay *= s * s;                                  // conduction: constant in seconds
-    p.aAt = 1 - (1 - p.aAt) * s; p.aW *= s; p.raW *= s;
+    p.aAt = 1 - (1 - p.aAt) * s; p.aW *= s; p.raW *= s; if (p.raW2) p.raW2 *= s;
     p.raLead = (p.raLead != null ? p.raLead : RV_TIMING.raLead) * s;
     // the filling waves keep pace: the E wave's time course (acceleration and
     // deceleration, the heart-rate-corrected DT/sqrt(RR)) is set by the inflow
@@ -560,7 +562,10 @@ function rightHeartParams(path, g) {
   })[dcmSeverityOf(path)]);
   // (ASD: a vigorous RA kick ~30 ms ahead of the LA's opens the dip in the L->R
   // flow; the volume-loaded atria contract a little later in diastole)
-  if (path.asd) Object.assign(r, { Ermin: 0.02, V0rv: 60, Era: 0.1, V0ra: 25, aRa: 3, aAt: 0.915, raLead: 0.035 });
+  // (review 13, PAT-6: the dilated annulus of the volume-loaded right heart leaks a
+  // trivial TR, Atr 0.03 cm2, whose jet carries the raised RV systolic pressure —
+  // the PASP the learner measures)
+  if (path.asd) Object.assign(r, { Ermin: 0.02, V0rv: 60, Era: 0.1, V0ra: 25, aRa: 3, aAt: 0.915, raLead: 0.035, Atr: 0.03 });
   if (path.tamponade) {
     // (review 12, MOT-9: at its sinus tachycardia the RA keeps ~20-30 mL into late
     // diastole — a compliant atrium over a larger unstressed volume — so both atria
@@ -614,7 +619,10 @@ const orifice = (A, dP) => (A > 0 ? A * 50 * dP / Math.sqrt(Math.abs(dP) + 0.05)
 // Mitral valve area (cm^2) per grade: the ONE area the leaflet geometry (planimetry)
 // is drawn to. circParams' Rmv/Pla0 are tuned so the Hakki area of the solved
 // circulation agrees with it (verify-anatomy checks this).
-export const MS_AREA = { mild: 1.8, moderate: 1.3, severe: 0.95 };
+// (review 13, PAT-8: severe 0.85, not 0.95, so the teaching case sits clearly
+// below the 1.0 cm2 severe cut-off by every method — the Hakki area ~0.90, the
+// pressure half-time ~250 ms (220/PHT ~0.88) and planimetry — instead of on it)
+export const MS_AREA = { mild: 1.8, moderate: 1.3, severe: 0.85 };
 
 // Normalise a pathology's severity grade to 'mild' | 'moderate' | 'severe'.
 // Default 'severe' preserves the original single-severity presets.
@@ -650,6 +658,9 @@ function simulate(path) {
   // pulmonary-valve flows, and the systemic venous pressure that feeds the RA
   let Vrv = 140, Vra = 45, Ppa = 14, Qtv = 0, Qpa = 0;
   let rvEdvPrev = 140, rvEdvRun = 0;  // last cycle's RV EDV (tricuspid annular-descent reference)
+  // the RA descent's diastolic return (raDescRet): the capacity held at tricuspid
+  // opening, and the time since (cycle fractions); rvSys: the RV has contracted
+  let descHold = 0, tSinceTvo = 1, rvSys = false;
   let qsysSum = 0, qvrTarget = 85 * p.vr, praSum = 0, Psv = 4 + p.Ppc + p.Rsv * qvrTarget;
   // compliant central veins (see circParams): junction / upstream resistances,
   // the vein pressure and its compliance (set each cycle from the mean RAP)
@@ -717,8 +728,16 @@ function simulate(path) {
       // (descRa: the tricuspid annulus descends as the RV ejects and enlarges the
       // RA, the x-descent; it follows the RV volume, so it runs on the RV's clock)
       if (Vrv > rvEdvRun) rvEdvRun = Vrv;
-      const descRa = p.raDesc ? p.raDesc * Math.max(0, 1 - Math.pow(Math.min(1, Vrv / rvEdvPrev), 0.24)) / descNorm : 0;
-      const Pra = p.Era * (1 + p.aRa * atrialAct(tau, p.aAt - (p.raLead != null ? p.raLead : RV_TIMING.raLead), p.raW)) * (Vra - p.V0ra - descRa) + Ppc;
+      let descRa = p.raDesc ? p.raDesc * Math.max(0, 1 - Math.pow(Math.min(1, Vrv / rvEdvPrev), 0.24)) / descNorm : 0;
+      // (after tricuspid opening the annulus returns on its own, slower clock: the
+      // capacity the descent opened is held, then released over raDescRet, so the RA
+      // empties into the filling RV — the y descent — instead of being squeezed
+      // back to its end-diastolic capacity as fast as the RV refills)
+      if (p.raDescRet && descHold > 0) {
+        const [t0, t1, fe = 0, te = 0.1] = p.raDescRet, ss = (u) => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
+        descRa = Math.max(descRa, descHold * (1 - fe * ss(tSinceTvo / te) - (1 - fe) * ss((tSinceTvo - t0) / (t1 - t0))));
+      }
+      const Pra = p.Era * (1 + p.aRa * atrialAct(tau, p.aAt - (p.raLead != null ? p.raLead : RV_TIMING.raLead), p.raW, p.raW2 || p.raW)) * (Vra - p.V0ra - descRa) + Ppc;
       // mitral valve: a diode with resistance AND inertance (semi-implicit, like
       // the aortic outflow below); it opens when LA > LV and shuts as the
       // forward flow decelerates to zero
@@ -730,6 +749,9 @@ function simulate(path) {
         Qtv = (Qtv + dt / p.Ltv * (Pra - Prv)) / (1 + dt * p.Rtv / p.Ltv);
         if (Qtv < 0) Qtv = 0;
       }
+      tSinceTvo += 1 / STEPS;
+      if (aR > 0.5) rvSys = true;
+      else if (rvSys && Qtv > 0) { rvSys = false; descHold = descRa; tSinceTvo = 0; }   // tricuspid opening
       // pulmonary-vein inflow (bidirectional: atrial systole pushes a little back)
       // (the RV's systolic pulse reaches the veins through the pulmonary bed: a
       // share kPv of the PA systolic pressure rise rides on the venous pressure,
@@ -995,7 +1017,12 @@ function inflowMetrics(tr, tw = TW_REF) {
   let pht = cross(Math.SQRT1_2);
   if (pht != null) pht -= tE;
   else {
-    const qA = Q[iAon - 1], tA = (iAon - 1) * dtS;
+    // (review 13, PAT-8: the slope of the ski slope itself, from the E peak to its
+    // lowest point before the A wave; the flow at a fixed phase was read on the
+    // A wave's upstroke in severe MS, which flattened the slope)
+    let iM = iE + 1;
+    for (let i = iE + 1; i < iAon; i++) if (Q[i] < Q[iM]) iM = i;
+    const qA = Q[iM], tA = iM * dtS;
     pht = E > qA ? (tA - tE) * (1 - Math.SQRT1_2) * E / (E - qA) : null;
   }
   // diastasis: the flow nadir between the E and A waves (up to the A-wave upstroke)
