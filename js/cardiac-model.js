@@ -2302,6 +2302,17 @@ export function velocityAt(px, py, pz, G, path = {}, flowMask = 0) {
       tSpeed, FLOW.TRICUSPID_IN, false);
     const vAnnT = H.vTv != null ? H.vTv : 0.55 * H.ejTv;   // RA-side convergence, as for the mitral
     if (tAlong < 0 && vAnnT > 0.02 && !inLV && !inLA && !inAo && iasSide(px, py, pz) > 0) {
+      // (review 13, MOT-4: the annulus recoils ~1 cm toward the base through the E
+      // wave, so a PW gate fixed at the open leaflets' tips lies a few mm on the
+      // atrial side of the valve at tricuspid opening. The stream therefore begins
+      // in the annular mouth: over the last 8 mm before the valve plane it already
+      // runs along the inflow axis across the stream's width, its speed rising
+      // toward the plane as 0.6 / (z + 0.6 cm) — the on-axis value of the
+      // convergence below — so the E upstroke on the trace is continuous as the
+      // valve passes over the gate, not a step from the weaker off-axis convergence
+      // value to the core speed.)
+      if (tAlong > -0.8) considerFlow(true, AX_TRICUSPID_IN[0], AX_TRICUSPID_IN[1], AX_TRICUSPID_IN[2],
+        vAnnT * inflowShape(tPerp, 1.35, 0) * 0.6 / (0.6 - tAlong) * Math.min(1, (0.8 + tAlong) / 0.3), FLOW.TRICUSPID_IN, false);
       const dO = Math.hypot(px - cT[0], py - cT[1], pz - cT[2]);
       if (dO < 2.2 && dO > 1e-3) {
         const k = 0.6 / dO;

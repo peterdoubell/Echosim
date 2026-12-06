@@ -6030,6 +6030,26 @@ SECTION = 'Pathology';
     check(g, 'normal tricuspid inflow: deceleration time', tn ? tn.DT : null, [120, 229], 'ms');
     check(g, 'normal tricuspid inflow: E/A', tn ? tn.EA : null, [0.8, 2.1], '', tn ? `E ${tn.E.toFixed(0)}, A ${tn.A.toFixed(0)} mL/s` : '');
     check(g, 'PH tricuspid inflow: E/A (impaired RV relaxation)', tp ? tp.EA : null, [0.2, 0.8], '');
+    // the PW trace at the leaflet tips, as the learner measures it: the antegrade E (toward the apical probe), and
+    // the largest rise between adjacent columns on its upstroke, from valve opening to the peak. (The gate is fixed
+    // in space while the annulus recoils ~1 cm through the E wave: at opening it lies a few mm on the atrial side of
+    // the valve, and the trace must stay continuous as the valve passes over it.) Severe TR: the regurgitant volume
+    // returns through the dilated annulus on the steep y descent of the giant v wave, a tall E above 1 m/s.
+    {
+      const tipsE = (p, V) => {
+        const sp = renderDoppler(V, 0.2, p, { color: false, site: 'tvTips' }).spec, n = sp.cols;
+        let E = 0, cE = -1;
+        for (let c = Math.round(0.45 * n); c < 0.78 * n; c++) if (sp.vs[c] > E) { E = sp.vs[c]; cE = c; }
+        let step = 0;
+        for (let c = Math.round(0.45 * n) + 1; c <= cE; c++) if (sp.vs[c - 1] >= 0) step = Math.max(step, sp.vs[c] - sp.vs[c - 1]);
+        return { E, step: E > 0 ? step / E : null, n };
+      };
+      const eT = tipsE(PATHS.tr, 'A4C'), eTr = tipsE(PATHS.tr, 'RVIT'), eN = tipsE(PATHS.normal, 'A4C'), eNr = tipsE(PATHS.normal, 'RVIT');
+      check(g, 'severe TR: tricuspid E at the A4C leaflet tips (PW trace)', eT.E, [1, 1.8], 'm/s', `RVIT ${eTr.E.toFixed(2)} m/s; solved E/A ${(hemoSummary(PATHS.tr).QtvE / hemoSummary(PATHS.tr).QtvA).toFixed(2)}`);
+      check(g, 'normal A4C tricuspid tips trace: largest column-to-column rise on the E upstroke / E', eN.step, [0, 0.2], '', `E ${eN.E.toFixed(2)} m/s, ${eN.n} columns per beat`);
+      check(g, 'normal RVIT tricuspid tips trace: largest column-to-column rise on the E upstroke / E', eNr.step, [0, 0.2], '', `E ${eNr.E.toFixed(2)} m/s`);
+      check(g, 'severe TR A4C tricuspid tips trace: largest column-to-column rise on the E upstroke / E', eT.step, [0, 0.2], '', `E ${eT.E.toFixed(2)} m/s`);
+    }
     // tamponade (110 bpm): the atrial reversal is a smooth wave, not a streak — in each respiratory phase
     const TP = { effusion: true, tamponade: true };
     for (const r of ['exp', 'insp']) {

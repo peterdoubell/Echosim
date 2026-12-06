@@ -603,7 +603,13 @@ function rightHeartParams(path, g) {
   // and relaxes into the QRS, raW2 — behind the stiffer central veins of the
   // normal heart — so the atrial relaxation's forward wave runs into early
   // systole instead of peaking as a pre-ejection surge before contraction)
-  if (path.mitralStenosis) Object.assign(r, { Rpvr: ({ mild: 0.12, moderate: 0.22, severe: 0.40 })[g], Ermax: 0.425, Ermin: 0.0544, V0rv: 26, Cpa: 2.2, Atr: g === 'severe' ? 0.04 : 0, TRrv: 0.09,
+  // (review 13, PAT-8: the severe valve at 0.85 cm2 passes less flow — cardiac output
+  // 3.4, was 3.7 L/min — so at the old resistance the PA pressure and the RV volume
+  // fell with it, TR Vmax 3.39 m/s: an 'intermediate' probability of pulmonary
+  // hypertension and an RV no longer dilated. Severe: Rpvr 0.455 and an RV
+  // end-systolic elastance of 0.40 keep the case as it was — PASP ~61 mmHg, TR Vmax
+  // ~3.5 m/s, RAP ~8.8, RVEDV ~215 mL.)
+  if (path.mitralStenosis) Object.assign(r, { Rpvr: ({ mild: 0.12, moderate: 0.22, severe: 0.455 })[g], Ermax: g === 'severe' ? 0.40 : 0.425, Ermin: 0.0544, V0rv: 26, Cpa: 2.2, Atr: g === 'severe' ? 0.04 : 0, TRrv: 0.09,
     raW: 0.045, raW2: 0.07, raLead: -0.045, Csv: 2.5, svLink: 0.43 });
   // TR: the RV-RA gradient falls as the regurgitant volume swells the RA v-wave;
   // (review 12: the TR flows only in systole and isovolumic relaxation, simulate)
@@ -625,7 +631,14 @@ function rightHeartParams(path, g) {
     // resist less than normal veins, so the end-diastolic forward flow is small
     // when the c-v wave arrives and the systolic reversal is well above any
     // forward systolic flow: reversed / forward ~1.7.)
-    severe: { Atr: 0.9, Era: 0.4, V0ra: 80, aRa: 0.1, raDesc: 0, Rsv: 0.012, V0rv: 23.5, Ermin: 0.065, Ermax: 0.55, Rpvr: 0.199 },
+    // (review 13, MOT-4: Rtv / Ltv at 0.4 / 0.45 of the normal valve's — the annulus
+    // of severe functional TR is dilated to about twice the normal area, and inflow
+    // resistance and inertance fall with it. At tricuspid opening the giant v wave
+    // stands ~9 mmHg above the relaxing RV; through the normal valve's inertance that
+    // gradient accelerated the inflow slowly to a long, low E, 0.72 m/s at the tips.
+    // Through the dilated annulus the returning regurgitant volume is a tall, brief
+    // E above 1 m/s — one of the supportive signs of severe TR — on a steep y descent.)
+    severe: { Atr: 0.9, Era: 0.4, V0ra: 80, aRa: 0.1, raDesc: 0, Rsv: 0.012, V0rv: 23.5, Ermin: 0.065, Ermax: 0.55, Rpvr: 0.199, Rtv: 0.002, Ltv: 0.00036 },
   })[g]);
   if (path.dilated) Object.assign(r, ({
     borderline: { Ermax: 0.5, Ermin: 0.04 }, impaired: { Ermax: 0.4, Ermin: 0.055, V0rv: 40 },
