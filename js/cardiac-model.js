@@ -555,6 +555,66 @@ export function geometryAt(phase, path = {}) {
   return geometryCore(phase, path, path.rwma ? rwmaRemoteBoost(path) : 1);
 }
 
+// ---- the annuli's diastolic recoil (review 13, MOT-1) ----------------------
+// Until review 13 the mitral annulus sat at a fixed power of the LV volume
+// (sLong = rho^0.24) through the whole cycle, so its velocity was a scaled copy of
+// the transmitral filling rate: only ~18 % of the lateral excursion came in atrial
+// systole, a' was a third of normal, e' fell below the ASE cut-offs and e'/a'
+// ran ~1.5 x E/A (e' > a' even with E/A < 1 in AS and PH). The long axis now
+// recoils on its own timing in diastole (systole is unchanged: MAPSE, TAPSE, s'
+// and GLS): R(t) = wE B_E(t) + wA B_A(t), the fraction of the end-systolic
+// shortening recovered,
+//  - B_E: the early, relaxation-driven recoil, a smooth 0 -> 1 rise from valve
+//    opening over T_E = 0.13 s x sqrt(relaxation time / normal) (slower
+//    relaxation: a slower, smaller e'),
+//  - B_A: the atrial pull, a 0 -> 1 rise over ~0.1 s centred on the solved A
+//    wave (its flow centroid),
+//  - wA = 1 - wE = clamp(0.33 + (fA - 0.23), 0.25, 0.65), fA the A wave's share
+//    of the solved filling volume (a stiff ventricle filled by its atrium: e'/a'
+//    < 1 with E/A < 1).
+// The RV's longitudinal (TAPSE) fraction does the same from tricuspid opening with
+// the RV's own relaxation and tricuspid A wave. Cached per solved circulation.
+const RECOIL = { tE: 0.13, lvTR: 0.138, rvTR: 0.075, wAw: 0.1, wA0: 0.33, fA0: 0.23, wMin: 0.25, wMax: 0.65 };
+const _recoilCache = new WeakMap();
+function recoilTemplate(path) {
+  const sum = hemoSummary(path);
+  let rt = _recoilCache.get(sum);
+  if (rt) return rt;
+  const N = 480, cyc = sum.cycle || 0.833, dt = cyc / N;
+  // filling volumes and A-wave centroids (by time) from the solved inflows
+  let eL = 0, aL = 0, taL = 0, eR = 0, aR = 0, taR = 0, tTvo = null, vrvTvo = null;
+  for (let i = 0; i < N; i++) {
+    const t = (i + 0.5) / N, ph = phaseOfTime(t, path), h = hemodynamics(ph, path), ts = t * cyc;
+    const qm = Math.max(0, h.Qmv), qt = Math.max(0, h.Qtv);
+    if (ph >= 0.8) { aL += qm * dt; taL += qm * ts * dt; aR += qt * dt; taR += qt * ts * dt; }
+    else if (ph >= 0.3) { eL += qm * dt; eR += qt * dt; if (tTvo == null && qt > 0.5) { tTvo = ts; vrvTvo = h.Vrv; } }
+  }
+  const w = (fA) => clamp(RECOIL.wA0 + (fA - RECOIL.fA0), RECOIL.wMin, RECOIL.wMax);
+  const tMvo = (sum.mvoPhase != null ? timeOfPhase(sum.mvoPhase, path) : 0.513) * cyc;
+  const lvTRs = (sum.TRlv || RECOIL.lvTR) * cyc, rvTRs = (sum.TRrv || RECOIL.rvTR) * cyc;
+  const side = (tO, trS, trRef, eV, aV, taV) => {
+    const wA = w(aV + eV > 0 ? aV / (aV + eV) : RECOIL.fA0);
+    const tE = RECOIL.tE * Math.sqrt(trS / (trRef * 0.833));
+    // the atrial rise, centred on the A wave and complete before the next contraction
+    const W = Math.min(RECOIL.wAw, 0.5 * (cyc - tO));
+    const tA1 = Math.min(cyc - 0.004, (aV > 0 ? taV / aV : 0.93 * cyc) + W / 2);
+    return { tO, tE, wA, tA0: tA1 - W, W };
+  };
+  rt = {
+    lv: side(tMvo, lvTRs, RECOIL.lvTR, eL, aL, taL),
+    rv: side(tTvo != null ? tTvo : tMvo, rvTRs, RECOIL.rvTR, eR, aR, taR),
+    vrvTvo, cyc,
+  };
+  _recoilCache.set(sum, rt);
+  return rt;
+}
+// recovered fraction R (0 at valve opening, 1 at end-diastole) at time t (s)
+function recoilAt(sd, t) {
+  if (t < sd.tO) return 0;
+  const ss = (u) => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
+  return (1 - sd.wA) * ss((t - sd.tO) / sd.tE) + sd.wA * ss((t - sd.tA0) / sd.W);
+}
+
 function geometryCore(phase, path, kappa) {
   const kick = atrialKick(phase);
 
@@ -570,6 +630,7 @@ function geometryCore(phase, path, kappa) {
   const phaseRV = rvPhase(phase, path);
   const otr = openTrace(path);        // (first: it samples the hemodynamics() singleton)
   const RVD = rvDrive(path);
+  const RT = recoilTemplate(path);    // (before hemodynamics(): it samples the singleton too)
   // (tamponade: each respiratory phase is its own solved circulation, so the RV
   // fills more in inspiration; the tricuspid orifice the inflow velocity is read
   // through is the apnoeic case's — a breath does not resize the annulus. Before
@@ -606,8 +667,15 @@ function geometryCore(phase, path, kappa) {
   // marker; e.g. Ng et al., Eur Heart J Cardiovasc Imaging 2011; Magne et al.,
   // JACC Cardiovasc Imaging 2019).
   const aLong = path.aorticStenosis || path.lvh ? 0.17 : 0.24;
-  const sLong = Math.pow(rho, aLong);
-  const sShort = Math.pow(rho, (1 - aLong) / 2); // sShort²·sLong = rho (volume-exact)
+  // (review 13, MOT-1: rho^aLong through systole, to the minimum volume; in
+  // diastole the long axis recoils on its own timing, recoilTemplate: the end-
+  // systolic shortening recovered by R(t). The short axis keeps the volume exact.)
+  const hs = hd.sum, ph1 = ((phase % 1) + 1) % 1, tNow = timeOfPhase(ph1, path) * RT.cyc;
+  const diast = ph1 >= (hs.tMinVol || 0.42), Rlv = diast ? recoilAt(RT.lv, tNow) : 0;
+  const rhoES = hs.EDV > 0 ? hs.ESV / hs.EDV : rho;
+  const sLongOf = (r, rES) => (diast ? 1 - (1 - Math.pow(rES, aLong)) * (1 - Rlv) : Math.pow(r, aLong));
+  const sLong = sLongOf(rho, rhoES);
+  const sShort = Math.sqrt(rho / sLong);         // sShort²·sLong = rho (volume-exact)
   const lvR = [
     BASE.lv.r[0] * lvScale * sShort,
     BASE.lv.r[1] * lvLong * sLong,
@@ -639,10 +707,14 @@ function geometryCore(phase, path, kappa) {
   // (RWMA: the anatomy's remote walls shorten by kappa x the global change; see
   // rwmaRemoteBoost — the proxies above stay on rho)
   const rhoA = kappa === 1 ? rho : Math.max(0.05, 1 - kappa * (1 - rho));
-  const sLongA = kappa === 1 ? sLong : Math.pow(rhoA, aLong);
-  const sShortA = kappa === 1 ? sShort : Math.pow(rhoA, (1 - aLong) / 2);
+  const sLongA = kappa === 1 ? sLong : sLongOf(rhoA, Math.max(0.05, 1 - kappa * (1 - rhoES)));
+  const sShortA = kappa === 1 ? sShort : Math.sqrt(rhoA / sLongA);
+  // the RV's longitudinal (TAPSE) fraction: the solved volume fraction kR until
+  // tricuspid opening, then its own recoil (review 13, MOT-1; the short axis, FAC,
+  // stays on kR)
+  const kRl = tNow >= RT.rv.tO && RT.vrvTvo != null ? clamp((RVD.RVEDV - RT.vrvTvo) / RVD.RVSV, 0, 1) * (1 - recoilAt(RT.rv, tNow)) : kR;
   const lvWallA = kappa === 1 ? lvWall : BASE.lv.wall * lvWallMul * clamp(1 / sShortA, 1, 1.7);
-  const A = anatomyParams(k, kick, path, { sShort: sShortA, sLong: sLongA, lvWall: lvWallA, lvScale, lvLong, laScale, kRV: kR, phaseRV, laAmp: laPhasic(path),
+  const A = anatomyParams(k, kick, path, { sShort: sShortA, sLong: sLongA, lvWall: lvWallA, lvScale, lvLong, laScale, kRV: kR, phaseRV, laAmp: laPhasic(path), kRVlong: kRl,
     rvSize: RVD.rvSize * rvFit, rvC: RVD.rvC, rvL: RVD.rvL, laTiming: { mvo: hd.sum.mvoPhase, aAt: hd.sum.aAt } }, phase);
 
   // atria: coarse axis-aligned proxies of the live anatomical atria (which sit on

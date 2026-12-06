@@ -3116,6 +3116,27 @@ export function tdiTrace(site, path, P, rrSec = 0.833, n = 240) {
     prev = cur;
   }
   const s = hemoSummary(path), tES = s.tMinVol || 0.42;
+  // Isovolumic components (review 13, PHY-11): the annulus model moves only with
+  // the solved volumes and its diastolic recoil, so it is still through both
+  // isovolumic periods. Real PW-TDI shows a brief, often biphasic spike in
+  // isovolumic contraction (toward the apex, then back; it can exceed s' and is
+  // excluded from s' — here inside the first 60 ms of the ventricle's contraction,
+  // before the s' window) and a small deflection in isovolumic relaxation. Added
+  // here as shape only: ~+0.8 then -0.3 x s' at 22 / 46 ms after the ventricle's
+  // activation (the RV's ~25 ms later), and ~2.5 cm/s toward the base midway
+  // between aortic closure and mitral opening.
+  {
+    let s0 = 0;
+    for (let i = 0; i < n; i++) { const ph = (i + 0.5) / n; if (ph > 0.06 && ph < tES) s0 = Math.max(s0, v[i]); }
+    const ms = (ph) => timeOfPhase(ph, path) * rrSec * 1000, g = (t, c, w) => Math.exp(-0.5 * ((t - c) / w) * ((t - c) / w));
+    const on = site === 'tvLat' ? ms(s.rvDelay || 0.03) : 0;
+    const tAvc = ms(tES), tMvo = s.mvoPhase != null ? ms(s.mvoPhase) : tAvc;
+    for (let i = 0; i < n; i++) {
+      const tm = ms((i + 0.5) / n);
+      v[i] += s0 * (0.8 * g(tm, on + 22, 7) - 0.3 * g(tm, on + 46, 7));
+      if (site !== 'tvLat' && tMvo > tAvc + 20) v[i] -= 2.5 * g(tm, 0.5 * (tAvc + tMvo), 0.18 * (tMvo - tAvc));
+    }
+  }
   let sp = 0, ep = 0, ap = 0;
   for (let i = 0; i < n; i++) {
     const ph = (i + 0.5) / n;

@@ -949,12 +949,15 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   const rvC = mech && mech.rvC != null ? mech.rvC : RH.rvC;
   const rvL = mech && mech.rvL != null ? mech.rvL : RH.rvL;
   const rvS = 1 - kR * 0.34 * rvC;                         // RV short-axis shortening (FAC ~45-50 % normal)
-  const tapse = TAPSE_REF * kR * rvL;
+  // (the longitudinal share: mech.kRVlong, the RV's own diastolic recoil from
+  // tricuspid opening, review 13 MOT-1; kR until then)
+  const kRl = mech && mech.kRVlong != null ? mech.kRVlong : kR;
+  const tapse = TAPSE_REF * kRl * rvL;
   const septFlat = RH.septum ? RH.septum(kR) : 0;          // phase-dependent septal flattening
   // tricuspid rims: septal on the fibrous skeleton (the septal mitral hinge's
   // descent, LV clock); lateral = septal + the free wall's own shortening (RV clock)
   const tvSep = -TV_SEPT_W * dM;
-  const tvLatDrop = tvSep + TV_FW * kR * rvL;
+  const tvLatDrop = tvSep + TV_FW * kRl * rvL;
   const tvDrop = 0.5 * (tvSep + tvLatDrop);                // annulus-centre (and RA floor) descent
   const Tlive = [T0[0], T0[1] - tvDrop, T0[2]];
   // The infundibulum and the pulmonary valve ride with the aortic root: they
