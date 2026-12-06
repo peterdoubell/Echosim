@@ -1022,7 +1022,11 @@ export class EchoView {
     const vwT = ALL_VIEWS[this.viewName];
     const trk = vwT && vwT.track && G.A ? vwT.track(G.A) : null;
     const tox = trk ? trk[0] : 0, toy = trk ? trk[1] : 0, toz = trk ? trk[2] : 0;
-    const iC = 1 / SCAT_CELL_CM, iE = 1 / SCAT_CELL_EL_CM;
+    // (the in-plane cell is at most one pixel: where the pixels are finer than
+    // SCAT_CELL_CM, a shallow TEE sector, a coarser lattice would set the speckle
+    // grain instead of the PSF)
+    const cellCm = Math.min(SCAT_CELL_CM, 1 / pxPerCm);
+    const iC = 1 / cellCm, iE = 1 / SCAT_CELL_EL_CM;
     const lux = pl[0] * iC, luy = pl[1] * iC, luz = pl[2] * iC;     // lattice axes: across the beam,
     const lvx = pd[0] * iC, lvy = pd[1] * iC, lvz = pd[2] * iC;     // along it,
     const lex = enx * iE, ley = eny * iE, lez = enz * iE;           // and across the plane
@@ -1050,9 +1054,13 @@ export class EchoView {
     // _psfBlur: 0 blood, 1 ventricular (the map scales the lattice), 2 stationary,
     // 3 the rest of the heart.
     const scls = this._scls;
-    const setScat = (q, c, x, y, z, sx, sy, sz, e) => {
+    // (blood, re-drawn every frame, is read at the elevation-dithered sample, eo
+    // across the plane, as before: its cells are then independent between
+    // neighbouring pixels even where a pixel is smaller than a cell, as the white-
+    // field speckle normalisation assumes)
+    const setScat = (q, c, x, y, z, sx, sy, sz, e, eo) => {
       if (c === 0) {
-        const ix = Math.floor(x * SCAT_CELL), iy = Math.floor(y * SCAT_CELL), iz = Math.floor(z * SCAT_CELL);
+        const ix = Math.floor((x + enx * eo) * SCAT_CELL), iy = Math.floor((y + eny * eo) * SCAT_CELL), iz = Math.floor((z + enz * eo) * SCAT_CELL);
         sI[q] = e * scatGauss(ix, iy, iz, bloodSalt); sQ[q] = e * scatGauss(ix, iy, iz, bloodSalt ^ 0x5bd1e995);
         scls[q] = 0;
       } else if (c === 1) {
@@ -1075,9 +1083,9 @@ export class EchoView {
     // pixel step across (dx) and down (dy) the image: the same for every population
     // but the ventricles, whose map stretches the lattice
     {
-      const p0 = 1 / (pxPerCm * SCAT_CELL_CM);
+      const p0 = 1 / (pxPerCm * cellCm);
       const lat = (vx, vy, vz) => [(vx * pl[0] + vy * pl[1] + vz * pl[2]) * p0, (vx * pd[0] + vy * pd[1] + vz * pd[2]) * p0,
-        (vx * enx + vy * eny + vz * enz) * p0 * SCAT_CELL_CM / SCAT_CELL_EL_CM];
+        (vx * enx + vy * eny + vz * enz) * p0 * cellCm / SCAT_CELL_EL_CM];
       this._scatStep = {
         flat: { dx: [p0, 0, 0], dy: [0, p0, 0] },
         vent: { dx: lat(rS * pl[0], lsyInv * pl[1], rS * pl[2]), dy: lat(rS * pd[0], lsyInv * pd[1], rS * pd[2]) },
@@ -1362,7 +1370,7 @@ export class EchoView {
         if (st === 1) {
           refl[sIdx] = e; kindBuf[sIdx] = kind; calcBuf[sIdx] = tCalc; dalpha[sIdx] = dA;
           if (dA > 0) { const c3 = sIdx * 3; dcol[c3] = dR; dcol[c3 + 1] = dG; dcol[c3 + 2] = dB; }
-          setScat(sIdx, sCls, wx0, wy0, wz0, swx, swy, swz, e);
+          setScat(sIdx, sCls, wx0, wy0, wz0, swx, swy, swz, e, eOff);
         } else {
           // coarse sampling: the tissue label / reflectivity / colour are shared by
           // the block (the sector mask, depth and beam index stay per pixel, so the
@@ -1378,7 +1386,7 @@ export class EchoView {
               refl[q] = e; kindBuf[q] = kind; calcBuf[q] = tCalc; dalpha[q] = dA;
               if (dA > 0) { const c3 = q * 3; dcol[c3] = dR; dcol[c3 + 1] = dG; dcol[c3 + 2] = dB; }
               const pdx = bi2 - cx, pdy = bj2 - apexY;
-              setScat(q, sCls, P[0] + pdy * rdx + pdx * cdx, P[1] + pdy * rdy + pdx * cdy, P[2] + pdy * rdz + pdx * cdz, swx, swy, swz, e);
+              setScat(q, sCls, P[0] + pdy * rdx + pdx * cdx, P[1] + pdy * rdy + pdx * cdy, P[2] + pdy * rdz + pdx * cdz, swx, swy, swz, e, eOff);
             }
           }
         }
