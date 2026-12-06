@@ -178,7 +178,7 @@ const LA_LEGACY = { ElaMin: 0.20, aWave: 1.1, kLa: 0, Rpv: 0.040, laDesc: 20, V0
 // their overrides). Review 13 retuned the normal right heart (circParams); these
 // cases keep their graded PASP / RAP / TR / shunt / tamponade calibration.
 const RA_LEGACY = { Ermax: 0.62, Ermin: 0.034, V0rv: 20, Era: 0.13, aRa: 1.0, raW: 0.045, raW2: null, V0ra: 8,
-  raDesc: 38, raDescRet: null, Csv: 6, svLink: 0.3, raLead: 0.02 };
+  raDesc: 38, raDescRet: null, Csv: 6, svLink: 0.3, raLead: 0.02, Rpvr: 0.085 };
 const legacyRA = (path) => !!(path.rvpo || path.tr || path.asd || path.tamponade || path.dilated || path.mitralStenosis);
 
 // Per-pathology circulation parameters. Normal values are calibrated to
@@ -297,14 +297,19 @@ function circParams(path) {
     // with their own remodelled right heart keep the review-12 values, RA_LEGACY.)
     Ermax: 0.784, // RV end-systolic elastance
     Ermin: 0.0472, // RV passive elastance
-    // RV unstressed volume (review 12: 30 gave a low-normal RVEF of 51 %; 20 gives
-    // ~55 %, RVEDV ~127 mL — mid-normal by CMR — which the drawn RV now ejects)
+    // RV unstressed volume (review 12: 30 gave a low-normal RVEF of 51 %, 20 gave
+    // ~55 %; review 13: 25.2 with the stiffer, stronger RV gives RVEF ~57 %, RVEDV
+    // ~123 mL — mid-normal by CMR — which the drawn RV ejects)
     V0rv: 25.2,
     Rtv: 0.005, Ltv: 0.0008,   // tricuspid resistance / inertance
     Rpvl: 0.003, Lpa: 0.00135, // pulmonary valve resistance / RVOT inertance (review 12: 0.0012 -> 0.00135,
                                // the normal RVOT envelope's rounded peak, acceleration time ~125 ms)
     Zpa: 0.025, Cpa: 3.2,      // PA characteristic impedance / compliance
-    Rpvr: 0.085, // pulmonary vascular resistance (~1.4 Wood units)
+    // pulmonary vascular resistance (~1.3 Wood units; review 13: 0.078, not 0.085 —
+    // the retuned, stiffer and stronger normal RV with its higher RAP had lifted the
+    // normal RV systolic pressure by ~1 mmHg to 30; lesions with the review-12 right
+    // heart keep 0.085 through RA_LEGACY unless they set their own)
+    Rpvr: 0.078,
     // Pulmonary wave reflection: the forward pressure wave (Zpa x Qpa) returns
     // from the arterioles as a reflected wave of relative size reflG after a
     // round-trip time reflT (s). In the normal, compliant, low-resistance bed it
@@ -444,16 +449,18 @@ function circParams(path) {
       // prominent Ar of a raised LVEDP (Ar >= 0.35 m/s; ASE/EACVI 2016). The LA
       // keeps a weak booster (aWave 0.9 of a stiff, dilated atrium); a lower vein
       // resistance (Rpv) lets the kick reach the veins.
-      // (review 13, MOT-8: the atrium contracts later after the P wave, aAt 0.94
-      // and a little more briefly, aW 0.04 — with the review-12 timing (0.905) the A
+      // (review 13, MOT-8: the atrium contracts later after the P wave, aAt 0.945
+      // and a little more briefly, aW 0.045 — with the review-12 timing (0.905) the A
       // wave stopped at the a-wave peak, ~80 ms before contraction, and the LA had
       // relaxed fully before the QRS, a silent pre-QRS gap; and the inflow carries
       // less momentum, Lmv 0.7 x — the A wave had pushed ~1.4 mL into the steep top of
-      // the LV curve, LVEDP 9-10 mmHg above the a-wave peak. Now the A wave ends
-      // ~45 ms before contraction with the atrium still contracting and LVEDP sits
-      // ~2.5 mmHg above the a-wave peak; E/A ~3.6, DT ~110 ms.)
-      severe: { Emax: 0.60, Emin: 0.075, V0: 30, Rsys: 1.30, Cao: 1.4, Pla0: 18, ElaMin: 0.35, V0la: 40, aWave: 0.9, laDesc: 8, Rpv: 0.035, kLv: 0.45, Vk: 222,
-        aAt: 0.94, aW: 0.04, Lmv: 0.00063 },
+      // the LV curve, LVEDP 9-10 mmHg above the a-wave peak. The later, sharper kick
+      // drives more blood back up the veins, so the booster is a little weaker,
+      // aWave 0.75 (PV Ar ~0.46 m/s, not 0.6). Now the A wave ends ~40 ms before
+      // contraction with the atrium still contracting and LVEDP sits ~1.5 mmHg above
+      // the a-wave peak; E/A ~3.6, DT ~110 ms.)
+      severe: { Emax: 0.60, Emin: 0.075, V0: 30, Rsys: 1.30, Cao: 1.4, Pla0: 18, ElaMin: 0.35, V0la: 40, aWave: 0.75, laDesc: 8, Rpv: 0.035, kLv: 0.45, Vk: 222,
+        aAt: 0.945, aW: 0.045, Lmv: 0.00063 },
     }[dcmSeverityOf(path)]);
   }
   // DCM: annular dilatation and leaflet tethering leave a central FUNCTIONAL MR

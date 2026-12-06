@@ -5353,9 +5353,13 @@ SECTION = 'Pathology';
     const aRv = geometryAt(0.2, PATHS.asd).hemo.aRvot, qpA = hemoSummary(PATHS.asd).Qp;
     check(gV, 'ASD: RVOT VTI x RVOT area / Qp', rA.vti * aRv / qpA, [0.85, 1.15], '', `VTI ${rA.vti.toFixed(1)} cm x ${aRv.toFixed(2)} cm2, Qp ${qpA.toFixed(0)} mL`);
     // tricuspid inflow at the leaflet tips (PH: impaired RV relaxation, A-dominant)
+    // (review 13, MOT-7: the TR jet now runs from the solved RV-RA gradient up to
+    // tricuspid opening, through isovolumic relaxation, so the tips trace carries the
+    // TR (away from the apical probe, negative) into the start of this window; E and
+    // A are the antegrade inflow waves, toward the probe, as a sonographer reads them)
     const tvEA = (p, V) => {
       const sp = trace(V, p, 'tvTips'), n = sp.cols; let E = 0, A = 0;
-      for (let c = 0; c < n; c++) { const ph = c / n, v = Math.abs(sp.vs[c]); if (ph >= 0.45 && ph < 0.78) E = Math.max(E, v); else if (ph >= 0.8) A = Math.max(A, v); }
+      for (let c = 0; c < n; c++) { const ph = c / n, v = Math.max(0, sp.vs[c]); if (ph >= 0.45 && ph < 0.78) E = Math.max(E, v); else if (ph >= 0.8) A = Math.max(A, v); }
       return { E, A };
     };
     const tP = tvEA(PATHS.phtn, 'A4C'), tN = tvEA({}, 'A4C');

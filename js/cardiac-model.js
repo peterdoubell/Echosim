@@ -1331,10 +1331,13 @@ const MS_TIP_T = 0.5 * (AVL.mitral.thickA + AVL.mitral.thickP) * MS_THICK * (1.1
 // MS_AREA is the planimetered area (the Hakki and PHT areas are tied to it), so
 // the lumen is built MS_RIM wider all round than the MS_AREA ellipse. MS_RIM is
 // calibrated on the rendered PSAX-MV image (tools/verify-anatomy.mjs, 'B-mode
-// planimetry'): the near-black orifice (grey <= 45) is ~0.85 cm2 and the orifice
-// traced at the mid-grey edge ~1.1 cm2 for the severe valve's 0.95 cm2, in an
-// opening of ~1.6 x 0.75 cm. The tissue-label lumen is then ~1.4 cm2.
-const MS_RIM = 0.095;
+// planimetry'): the near-black orifice (grey <= 45) and the orifice traced at the
+// mid-grey edge bracket the severe valve's area. Review 13 (PAT-8): for the
+// severe valve's 0.85 cm2 (was 0.95, rim 0.095) the rim is 0.11 — a fixed bloom
+// takes a larger share of a smaller orifice — so the near-black orifice is
+// ~0.82-0.84 cm2 and the mid-grey trace ~1.1 cm2, in an opening of ~1.6 x 0.75 cm.
+// The tissue-label lumen is then ~1.35 cm2.
+const MS_RIM = 0.11;
 // AP gap (cm) between the tip centrelines at annular scale sc for a planimetered
 // orifice msA: an ellipse whose semi-axes are those of the lumen less MS_RIM. The
 // lumen's long semi-axis is the open commissural span less the fused end (~0.7 of
