@@ -69,7 +69,7 @@ const PATHOLOGY = {
   asd: { flags: { asd: true }, view: 'SUBCOSTAL', name: 'Atrial septal defect',
     text: 'A defect in the atrial septum shunts blood LA → RA. <span class="cue">Low-velocity flow crossing the atrial septum; best appreciated from the subcostal window.</span>' },
   tr: { flags: { tr: true }, view: 'A4C', name: 'Tricuspid regurgitation',
-    text: 'The tricuspid valve leaks during systole, sending blood RV → RA. <span class="cue">A systolic jet into the right atrium; its peak velocity is used to estimate pulmonary pressures.</span>' },
+    text: 'The tricuspid valve leaks during systole, sending blood RV → RA. <span class="cue">A broad systolic jet fills the dilated right atrium: severity is graded by the vena contracta, the EROA and regurgitant volume and systolic reversal in the hepatic veins. The jet\'s peak velocity estimates pulmonary pressure, and can underestimate it in severe TR.</span>' },
   phtn: { flags: { rvpo: true, tr: true }, view: 'PSAX', name: 'Pulmonary hypertension (RV overload)',
     text: 'Chronically raised pulmonary pressures dilate and pressure-load the right ventricle, flattening the interventricular septum. <span class="cue">PSAX: the LV is <b>D-shaped</b> (the "D-sign") and the RV is dilated; a high-velocity tricuspid regurgitant jet estimates PA systolic pressure.</span>' },
 };
@@ -79,14 +79,14 @@ const CHECKS = {
   normal:   { look: ['All four chambers', 'Valves opening & closing cleanly', 'Laminar inflow/outflow under Nyquist'], hint: 'Sweep through the cycle and watch red diastolic inflow flip to systolic ejection.' },
   mr:       { look: ['Mitral valve leaflets', 'Systolic mosaic jet into the LA', 'Dilated left atrium'], hint: 'Bring the mitral valve into the beam and pause in systole to see the jet fill the LA.' },
   ms:       { look: ['Thickened/bright mitral leaflets', 'Small orifice', 'Accelerated diastolic inflow'], hint: 'Watch the diastolic inflow velocity on the spectral trace — it stays high and prolonged.' },
-  as:       { look: ['Restricted aortic valve', 'Thick (hypertrophied) LV wall', 'High-velocity systolic jet'], hint: 'Note the peak velocity & ΔP — severe AS is >4 m/s (>64 mmHg).' },
+  as:       { look: ['Restricted aortic valve', 'Thick (hypertrophied) LV wall', 'High-velocity systolic jet', 'Stroke volume index (low flow < 35 mL/m²)', 'Dilated ascending aorta'], hint: 'Grade on all three: severe AS is Vmax ≥ 4.0 m/s (peak ΔP ≥ 64 mmHg), mean gradient ≥ 40 mmHg and AVA < 1.0 cm²; then check the flow (SVi).' },
   dcm:      { look: ['Enlarged rounded LV', 'Little wall thickening', 'Low EF'], hint: 'Compare LVIDd and EF in Measurements against a normal heart.' },
   rwma:     { look: ['One akinetic wall segment', 'Thinned, bright scar', 'Normal thickening elsewhere', 'Reduced global EF'], hint: 'Pause in systole and watch the septum fail to thicken while the lateral wall does.' },
   effusion: { look: ['Echo-free rim around the heart', 'Largest posteriorly', 'Anterior to the descending aorta'], hint: 'Look behind the LV posterior wall for the dependent black crescent.' },
   tamponade: { look: ['Sinus tachycardia', 'RA free-wall inversion (> 1/3 of the cycle)', 'RV early-diastolic collapse', 'Plethoric IVC', 'Inspiratory septal shift toward the LV', 'Mitral E falls > 25% in inspiration, tricuspid E rises > 40%', 'Swinging heart with electrical alternans'], hint: 'A4C: scrub through late diastole and early systole to catch the RA wall folding in; watch the septum and the RV across a breath; then PW the mitral and tricuspid inflow over several breaths.' },
   vsd:      { look: ['Interventricular septum', 'Systolic jet LV→RV', 'Turbulent mosaic'], hint: 'Centre the septum and pause in systole to catch the trans-septal jet.' },
   asd:      { look: ['Interatrial septum', 'Flow LA→RA', 'Dilated right heart'], hint: 'Use the subcostal window where the atrial septum lies across the beam.' },
-  tr:       { look: ['Tricuspid valve', 'Systolic jet into the RA', 'Peak jet velocity → PA pressure'], hint: 'Peak TR velocity estimates pulmonary pressures — read it off the trace.' },
+  tr:       { look: ['Wide colour vena contracta (≥ 7 mm = severe)', 'Systolic flow reversal in the hepatic veins', 'Dense, triangular, early-peaking CW envelope', 'Dilated RA, RV and IVC', 'TR Vmax → PASP (may underestimate in severe TR)'], hint: 'Grade TR on the vena contracta, EROA / regurgitant volume and the hepatic-vein flow (subcostal), not on its velocity; the peak velocity only estimates PA pressure.' },
   phtn:     { look: ['Dilated RV', 'D-shaped (flattened) septum in PSAX', 'High-velocity TR jet'], hint: 'Switch to PSAX for the D-sign; the TR jet peak estimates PA systolic pressure.' },
 };
 
