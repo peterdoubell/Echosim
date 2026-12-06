@@ -181,32 +181,60 @@ These are the thresholds the BSE adopts from the ASE/EACVI valve guidelines.
 | Mean gradient (mmHg) | | < 20 | 20–39 | ≥ 40 |
 | AVA (cm²) | | > 1.5 | 1.0–1.5 | < 1.0 |
 
-If AVA is below 1.0 cm² but Vmax is below 4 m/s, check for low flow
-(SVi < 35 mL/m²) before you call the stenosis moderate.
+Always state the flow: report the forward stroke volume and SVi (low flow is
+SVi < 35 mL/m², even with a normal LVEF). A high gradient (mean ≥ 40 mmHg or
+Vmax ≥ 4 m/s) is severe whatever the flow, but low-flow, high-gradient AS is
+worth naming. If AVA is below 1.0 cm² but Vmax is below 4 m/s and the mean
+gradient below 40 mmHg, the grading is discordant: check the LVOT diameter,
+and with low flow and a preserved LVEF consider paradoxical low-flow,
+low-gradient severe AS (CT calcium score) before you call it moderate.
+List a dilated ascending aorta in the conclusion.
 
 **Mitral stenosis** (MVA by planimetry or pressure half-time): mild above
-1.5 cm², moderate 1.0–1.5 cm², severe below 1.0 cm². Report the mean gradient
-with the heart rate.
+1.5 cm², moderate 1.0–1.5 cm², severe below 1.0 cm². Label each area with its
+method (planimetry is the reference; 220/PHT is the check). Report the mean
+gradient with the heart rate. Do not use mitral E/A to judge LV filling in MS:
+it reflects the valve.
 
-**Regurgitation** (integrated assessment, Zoghbi 2017)
+**Mitral regurgitation** (integrated assessment, Zoghbi 2017; the same
+thresholds for primary and secondary MR). Grade on the band at least two of
+EROA, RVol and RF agree on, with the vena contracta and jet as support. In a
+low-flow ventricle RVol runs low and RF high for the same orifice: say so.
+
+| | Mild | Mild-to-moderate | Moderate-to-severe | Severe |
+|---|---|---|---|---|
+| EROA (cm²) | < 0.20 | 0.20–0.29 | 0.30–0.39 | ≥ 0.40 |
+| Regurgitant volume (mL) | < 30 | 30–44 | 45–59 | ≥ 60 |
+| Regurgitant fraction (%) | < 30 | 30–39 | 40–49 | ≥ 50 |
+| Vena contracta (mm) | < 3 | | | ≥ 7 |
+
+**Tricuspid regurgitation** (Zoghbi 2017). Grade the leak, not its velocity:
 
 | | Mild | Moderate | Severe |
 |---|---|---|---|
-| Regurgitant fraction (%) | < 30 | 30–49 | ≥ 50 |
-| Regurgitant volume (mL) | < 30 | 30–59 | ≥ 60 |
+| Vena contracta (mm) | < 3 | 3–6.9 | ≥ 7 |
+| EROA (cm²) | < 0.20 | 0.20–0.39 | ≥ 0.40 |
+| Regurgitant volume (mL) | < 30 | 30–44 | ≥ 45 |
+| Hepatic-vein systolic flow | systolic dominance | blunted | reversed |
+| CW envelope | soft, parabolic | dense, parabolic | dense, triangular, early peak |
+
+TR Vmax belongs to the pressure estimate, in its own conclusion item. In
+severe TR the RA v-wave blunts the RV–RA gradient, so TR Vmax can
+underestimate PASP and cannot exclude pulmonary hypertension.
 
 **Pulmonary hypertension probability** (ESC/ERS 2022). TR Vmax ≤ 2.8 m/s gives
-low probability, 2.9–3.4 m/s intermediate, and > 3.4 m/s high. Supporting
-signs move the probability up:
+low probability, 2.9–3.4 m/s intermediate, and > 3.4 m/s high. Other echo PH
+signs from at least two of three categories raise it one step (≤ 2.8 m/s
+becomes intermediate, 2.9–3.4 m/s becomes high):
 
-- RV/LV basal ratio > 1
-- Septal flattening
-- RVOT acceleration time < 105 ms
-- PA diameter > 25 mm
-- IVC > 21 mm with reduced collapse
-- RA area > 18 cm²
+- A, the ventricles: RV/LV basal diameter ratio > 1.0; septal flattening
+- B, the pulmonary artery: RVOT acceleration time < 105 ms or notching; PA
+  diameter > 25 mm; TAPSE/PASP < 0.55 mm/mmHg
+- C, the IVC and RA: IVC > 21 mm with reduced inspiratory collapse; RA
+  end-systolic area > 18 cm²
 
-Estimate PASP as 4 × TR Vmax² plus RA pressure.
+Estimate PASP as 4 × TR Vmax² plus RA pressure. With a restrictive VSD,
+estimate RVSP as systolic blood pressure − 4 × VSD Vmax².
 
 **RA pressure from the IVC** (Rudski 2010)
 
@@ -241,14 +269,18 @@ work:
 | GLS, MAPSE, E/A | Myocardial strain and annular motion over the cycle; mitral inflow E and A peaks |
 | LA volume | Voxel count of the LA cavity at LV end-systole |
 | RA area, RVED area, RV FAC | Areas in the apical 4-chamber plane |
-| RVD1 | Basal RV diameter in A4C |
+| RVD1, RV/LV ratio | Basal RV diameter in A4C, and the LV diameter on the same line across the septum |
+| SV, SVi | Forward stroke volume through the LVOT (what LVOT area × VTI measures), indexed to BSA; total SV = EDV − ESV is listed when a regurgitation or shunt makes them differ |
 | TAPSE | Lateral tricuspid annular excursion between RV end-diastole and end-systole |
 | Aortic dimensions | Inner-edge calipers at the sinus, STJ and proximal ascending aorta |
 | AV Vmax, mean gradient | Peak and ejection-averaged LV–aortic pressure difference (simplified Bernoulli) |
 | AVA | Continuity equation: forward stroke volume / AV VTI |
-| MVA, mitral mean gradient | Effective orifice and diastolic LA–LV gradient |
-| MR RF and RVol | Regurgitant volume divided by total LV stroke volume |
+| MVA (planimetry), MVA (pressure half-time), mitral mean gradient | The modelled anatomic orifice the PSAX-MV image draws; 220 / PHT of the solved transmitral flow; diastolic LA–LV gradient at the case heart rate |
+| MR EROA, RVol, RF | EROA = peak regurgitant flow / peak MR velocity (PISA at the jet's peak); regurgitant volume, and its share of the total LV stroke volume |
+| TR vena contracta, EROA, RVol, hepatic-vein flow | The colour jet's vena contracta (the orifice diameter the image draws); the effective orifice; regurgitant volume per beat; systemic venous return over systole (forward, blunted or reversed) |
 | TR Vmax, PASP | RV–RA pressure difference, plus RAP estimated from the IVC |
+| VSD Vmax, RVSP | Peak LV–RV shunt velocity; RVSP = systolic arterial pressure − 4V² |
+| ASD size | The modelled defect's two diameters |
 | Effusion | Echo-free depth behind the LV posterior wall in PLAX at end-diastole |
 
 Linear measurements are rounded to whole millimetres before grading, as they

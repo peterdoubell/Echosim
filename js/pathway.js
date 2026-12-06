@@ -270,7 +270,8 @@ export const MODULES = [
       `RV function: TAPSE ≥ ${tapse} mm, RV s\' ≥ ${rvs} cm/s, FAC ≥ ${facM}% (men) / ${LIMIT.rvfac.female.min}% (women). RVD1 (base) men ≤ ${rvd1M} mm.`,
       '<b>PASP = 4 × TR Vmax² + RAP</b>.',
       'RAP from the IVC: ≤ 21 mm with > 50% sniff collapse ≈ 3 mmHg; > 21 mm with < 50% collapse ≈ 15 mmHg; otherwise ≈ 8 mmHg.',
-      'PH probability (ESC/ERS 2022): TR Vmax ≤ 2.8 m/s low, 2.9–3.4 intermediate, > 3.4 high, raised by supporting signs (RV/LV > 1, septal flattening, RVOT AT < 105 ms, PA > 25 mm, dilated IVC, RA area > 18 cm²).',
+      'PH probability (ESC/ERS 2022): TR Vmax ≤ 2.8 m/s low, 2.9–3.4 intermediate, > 3.4 high. Other PH signs from at least two categories raise it one step (≤ 2.8 → intermediate, 2.9–3.4 → high): A ventricles (RV/LV basal ratio > 1, septal flattening), B pulmonary artery (RVOT AT < 105 ms, PA > 25 mm, TAPSE/PASP < 0.55 mm/mmHg), C IVC and RA (IVC > 21 mm with reduced collapse, RA area > 18 cm²).',
+      'TR severity (Zoghbi 2017) is graded on the leak, not its velocity: severe = vena contracta ≥ 7 mm, EROA ≥ 0.40 cm², regurgitant volume ≥ 45 mL, systolic hepatic-vein flow reversal, a dense triangular early-peaking CW envelope. In severe TR the RA v-wave blunts the RV–RA gradient, so TR Vmax can underestimate PASP.',
       'Septal flattening in systole and diastole (D-shaped LV) = RV pressure overload; diastole only = volume overload.',
     ],
     tasks: [
@@ -289,7 +290,8 @@ export const MODULES = [
       { q: 'IVC 18 mm with more than 50% collapse on sniff. Estimated RA pressure:', options: ['3 mmHg', '8 mmHg', '15 mmHg', '20 mmHg'], answer: 0, explain: 'Normal-size, collapsing IVC ≈ 3 mmHg.' },
       { q: 'A D-shaped LV in PSAX in both systole and diastole indicates:', options: ['RV pressure overload', 'RV volume overload only', 'LV hypertrophy', 'A normal finding'], answer: 0, explain: 'Pressure overload flattens the septum throughout the cycle; volume overload mainly in diastole.' },
       { q: 'What does this short-axis view show?', case: { path: 'phtn', view: 'PSAX' }, options: ['A dilated RV with a D-shaped LV — RV pressure overload', 'Normal biventricular size', 'Concentric LV hypertrophy', 'Pericardial effusion'], answer: 0, explain: 'The RV is dilated and the septum flattened. The model: TR Vmax 4.3 m/s, PASP ~90 mmHg — high probability of PH.' },
-      { q: 'Identify the main finding in this case.', case: { path: 'tr', view: 'A4C', grade: 'severe' }, options: ['Tricuspid regurgitation', 'Mitral regurgitation', 'Atrial septal defect', 'Normal right heart'], answer: 0, explain: 'A systolic jet from the tricuspid valve into a dilated RA.' },
+      { q: 'Identify the main finding in this case.', case: { path: 'tr', view: 'A4C', grade: 'severe' }, options: ['Tricuspid regurgitation', 'Mitral regurgitation', 'Atrial septal defect', 'Normal right heart'], answer: 0, explain: 'A broad systolic jet from the tricuspid valve fills a dilated RA. The model: vena contracta 9 mm, EROA 0.90 cm², regurgitant volume 62 mL and systolic hepatic-vein flow reversal — severe TR, although TR Vmax is only 2.5 m/s.' },
+      { q: 'Which finding grades tricuspid regurgitation as severe?', options: ['Systolic flow reversal in the hepatic veins', 'A TR Vmax of 3.5 m/s', 'An estimated PASP of 60 mmHg', 'A vena contracta of 4 mm'], answer: 0, explain: 'Severe TR: vena contracta ≥ 7 mm, EROA ≥ 0.40 cm², regurgitant volume ≥ 45 mL, systolic hepatic-vein flow reversal (Zoghbi 2017). TR velocity and PASP reflect the RV–RA pressure difference, not the size of the leak; a 4 mm vena contracta is moderate.' },
     ],
   },
   {
