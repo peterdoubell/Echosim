@@ -615,8 +615,13 @@ function onA4C(x, y) {
   const { n, p } = A4C_N;
   return p[2] - (n[0] * (x - p[0]) + n[1] * (y - p[1])) / n[2];
 }
-// moderator band's free-wall insertion (anterior papillary muscle base)
+// moderator band's free-wall insertion (anterior papillary muscle base) and
+// septal end (on the septomarginal trabeculation), end-diastolic x/y; z on the
+// four-chamber plane. MOD_FW_K: the insertion's systolic apical excursion per cm
+// of TAPSE (anatomyParams).
 const MOD_FW = [-6.2, -4.75, onA4C(-6.2, -4.75)];
+const MOD_SEPT = [-2.9, -5.3];
+const MOD_FW_K = 0.4;
 // tricuspid annulus: in-plane direction from the septal toward the lateral (free-wall) rim
 const TV_LAT = (() => {
   const n0 = unit(sub(T0, [-2.3, CFG.rvBody.c[1] - CFG.rvBody.r[1] + 0.6, 1.9]));
@@ -1149,8 +1154,17 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
         collapse: ivcS.collapse },
     };
   })();
-  // the band's free-wall end moves in with the RV free wall (short-axis shortening)
-  const modFW = [rvB.c[0] + (MOD_FW[0] - rvB.c[0]) * rvS, MOD_FW[1] + tapse * 0.4, MOD_FW[2]];
+  // The band's free-wall end rides on the shortening free wall: it moves in with
+  // the short-axis shortening (rvS) and toward the apex with the free wall's
+  // longitudinal shortening, by MOD_FW_K of TAPSE (less than the annulus, which
+  // descends by the full TAPSE), so it stays at about half the annulus-to-apex
+  // height and the band keeps crossing the apical third from the septum to the
+  // free wall at every phase. (Moving it toward the BASE in systole laid the band
+  // along the free wall at end-systole and split the RV into two channels.)
+  // Both ends are seated on the four-chamber plane at their live x/y.
+  const modX = rvB.c[0] + (MOD_FW[0] - rvB.c[0]) * rvS, modY = MOD_FW[1] - tapse * MOD_FW_K;
+  const modFW = [modX, modY, onA4C(modX, modY)];
+  const modSep = [MOD_SEPT[0], axialMap(MOD_SEPT[1]), onA4C(MOD_SEPT[0], axialMap(MOD_SEPT[1]))];
   const params = {
     k, kick, contract, phase,
     lv: lvLive,
@@ -1194,7 +1208,7 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
     // base of the anterior papillary muscle on the free wall.
     // It lies in the four-chamber plane (the A4C / subcostal landmark for the
     // morphological RV and a classic pseudo-mass), so z is taken on that plane.
-    mod: { a: [-2.9, axialMap(-5.3), onA4C(-2.9, -5.3)], b: modFW, r: 0.3 },
+    mod: { a: modSep, b: modFW, r: 0.3 },
     // RV anterior papillary muscle — continuous with the moderator band, rising
     // toward the tricuspid, whose anterior-leaflet chordae it anchors.
     rvPap: { a: modFW, b: [-4.3, -2.7 - tapse * 0.6, 1.2], r: 0.33 },

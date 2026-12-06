@@ -1121,6 +1121,30 @@ const PLAX_N_X = () => { const c = cross(PLAX_N, [0, 1, 0]); return c; };
   const a2 = TTE_VIEWS.A2C.probe(), laa = GES.A.la.aa[0].a;
   check('LA', 'LAA ostium distance from the A2C plane', Math.abs(dot(sub(laa, a2.pos), a2.normal)), [0, 0.5]);
 }
+// ---- heart (review 13, WI0): the moderator band follows the free wall --------
+// Its free-wall end (the anterior papillary muscle's base) rides apically with
+// the shortening free wall in systole, less than the tricuspid annulus, so the
+// band keeps crossing the apical third and never lies along the free wall
+// beside the annulus (which split the RV into two channels at end-systole).
+{
+  let minApical = 1e9, worst = '';
+  for (let i = 0; i < 12; i++) {
+    const ph = i / 12, A = geometryAt(ph, {}).A;
+    const d = A.valves.tricuspid.lat[1] - A.mod.b[1];          // along the LV (y) axis, + = apical of the rim
+    if (d < minApical) { minApical = d; worst = ph.toFixed(2); }
+  }
+  check('RV', 'moderator-band free-wall end apical to the lateral tricuspid rim, minimum over 12 phases', minApical, [2.0, 6], 'cm', `worst at ${worst}`);
+  check('RV', 'band free-wall end ED->ES apical excursion along the LV axis', GED.A.mod.b[1] - GES.A.mod.b[1], [0.3, 1.2]);
+  check('RV', 'RV anterior papillary tip basal to its base (ES)', GES.A.rvPap.b[1] - GES.A.rvPap.a[1], [0.3, 5]);
+  // both ends seated in the (tracked) four-chamber plane, so in plane the band is
+  // attached at both ends rather than hanging from one
+  let worstOff = 0;
+  for (const G of [GED, GES]) {
+    const v = TTE_VIEWS.A4C; let p = v.probe(); if (v.track) p = { ...p, pos: add(p.pos, v.track(G.A)) };
+    for (const e of [G.A.mod.a, G.A.mod.b]) worstOff = Math.max(worstOff, Math.abs(dot(sub(e, p.pos), p.normal)));
+  }
+  check('RV', 'both moderator-band ends within 0.3 cm of the tracked A4C plane (ED and ES)', worstOff, [0, 0.3]);
+}
 // parasternal windows: the heart lies under ~2 cm of chest wall
 for (const [name, v] of [['PLAX', TTE_VIEWS.PLAX], ['PSAX', TTE_VIEWS.PSAX], ['PSAX-AV', TTE_VIEWS.PSAX_AV]]) {
   const pr = v.probe();
@@ -1556,6 +1580,27 @@ function planeSample(view, G, path = {}, step = 0.1, depth = view.depth) {
     lab[j * nx + i] = classify(q[0], q[1], q[2], G, path).tissue;
   }
   return { nx, nd, step, lab, X, D, pt, p };
+}
+// RV two-channel depth: the depth over which one image row holds RV blood
+// (runs >= 0.3 cm) on both sides of a single myocardial section — a band lying
+// along the RV splits it into two channels; a transverse band crossing the
+// apical third does so only over the short depth its obliquity spans
+function rvTwoChannelDepth(S, d0 = 2) {
+  const { nx, nd, step, lab } = S; let rows = 0;
+  for (let j = Math.round(d0 / step); j < nd; j++) {
+    const runs = [];
+    for (let i = 0; i < nx;) {
+      const l = lab[j * nx + i]; let k = i;
+      while (k < nx && lab[j * nx + k] === l) k++;
+      runs.push({ l, w: (k - i) * step }); i = k;
+    }
+    let hit = false;
+    for (let r = 0; r + 2 < runs.length; r++) {
+      if (runs[r].l === TISSUE.RV && runs[r].w >= 0.3 && runs[r + 1].l === TISSUE.MYO && runs[r + 2].l === TISSUE.RV && runs[r + 2].w >= 0.3) hit = true;
+    }
+    if (hit) rows++;
+  }
+  return rows * step;
 }
 // 4-connected regions of the in-sector cells satisfying pred(label, k); returns
 // the component id per cell (-1 = not in pred) and each component's cell list
@@ -2562,6 +2607,17 @@ SECTION = 'Normal';
 // (the regression that walled the SVC off from the RA slipped through the
 // single-phase normal-heart checks: sweep every pathology at ED and ES)
 SECTION = 'Sweep';
+// heart (review 13, WI0): one RV cavity, crossed by the moderator band, through
+// systole in the four-chamber views (normal, and the cases that keep the normal RV)
+for (const key of ['normal', 'rwma', 'vsd']) {
+  for (const [vn, phs, depth] of [['A4C', [0.30, 0.42, 0.55], 10.5], ['ME4C', [0.32, 0.42], 12]]) {
+    for (const ph of phs) {
+      const view = { ...ALL_V[vn] };
+      const S = planeSample(view, geo(ph, key), PATHS[key], 0.05, depth);
+      check('RV', `${vn} ${key} ${ph.toFixed(2)}: depth over which RV blood lies on both sides of one myocardial section`, rvTwoChannelDepth(S), [0, 1.0]);
+    }
+  }
+}
 {
   const chan = [], svc = [], ivc = [];
   for (const key of Object.keys(PATHS)) for (const ph of [0, esOf(key)]) {
