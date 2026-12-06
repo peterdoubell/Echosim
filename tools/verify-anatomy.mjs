@@ -1964,6 +1964,18 @@ const worstOf = (xs) => xs.reduce((m, v) => (v.val > m.val ? v : m), { val: -1e9
     check('Papillary', `unturned ME4C + ${X} deg: LV blood pool in one piece, lowest of 0.99/0.2/0.42/0.65`, pool, [0.95, 1], '', KNOWN ? UNTURNED_NOTE_POOL : '');
     KNOWN = false;
   }
+  // ME4C atria (TEE-6): KNOWN-FAIL, not fixed this round. The reviewed range is 0.7-1.1 at ED and ES, and
+  // the dilated right atria of the TR, PH and ASD cases should show (A4C RA / LA 1.45 / 1.29 / 1.14 at ES).
+  {
+    const raLa = (key, ph) => { const S = planeSample(me4c, geo(ph, key), PATHS[key], 0.1); return areaOf(S, cellsWhere(S, (l) => l === TISSUE.RA)) / areaOf(S, cellsWhere(S, (l) => l === TISSUE.LA)); };
+    const why = 'RA body beyond the 45 deg sector edge; a 10-20 deg shaft turn (views.js ME_TURN) breaks the LV-axis, apex-in-plane, MECOMM, ME2C and MELAX rows: needs the oesophagus-to-RA geometry re-solved';
+    const nEd = raLa('normal', 0), nEs = raLa('normal', esOf('normal'));
+    KNOWN = true;
+    check('TEE', 'ME4C: RA area / LA area within the reviewed range (ED)', nEd, [0.7, 1.1], '', why);
+    check('TEE', 'ME4C: RA area / LA area within the reviewed range (ES)', nEs, [0.7, 1.1], '', why);
+    for (const key of ['tr', 'phtn', 'asd']) check('TEE', `ME4C ${key}: RA / LA area at ES above the normal value`, raLa(key, esOf(key)) - nEs, [0.2, 2], '', why);
+    KNOWN = false;
+  }
   // TG mid SAX (ED): a partial cleft beside each muscle (replaces the complete 0.15-0.6 cm gap rows).
   // Wall cells beneath a muscle = compact-wall surface cells inside its angular shadow from the LV
   // centroid; the cleft share is those not touching the muscle, the width their largest distance to it.
@@ -2224,6 +2236,22 @@ function yArmRow(grp, vn, tag, ph, st = 3, path = {}, label = '') {
     check(PL, `PSAX-MV: LV centroid angle off the beam axis (${tag})`, Math.abs(Math.atan2(c[0], c[1]) * 180 / Math.PI), [0, 6], 'deg', pend);
     const half = sectorHalfOf(V);
     check(PL, `PSAX-MV: RV cells within 2 deg of the sector edge (${tag})`, areaOf(S, rv.filter((k) => { const q = xd(S, k); return half - Math.abs(Math.atan2(q[0], q[1])) < 2 * Math.PI / 180; })), [0, 0.3], 'cm2', pend);
+    KNOWN = false;
+  }
+  // Review 13 (TTE-1, partial): the papillary-level PSAX in the normal, PH, VSD and DCM cases. The LV
+  // cavity (papillary muscles counted as cavity) should sit on the beam axis with the whole RV crescent
+  // inside the sector. KNOWN-FAIL where b262fd2 fails: the RV lumen reaches 52-62 deg left of the beam
+  // at the parasternal standoff with liver beyond its free wall, so a wider sector or a medial slide
+  // still leaves ~1 cm2 of RV at the edge and brings liver in (plane, RV and liver to be re-solved together).
+  for (const key of ['normal', 'phtn', 'vsd', 'dcm']) for (const [tag, ph] of [['ED', 0], ['ES', esOf(key)]]) {
+    const G = geo(ph, key), V = TTE_VIEWS.PSAX, S = planeSample(V, G, PATHS[key], 0.1), half = sectorHalfOf(V);
+    const lv = cellsWhere(S, (l, k) => l === T.LV || (l === T.MYO && isPapAt(G, ptK(S, k)))), rv = cellsWhere(S, (l) => l === T.RV);
+    const c = lv.reduce((m, k) => { const q = xd(S, k); return [m[0] + q[0] / lv.length, m[1] + q[1] / lv.length]; }, [0, 0]);
+    const why = 'RV crescent beyond the sector edge with liver behind it: plane, RV and liver geometry to be re-solved together (deferred, TTE-1)';
+    KNOWN = tag === 'ES';
+    check(PL, `PSAX (papillary) ${key}: LV cavity centroid angle off the beam axis (${tag})`, Math.abs(Math.atan2(c[0], c[1]) * 180 / Math.PI), [0, 6], 'deg', KNOWN ? why : '');
+    KNOWN = true;
+    check(PL, `PSAX (papillary) ${key}: RV cells within 2 deg of the sector edge (${tag})`, areaOf(S, rv.filter((k) => { const q = xd(S, k); return half - Math.abs(Math.atan2(q[0], q[1])) < 2 * Math.PI / 180; })), [0, 0.3], 'cm2', why);
     KNOWN = false;
   }
   // severe MS in the same (tip-tracking) plane: no atrium, and the plane is a true

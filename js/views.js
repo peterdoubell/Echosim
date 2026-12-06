@@ -561,7 +561,17 @@ export function teePathPoint(s) {
 // ME_TURN: the shaft turned toward the patient's right (deg, about the
 // oesophageal path tangent, as teeManipulate's rotate) from that aim, shared by
 // the ME four-chamber, commissural, two-chamber and long-axis views, so their
-// 'same transducer and beam' relations hold.
+// 'same transducer and beam' relations hold. It stays 0 (review 13, TEE-6): the
+// four-chamber RA is cut by the left sector edge (RA / LA 0.44 ED, 0.56 ES), and
+// a turn would bring it in, but 10 / 15 / 18 / 20 deg were audited and each
+// breaks rows that hold today: the ME4C LV long axis leaves the beam (> 12 deg),
+// the apex leaves the ME4C + 60 / 90 / 130 deg planes (2.6-3.2 cm), the
+// commissural plane takes 17 cm2 of RV, the two-chamber plane loses the appendage
+// (0-0.7 cm2) and gains RV, the long-axis plane loses root lumen, and the
+// omniplane readout of the four-chamber preset goes negative. Other stations
+// (height, aim) on the path do not reach RA / LA 0.7 either. The RA needs the
+// oesophagus-to-RA geometry re-solved (audit rows 'ME4C: RA area / LA area',
+// KNOWN-FAIL).
 const ME_S = 1.0, ME_AIM = 0.65, ME_POST = 0.4, ME_TURN = 0;
 function meBaseProbe() {
   const pos = teePathPoint(ME_S), tgt0 = vadd(vadd(M, vscale(vsub(APEX, M), ME_AIM)), [0, 0, -ME_POST]);
