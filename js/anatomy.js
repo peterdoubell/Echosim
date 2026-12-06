@@ -113,8 +113,15 @@ const LVP = {
 // annulus holds back, following BASE_HOLD less of it (the annulus dilates ~35 %
 // as much as the cavity: DCM x1.11). Before, the scale faded to 1 over the basal
 // ~2.5 cm, so severe DCM measured a normal LVIDd (52 mm) at the report caliper.
-const BASE_HOLD = 0.65, BASE_FADE = 0.6;
-const lvGrow = (L, s) => (L.lvScale === 1 ? 1 : 1 + (L.lvScale - 1) * (1 - BASE_HOLD * smoothstep(LVP.sTop - BASE_FADE, LVP.sTop, s)));
+// A dilated LV is also more spherical: above the equator the basal taper opens up,
+// BASE_SPH of the dilatation more than the mid cavity (DCM: +2.8 % at the leaflet
+// tips), which also returns the volume the held-back annulus gives up.
+const BASE_HOLD = 0.65, BASE_FADE = 0.6, BASE_SPH = 0.12;
+const lvGrow = (L, s) => {
+  if (L.lvScale === 1) return 1;
+  const k = L.lvScale - 1, sph = k > 0 ? 1 + BASE_SPH * smoothstep(LVP.sEq - 2.0, LVP.sEq + 0.4, s) : 1;
+  return 1 + k * sph * (1 - BASE_HOLD * smoothstep(LVP.sTop - BASE_FADE, LVP.sTop, s));
+};
 
 // Mitral annulus centre: posterior to the LV long axis, so the LV outflow tract
 // occupies the anteroseptal base and the A4C plane (apex-mitral-tricuspid)
@@ -795,6 +802,7 @@ const gradeKey = (path) => (path.grade === 'mild' || path.grade === 'moderate' ?
 // tamponade: inspiratory diastolic septal flattening (fraction of the LV radius;
 // 0.4: an end-diastolic PSAX eccentricity index ~1.14 in inspiration, ~0.97 in expiration)
 const TAMP_SEPT_BOW = 0.4;
+const PH_SEPT = [0.48, 0.12], PH_WIDEN = 0.04, PH_FWIN = 0.08;
 export function rightHeartLoad(path = {}) {
   const g = gradeKey(path);
   const msPH = path.mitralStenosis && g === 'severe';           // secondary (post-capillary) PH
@@ -814,11 +822,21 @@ export function rightHeartLoad(path = {}) {
   // LV in diastole and it swings back in systole and on expiration (the
   // inspiratory share of a breath: hemodynamics respPath, 'insp' or a 'mix' blend)
   const insp = path.tamponade ? (path.resp === 'insp' ? 1 : path.resp === 'mix' ? path.respW || 0 : 0) : 0;
-  const septum = path.rvpo ? (kR) => 0.34 + 0.22 * kR   // (review 12: 0.34 at ED — the RV drawn at its solved size is a little smaller than the old fixed 1.3x)
+  // pressure overload flattens the septum through the whole cycle (review 13,
+  // PAT-7): PH_SEPT[0] = 0.48 of the LV radius at end-diastole (it was 0.34: an
+  // end-diastolic eccentricity index of 1.14, below the volume-overload cases;
+  // Ryan 1985: 1.26 +/- 0.11) and 0.60 at end-systole (0.56: index ~1.45-1.5)
+  const septum = path.rvpo ? (kR) => PH_SEPT[0] + PH_SEPT[1] * kR
     : msPH ? (kR) => 0.06 + 0.12 * kR
     : vol ? (kR) => (path.asd ? 0.55 : 0.46) * vol * (1 - kR)   // (the ASD's larger diastolic RV load)
     : insp > 0 ? (kR) => TAMP_SEPT_BOW * insp * (1 - kR) : null;
-  return { rvC, rvL, septum, msPH, trVol };
+  // (widen: the D-shaped LV keeps its end-diastolic volume by bulging away from
+  // the septum - the share of the LV radius added at end-diastole, none at
+  // end-systole where the septal shift is unchanged)
+  // (fwIn: the RV takes the space the flattened septum hands over in diastole, and
+  // holds the solved RV end-diastolic volume with its free wall standing in by
+  // this share of the transverse semi-axis)
+  return { rvC, rvL, septum, msPH, trVol, widen: path.rvpo ? PH_WIDEN : 0, fwIn: path.rvpo ? PH_FWIN : 0 };
 }
 // Anterior systolic swing of the aortic root above its annulus (cm): gain x the LA reservoir filling
 // (0 at its minimum, 1 at its maximum, from the atrial curve) x the reservoir
@@ -978,6 +996,7 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   const rvS = 1 - kR * 0.34 * rvC;                         // RV short-axis shortening (FAC ~45-50 % normal)
   const tapse = TAPSE_REF * kR * rvL;
   const septFlat = RH.septum ? RH.septum(kR) : 0;          // phase-dependent septal flattening
+  if (RH.widen) lvScale *= 1 + RH.widen * (1 - kR);        // (the flattened LV bulges away from the septum in diastole)
   // tricuspid rims: septal on the fibrous skeleton (the septal mitral hinge's
   // descent, LV clock); lateral = septal + the free wall's own shortening (RV clock)
   const tvSep = -TV_SEPT_W * dM;
@@ -1003,7 +1022,7 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   const rvW = rvpoScale * (1 + (lvScale - 1) * 0.35);
   const rv = {
     c: [rvB.c[0] - (rvpoScale - 1) * 1.2 + rvDir[0] * push, rvApexY + rvCreep + rvRy, rvB.c[2] + (rvpoScale - 1) * 0.6 + rvDir[2] * push],
-    r: [rvB.r[0] * rvS * rvW, rvRy, rvB.r[2] * rvS * rvW],
+    r: [rvB.r[0] * rvS * rvW * (1 - RH.fwIn * (1 - kR)), rvRy, rvB.r[2] * rvS * rvW],
   };
   // annulus normal, facing the RA, tilted by the lateral-minus-septal excursion
   const tvN = unit(mad(unit(sub(Tlive, [-2.3, rvApexY + 0.6, 1.9])), TV_LAT, (tvLatDrop - tvSep) / (2 * TV_R)));

@@ -3828,6 +3828,109 @@ SECTION = 'Pathology';
     const [ed, es] = ei(key);
     check('Right heart', `${key}: eccentricity index ED minus ES (diastolic flattening)`, ed - es, [0.08, 1], '', `ED ${ed.toFixed(2)}, ES ${es.toFixed(2)}`);
   }
+
+  // ---- heart (review 13, WI4): pressure overload flattens the septum at end-diastole too ----
+  {
+    const g = 'PH septum (review 13)';
+    // (Ryan 1985: ED 1.26 +/- 0.11, ES 1.44 +/- 0.16; b262fd2 1.14 / 1.53)
+    check(g, 'PH: LV eccentricity index at ED, severe pressure overload (PSAX)', phEd, [1.2, 1.4], '', 'septal shift 0.48 of the LV radius at ED (it was 0.34)');
+    check(g, 'PH: LV eccentricity index at ES (PSAX)', phEs, [1.35, 1.7], '');
+    const [nEd, nEs] = ei('normal');
+    check(g, 'normal: LV eccentricity index (ED)', nEd, [0.93, 1.07], '', `ES ${nEs.toFixed(2)}`);
+    // Straight septal edge of the LV BLOOD pool (what the image shows): the pool's
+    // boundary seen from the RV side, sampled every 0.05 cm across the septum; the
+    // longest stretch that a least-squares line fits within 0.05 cm and that lies
+    // within ~27 deg of the perpendicular to the LV-centroid -> RV-centroid line.
+    const septEdge = (key, ph, tol = 0.05) => {
+      const G = geo(ph, key), path = PATHS[key], S = planeSample(TTE_VIEWS.PSAX, G, path, 0.1), pr = S.p;
+      const big = (pred) => components(S, pred).comps.reduce((m, c) => (c.length > m.length ? c : m), []);
+      const lv = big((l, k) => l === TISSUE.LV || (l === TISSUE.MYO && isPapAt(G, ptK(S, k)))), rv = big((l) => l === TISSUE.RV);
+      const cen = (cs) => { let x = 0, y = 0; for (const k of cs) { x += S.X(k % S.nx); y += S.D(Math.floor(k / S.nx)); } return [x / cs.length, y / cs.length]; };
+      const c = cen(lv), r = cen(rv);
+      let u = [r[0] - c[0], r[1] - c[1]]; const L = Math.hypot(u[0], u[1]); u = [u[0] / L, u[1] / L];
+      const v = [-u[1], u[0]];
+      const at = (x, d) => { const q = add(pr.pos, add(mul(pr.dir, d), mul(pr.lat, x))); return classify(q[0], q[1], q[2], G, path).tissue; };
+      const pts = [];
+      for (let t = -3.5; t <= 3.5; t += 0.05) {
+        let e = null;
+        for (let q = 3.5; q >= -1.5; q -= 0.01) if (at(c[0] + v[0] * t + u[0] * q, c[1] + v[1] * t + u[1] * q) === TISSUE.LV) { e = q; break; }
+        pts.push(e);
+      }
+      let best = 0;
+      for (let a = 0; a < pts.length; a++) {
+        if (pts[a] == null) continue;
+        for (let b = a + 4; b < pts.length; b++) {
+          if (pts[b] == null) break;
+          const n = b - a + 1; let sx = 0, sy = 0, sxx = 0, sxy = 0;
+          for (let k = a; k <= b; k++) { const x = (k - a) * 0.05; sx += x; sy += pts[k]; sxx += x * x; sxy += x * pts[k]; }
+          const m = (n * sxy - sx * sy) / (n * sxx - sx * sx), q0 = (sy - m * sx) / n;
+          if (Math.abs(m) > 0.5) continue;
+          let worst = 0;
+          for (let k = a; k <= b; k++) worst = Math.max(worst, Math.abs(pts[k] - (q0 + m * (k - a) * 0.05)));
+          if (worst <= tol && (b - a) * 0.05 > best) best = (b - a) * 0.05;
+        }
+      }
+      return best;
+    };
+    const eEs = septEdge('phtn', esOf('phtn')), eEd = septEdge('phtn', 0);
+    check(g, 'PH PSAX ES: length of the straight septal edge of the LV blood pool', eEs, [1.5, 4], 'cm', `normal ES ${septEdge('normal', esOf('normal')).toFixed(2)} cm; b262fd2 1.30 cm`);
+    check(g, 'PH PSAX ED: length of the straight septal edge of the LV blood pool', eEd, [1.5, 4], 'cm', `normal ED ${septEdge('normal', 0).toFixed(2)} cm`);
+    // the D-shaped LV and the RV beside it keep their volumes (voxel counts on b262fd2: 84.5 and 182.4 mL)
+    const vPh = volume(geo(0, 'phtn'), 'LV', LVBOX);
+    check(g, 'PH: drawn LV EDV against its value before the septal change (84.5 mL)', (vPh / 84.5 - 1) * 100, [-5, 5], '%', `voxel ${vPh.toFixed(1)} mL, circulation ${hemoSummary(PATHS.phtn).EDV.toFixed(1)} mL`);
+  }
+
+  // ---- heart (review 13, WI3): the LV base remodels with the cavity and thickens ----
+  {
+    const g = 'LV base (review 13)';
+    // the report's caliper: 1.3 cm below the annulus, perpendicular to the long axis
+    // (b262fd2: DCM 51.8 / 45.2, MR 51.1 / 34.0, VSD 50.2 / 35.6, tamponade 46.7 / 32.8 mm)
+    const P3 = { normal: PATHS.normal, DCM: PATHS.dcm, MR: PATHS.mr, VSD: PATHS.vsd, tamponade: { effusion: true, tamponade: true } };
+    const RNG = { normal: [[46, 52], [30, 36]], DCM: [[62, 72], [52, 64]], MR: [[56, 64], [36, 44]], VSD: [[53, 60], null], tamponade: [[37, 44], null] };
+    const teich = (d) => 7 * d ** 3 / (2.4 + d);
+    for (const [key, p] of Object.entries(P3)) {
+      const s = hemoSummary(p), G0 = geometryAt(0, p), G1 = geometryAt(s.tMinVol, p);
+      const ed = lvLine(G0, 1.3), es = lvLine(G1, 1.3);
+      check(g, `${key}: report-caliper LVIDd`, ed && ed.lvid * 10, RNG[key][0], 'mm', `LVIDs ${es ? (es.lvid * 10).toFixed(1) : '-'} mm, circulation EDV ${s.EDV.toFixed(0)} mL`);
+      if (RNG[key][1]) check(g, `${key}: report-caliper LVIDs`, es && es.lvid * 10, RNG[key][1], 'mm');
+      check(g, `${key}: Teichholz volume of the report LVIDd / circulation EDV`, ed && teich(ed.lvid) / s.EDV, [0.75, 1.25], '');
+      const vox = volume(G0, 'LV', [-5, 5, -11, 1.5, -5, 5]);
+      check(g, `${key}: drawn ED LV cavity volume (voxel count, papillary muscle as cavity) / circulation EDV`, vox / s.EDV, [0.92, 1.08], '', `voxel ${vox.toFixed(0)} mL`);
+    }
+    check(g, 'DCM: mitral annulus dilatation (ED annular radius / normal)', geo(0, 'dcm').A.lv.mvR / GED.A.lv.mvR, [1.05, 1.2], '');
+    // Basal wall thickening on cursors FIXED in space, perpendicular to the long axis:
+    // horizontal lines h cm below the ED mitral centre, along the horizontal projection
+    // of the PLAX line from the transducer to the mitral centre. IVS / PW = the
+    // myocardial runs either side of the longest LV run. (b262fd2: IVS 0 % at 2.4 and
+    // 20 % at 2.8 cm - the top of the septum was the fixed outflow-tract frustum.)
+    const thickAt = (h) => {
+      const pp = TTE_VIEWS.PLAX.probe(), Mc = GED.A.lv.M;
+      let d = [Mc[0] - pp.pos[0], 0, Mc[2] - pp.pos[2]]; const l = Math.hypot(d[0], d[2]); d = d.map((q) => q / l);
+      const one = (G) => {
+        const P = [Mc[0] - d[0] * 7, Mc[1] - h, Mc[2] - d[2] * 7], runs = []; let cur = null;
+        for (let q = 0; q < 12; q += 0.01) {
+          const t = classify(P[0] + d[0] * q, P[1], P[2] + d[2] * q, G, {}).tissue;
+          if (!cur || cur.t !== t) { cur = { t, a: q, b: q }; runs.push(cur); }
+          cur.b = q + 0.01;
+        }
+        let i = -1, best = 0; runs.forEach((q, k) => { if (q.t === TISSUE.LV && q.b - q.a > best) { best = q.b - q.a; i = k; } });
+        const myo = (k) => (runs[k] && runs[k].t === TISSUE.MYO ? runs[k].b - runs[k].a : null);
+        return { ivs: myo(i - 1), pw: myo(i + 1) };
+      };
+      const e = one(GED), q = one(GES), pc = (a, b) => (a && b ? (b / a - 1) * 100 : null);
+      return { ivs: pc(e.ivs, q.ivs), pw: pc(e.pw, q.pw), e, q };
+    };
+    const mm1 = (x) => (x ? (x * 10).toFixed(1) : '-');
+    for (const h of [2.4, 2.8]) {
+      const t = thickAt(h);
+      check(g, `normal: septal thickening on a fixed perpendicular cursor ${h} cm below the ED mitral centre`, t.ivs, [25, 50], '%', `${mm1(t.e.ivs)} -> ${mm1(t.q.ivs)} mm`);
+      // KNOWN-FAIL at 2.4 cm (30 % on b262fd2 too): at ES that cursor is 0.95 cm below the
+      // descended annulus, where the mitral funnel lumen is wider than the body
+      KNOWN = h === 2.4;
+      check(g, `normal: posterior-wall thickening on that cursor (${h} cm)`, t.pw, [35, 60], '%', `${mm1(t.e.pw)} -> ${mm1(t.q.pw)} mm` + (KNOWN ? '; at ES the cursor is 0.95 cm below the descended annulus, in the mitral funnel (a full-thickness funnel wall leaves a ledge at the AV groove)' : ''));
+      KNOWN = false;
+    }
+  }
 }
 
 {
@@ -5522,6 +5625,8 @@ SECTION = 'Pathology';
       const ved = rvVox(geometryAt(pe, p)), ves = rvVox(geometryAt(pm, p)), ef = (1 - ves / ved) * 100;
       check(gV, `${key}: voxel RVEF minus solved RVEF`, ef - sR.RVEF, [-5, 5], 'pts', `voxel ${ef.toFixed(0)} %, solved ${sR.RVEF.toFixed(0)} %`);
       check(gV, `${key}: voxel RVEDV / solved RVEDV`, ved / sR.RVEDV, [0.85, 1.15], '', `voxel ${ved.toFixed(0)} mL, solved ${sR.RVEDV.toFixed(0)} mL`);
+      // (review 13, WI4: the PH septum flattened at end-diastole too)
+      if (key === 'phtn') check('PH septum (review 13)', 'PH: drawn RV EDV against its value before the septal change (182.4 mL)', (ved / 182.4 - 1) * 100, [-5, 5], '%', `voxel ${ved.toFixed(1)} mL`);
     }
     check(gV, 'severe MS: drawn RV FAC (A4C)', measureModel({ ...PATHS.ms, grade: 'severe' }).rvfac, [15, 35], '%', `solved RVEF ${hemoSummary(PATHS.ms).RVEF.toFixed(0)} %`);
 

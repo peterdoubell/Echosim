@@ -465,7 +465,10 @@ const edvRef = () => (_edvRef != null ? _edvRef : (_edvRef = hemoSummary({}).EDV
 //  - timing: kRV = (RVEDV - Vrv) / RV stroke volume, the solved RV volume.
 // RV_DRAW holds the calibration so the drawn RV voxel volume and EF track the
 // solved ones as the LV's track rho (verify-anatomy, 'Right-heart drive').
-const RV_DRAW = { longGain: 1, gamma: 1.55, lvExp: 0.8, lvhK: 0.36, septK: 0.55, wallK: 0.37,
+// (review 13: gamma 1.55 -> 1.8 with the LV base that follows the cavity - the
+// systolic outflow septum takes RV volume at end-systole and a small LV's base
+// leaves the RV room at end-diastole, +0.5-1 pt of drawn RVEF in every case)
+const RV_DRAW = { longGain: 1, gamma: 1.8, lvExp: 0.8, lvhK: 0.36, septK: 0.55, wallK: 0.37,
   afterloadRef: 35, afterloadK: 0.0115, lonMin: 0.3, cMin: 0.2, cMax: 1.3 };
 let _rvRef = null;
 const _rvDrive = new Map();
