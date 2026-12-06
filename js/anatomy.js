@@ -2981,8 +2981,10 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
     // right of the RA the middle lobe lies beyond the anterior mediastinal fat and
     // the pericardial reflections over the RA and the caval junctions, not against
     // the RA wall (the ME bicaval far field is RA wall, pericardium and fat)
-    const lbR = x * BL[0] + y * BL[1] + z * BL[2] - MIDLINE;
-    if (lbR < RIGHT_LUNG_L + 1.0) gap = Math.max(gap, LUNG_GAP_RA * smoothstep(RIGHT_LUNG_L + 1.0, RIGHT_LUNG_L - 0.5, lbR));
+    // (only in front of the oesophagus: behind it the right lower lobe wraps the
+    // hilum and fills the paravertebral gutter, out of every TEE and TTE sector)
+    const lbR = x * BL[0] + y * BL[1] + z * BL[2] - MIDLINE, abP = -(x * BP[0] + y * BP[1] + z * BP[2]);
+    if (lbR < RIGHT_LUNG_L + 1.0) gap = Math.max(gap, LUNG_GAP_RA * smoothstep(RIGHT_LUNG_L + 1.0, RIGHT_LUNG_L - 0.5, lbR) * smoothstep(-6.5, -4.5, abP));
     // (the mediastinal pleura follows the sac at a distance that varies with the
     // pericardial fat: the same lobulation as the rest of the lung margin)
     gap = Math.max(0.15, gap + LUNG_LOBE.sac * lungLobulation(lbR, -(x * BP[0] + y * BP[1] + z * BP[2]), x * BS[0] + y * BS[1] + z * BS[2]));
@@ -3012,8 +3014,49 @@ const LUNG_WINDOWS = (() => {
   const crux = lerp3(M0, T0, 0.5);
   const wa = mad(apex, unit(sub(apex, crux)), 2.5);                   // apical window (skin)
   const wp = mad([-0.35, 0.3, 0.35], BODY_AX.A, 7.0);                 // left parasternal window
-  return [wa, wp].map((w) => ({ w, u: unit(sub(_HC, w)), tan: Math.tan(32 * Math.PI / 180) }));
+  return [wa, wp].map((w) => ({ w, u: unit(sub(_HC, w)), tan: Math.tan(32 * Math.PI / 180), len: null }));
 })();
+// The window cones are acoustic windows onto the heart, not holes through the
+// chest (review 13, ANA-8): each ends LUNG_SHAPE.capBehind cm behind the posterior
+// epicardium along its own axis (W.len, from the end-diastolic heart), and
+// neither reaches behind the body-coronal plane at LUNG_SHAPE.postA (cm anterior of
+// the heart origin), so the lower lobes fill both paravertebral gutters behind
+// the heart. Unbounded, the apical cone's axis (right, posterior and superior
+// through the heart) removed the whole right posterior hemithorax and the
+// parasternal one most of the left lower lobe. Both caps are rounded
+// (capK), and the two cones join smoothly (joinK): a hard max of two
+// ruled surfaces is a crease, which a plane cuts as a cusp in the pleural line.
+export const LUNG_SHAPE = { capBehind: 4.0, capK: 1.5, postA: -6.0, joinK: 1.2 };
+// the share of b in smin(a, b, k) (for blending what goes with each value)
+const smixW = (a, b, k) => Math.max(0, Math.min(1, 0.5 + 0.5 * (a - b) / k));
+function lungWindowLen() {
+  if (LUNG_WINDOWS[0].len !== null) return;
+  const A = anatomyParams(0, 0, {}, null, 0);
+  for (const W of LUNG_WINDOWS) {
+    let last = 0;
+    for (let al = 0; al < 30; al += 0.05) { const p = mad(W.w, W.u, al); if (epiDist(p[0], p[1], p[2], A) < 0) last = al; }
+    W.len = last + LUNG_SHAPE.capBehind;
+  }
+}
+// The posterior mediastinum (oesophagus, descending aorta, azygos and the front
+// of the vertebral bodies) holds no lung: a rounded slab (body l from MED_KO.r to
+// MED_KO.l, anterior coordinate from MED_KO.back, in front of the vertebral
+// bodies, forward to behind the heart; corner radius rc), which keeps the TEE
+// probe's near field lung-free (>= 1.5 cm from the oesophageal path), and the
+// vertebral column itself (thorax3d SKEL: midline l0, radius 1.6, a ~ -8.3) with
+// a margin. Behind the slab the lungs wrap the sides of the vertebral bodies:
+// the paravertebral gutters. Value > 0 inside (cm).
+const MED_KO = { r: -3.1, l: 2.5, front: -1.0, back: -7.3, rc: 1.0, k: 0.8 };
+const SPINE_LUNG = { l0: -1.0, a: -8.3, r: 1.6 + 0.3 };
+function medKeepOut(lb, ab, sb) {
+  const hw = 0.5 * (MED_KO.l - MED_KO.r), ha = 0.5 * (MED_KO.front - MED_KO.back);
+  const qx = Math.abs(lb - 0.5 * (MED_KO.l + MED_KO.r)) - (hw - MED_KO.rc), qy = Math.abs(ab - 0.5 * (MED_KO.front + MED_KO.back)) - (ha - MED_KO.rc);
+  const slab = MED_KO.rc - (Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0));
+  // (the column tapers back with the chest wall above s 4, as thorax3d spineDist)
+  const k = sb > 4 ? Math.sqrt(Math.max(0.02, 1 - ((sb - 4) / 12) ** 2)) : 1;
+  const va = -1.5 - 8 * (0.55 + 0.45 * k) + 1.2;
+  return Math.max(slab, SPINE_LUNG.r - Math.hypot(lb - SPINE_LUNG.l0, ab - va));
+}
 // Lobulation of the visceral pleura where it borders the acoustic windows and the
 // posterior mediastinum: a smooth field (cm; body left / anterior / superior
 // coordinates) added to the lung boundary, so that no plane cuts it in a straight
@@ -3023,7 +3066,13 @@ const LUNG_WINDOWS = (() => {
 // pleura's distance from the sac varies by LUNG_LOBE.sac of the same field.
 // (sac 0.45: at 0.8 the mediastinal pleura undulated through +-70 deg of incidence
 // within 4 cm, which no pleural reflection shows, and its line was dim throughout.)
-export const LUNG_LOBE = { wl: 2.8, amp: 0.3, sac: 0.45, fine: 0.5 };
+// Over the front of the heart (the anterior margins of both lungs and the cardiac
+// notch, which the transgastric beams reach through the heart) the margin is
+// smoother: the field falls by antCut (finer octave by antFine) in front of body
+// anterior antA (+-1 cm) and right of body left antL (+-1 cm). (At full amplitude
+// the transgastric short-axis and RV-inflow far fields cut it as a zig-zag of
+// lung fingers, a garland of cusps in the pleural line.)
+export const LUNG_LOBE = { wl: 2.8, amp: 0.3, sac: 0.45, fine: 0.5, antCut: 0.5, antFine: 1.0, antA: 5.5, antL: 5.0 };
 const _LOBE_W = (() => {
   const f = (1 + Math.sqrt(5)) / 2, n = Math.hypot(1, f);
   return [[0, 1, f], [0, 1, -f], [1, f, 0], [1, -f, 0], [f, 0, 1], [-f, 0, 1]].map((d, i) =>
@@ -3033,13 +3082,15 @@ const _LOBE_W = (() => {
 const LOBE_REACH = 6 * LUNG_LOBE.amp * (1 + LUNG_LOBE.fine) * 1.01;
 function lungLobulation(l, a, s) {
   const k = 2 * Math.PI / LUNG_LOBE.wl;
+  const ant = smoothstep(LUNG_LOBE.antA - 1, LUNG_LOBE.antA + 1, a) * smoothstep(LUNG_LOBE.antL + 1, LUNG_LOBE.antL - 1, l);
+  const fine = LUNG_LOBE.fine * (1 - LUNG_LOBE.antFine * ant);
   let v = 0;
   for (const w of _LOBE_W) {
     const ph = k / w[3] * (l * w[0] + a * w[1] + s * w[2]);
     // (with a finer octave: an irregular margin has no long inflections)
-    v += Math.sin(ph + w[4]) + LUNG_LOBE.fine * Math.sin(2.13 * ph + 1.7 * w[4]);
+    v += Math.sin(ph + w[4]) + fine * Math.sin(2.13 * ph + 1.7 * w[4]);
   }
-  return LUNG_LOBE.amp * v;
+  return LUNG_LOBE.amp * (1 - LUNG_LOBE.antCut * ant) * v;
 }
 function isLung(x, y, z) {
   const lb = x * BL[0] + y * BL[1] + z * BL[2] - MIDLINE;
@@ -3052,12 +3103,19 @@ function isLung(x, y, z) {
   // would also vary across the surface and, where it is steep, pinch detached
   // islands of lung off the margin; a normal displacement cannot.)
   const sb = x * BS[0] + y * BS[1] + z * BS[2];
+  // (the right lung's anterior region, below, joins the rest of the lung
+  // smoothly: gR < 0 is lung)
+  let gR = 1e9;
   {
     const m1 = RIGHT_LUNG_L - lb, m2 = ab - RIGHT_LUNG_A;
     const m = Math.min(m1, m2);
-    if (m > -LOBE_REACH && m + (m1 < m2 ? lungLobulation(lb + m, ab, sb) : lungLobulation(lb, ab - m, sb)) > 0) return true;
     if (m >= LOBE_REACH) return true;
+    if (m > -LOBE_REACH - LUNG_SHAPE.joinK) gR = -(m + (m1 < m2 ? lungLobulation(lb + m, ab, sb) : lungLobulation(lb, ab - m, sb)));
+    if (gR < 0) return true;
   }
+  // (no lung in the posterior mediastinum, whatever the windows say)
+  const ko = medKeepOut(lb, ab, sb);
+  if (ko > MED_KO.k) return false;
   // the pleura keeps AORTA_PLEURA of mediastinal fat off the wall of the upper
   // descending aorta along its real (bowed) course from the isthmus to the level
   // behind the LA, not only round the straight axis used below: otherwise the left
@@ -3069,33 +3127,42 @@ function isLung(x, y, z) {
         sdCapsule(x, y, z, DTA_MID[0], DTA_MID[1], DTA_MID[2], DTA_P[0], DTA_P[1], DTA_P[2], rr) < 0) return false;
   }
   // general lung boundary (negative = aerated): everywhere outside the two
-  // acoustic-window cones and, posteriorly, outside the posterior mediastinum
+  // acoustic-window cones (each capped behind the heart) and the posterior
+  // mediastinum; the cones join smoothly, and the lobulation is read at the
+  // foot of the perpendicular on the joined surface (feet blended as the values)
+  lungWindowLen();
   let g = -1e9, fl = lb, fa = ab, fs = sb;                              // boundary value; foot of the perpendicular (body coordinates)
-  if (ab < 0) {                                                        // posterior mediastinum (rounded)
-    const m = Math.min(0, ab + 1.5), h = Math.hypot(lb, m);
-    g = 2.8 - h;
-    if (h > 1e-6) { fl = lb + g * lb / h; fa = ab + g * m / h; }
-  }
   for (const W of LUNG_WINDOWS) {
     const vx = x - W.w[0], vy = y - W.w[1], vz = z - W.w[2];
     const al = vx * W.u[0] + vy * W.u[1] + vz * W.u[2];
     if (al <= 0) continue;
     const px = vx - W.u[0] * al, py = vy - W.u[1] * al, pz = vz - W.u[2] * al;
     const pr = Math.sqrt(px * px + py * py + pz * pz);
-    const c = al * W.tan + 1.2 - pr;
-    if (c > g) {
-      g = c;
-      // gradient of the cone's boundary value: tan along the axis, -1 radially
-      const ir = pr > 1e-6 ? 1 / pr : 0, k = c / (1 + W.tan * W.tan);
-      const gx = W.tan * W.u[0] - px * ir, gy = W.tan * W.u[1] - py * ir, gz = W.tan * W.u[2] - pz * ir;
-      fl = lb - k * (gx * BL[0] + gy * BL[1] + gz * BL[2]);
-      fa = ab + k * (gx * BP[0] + gy * BP[1] + gz * BP[2]);
-      fs = sb - k * (gx * BS[0] + gy * BS[1] + gz * BS[2]);
-    }
+    const c0 = al * W.tan + 1.2 - pr;
+    // gradient of the cone's boundary value: tan along the axis, -1 radially
+    const ir = pr > 1e-6 ? 1 / pr : 0, kc = c0 / (1 + W.tan * W.tan);
+    const gx = W.tan * W.u[0] - px * ir, gy = W.tan * W.u[1] - py * ir, gz = W.tan * W.u[2] - pz * ir;
+    let cl = lb - kc * (gx * BL[0] + gy * BL[1] + gz * BL[2]), ca = ab + kc * (gx * BP[0] + gy * BP[1] + gz * BP[2]), cs = sb - kc * (gx * BS[0] + gy * BS[1] + gz * BS[2]);
+    // the caps: behind the heart along the axis, and the coronal plane postA
+    const e1 = W.len - al, e2 = ab - LUNG_SHAPE.postA;
+    const e = smin(e1, e2, LUNG_SHAPE.capK), we = smixW(e1, e2, LUNG_SHAPE.capK);         // weight of e2
+    const el = lb + e1 * (W.u[0] * BL[0] + W.u[1] * BL[1] + W.u[2] * BL[2]) * (1 - we);
+    const ea = ab - e1 * (W.u[0] * BP[0] + W.u[1] * BP[1] + W.u[2] * BP[2]) * (1 - we) - e2 * we;
+    const es = sb + e1 * (W.u[0] * BS[0] + W.u[1] * BS[1] + W.u[2] * BS[2]) * (1 - we);
+    const c = smin(c0, e, LUNG_SHAPE.capK), wc = smixW(c0, e, LUNG_SHAPE.capK);         // weight of the cap
+    cl += (el - cl) * wc; ca += (ea - ca) * wc; cs += (es - cs) * wc;
+    if (g < -1e8) { g = c; fl = cl; fa = ca; fs = cs; continue; }
+    const wj = 1 - smixW(g, c, LUNG_SHAPE.joinK);                                  // (smooth max: weight of c)
+    g = smax(g, c, LUNG_SHAPE.joinK);
+    fl += (cl - fl) * wj; fa += (ca - fa) * wj; fs += (cs - fs) * wj;
   }
   // the lung's edge is a lobulated margin (the lingula, the cardiac notch, the
   // fissures), not the ruled surface of a cone: the boundary undulates
   if (g > -LOBE_REACH && g < LOBE_REACH) g += lungLobulation(fl, fa, fs);
+  // the posterior mediastinum (no lobulation: the oesophagus stays clear), and
+  // the right lung's anterior region, both joined smoothly
+  g = smax(g, ko, MED_KO.k);
+  if (gR < 1e8) g = smin(g, gR, LUNG_SHAPE.joinK);
   if (ab < 0) {
     // the left pleura/lung wraps the descending aorta posterolaterally: aerated lung
     // from AORTA_PLEURA behind the aortic wall (the bright pleural line behind it
