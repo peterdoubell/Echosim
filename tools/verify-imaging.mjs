@@ -101,6 +101,98 @@ if (want('speckle')) {
   }
 }
 
+// ============================================================================
+// 2. Laminar colour aliasing (WI29, PHY-2)
+// ============================================================================
+// Every colour pixel of one laminar stream, against its TRUE line-of-sight velocity
+// (velocityAt at the pixel's in-plane point, as the renderer reads it): the share
+// drawn in the wrapped hue (red / blue opposite to the true direction) by |v.beam| /
+// Nyquist, over 8 frames (the estimator noise is re-drawn each frame); and the
+// unwrapped islands inside the aliased core (pixels at 1.1-1.9 x Nyquist that keep
+// the true hue: a mosaic), as connected regions (8-neighbour) in mm2.
+const FLOWS = (await import('../js/cardiac-model.js')).FLOW;
+const { FLOW_POOLS } = await import('../js/echo.js');
+const { velocityAt } = await import('../js/cardiac-model.js');
+function colourTruth(R, path, tag, kindOnly = -1) {
+  const W = R.SW, H = R.SH, nyq = R.box.nyq, P = R.probe.pos, d = R.probe.dir, l = R.probe.lat;
+  const a = new Float32Array(W * H).fill(-1), wrapped = new Uint8Array(W * H);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const q = j * W + i; if (!(R.alpha[q] > 0) || (kindOnly >= 0 && R.kind[q] !== kindOnly)) continue;
+    const t = Math.atan2(i - R.cx, j - R.apexY), dep = Math.hypot(i - R.cx, j - R.apexY) / R.pxPerCm;
+    const bx = Math.cos(t) * d[0] + Math.sin(t) * l[0], by = Math.cos(t) * d[1] + Math.sin(t) * l[1], bz = Math.cos(t) * d[2] + Math.sin(t) * l[2];
+    const k = R.kind[q]; let mask = 0; for (const [fl, m] of Object.entries(FLOW_POOLS)) if (m & (1 << k)) mask |= 1 << fl;
+    const v = velocityAt(P[0] + dep * bx, P[1] + dep * by, P[2] + dep * bz, R.G, path, mask);
+    if (!v || v.flow !== FLOWS[tag] || (v.variance || 0) > 0.02) continue;
+    const los = v.vx * bx + v.vy * by + v.vz * bz;
+    a[q] = Math.abs(los) / nyq;
+    wrapped[q] = (R.rgb[q * 3] > R.rgb[q * 3 + 2]) !== (los < 0) ? 1 : 0;
+  }
+  return { a, wrapped, W, H };
+}
+function components(W, H, sel) {
+  const lab = new Int32Array(W * H), sizes = [], st = [];
+  for (let q = 0; q < W * H; q++) {
+    if (lab[q] || !sel(q)) continue;
+    let n = 0; lab[q] = 1; st.push(q);
+    while (st.length) {
+      const c = st.pop(); n++;
+      const ci = c % W, cj = (c / W) | 0;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        const ni = ci + di, nj = cj + dj; if (ni < 0 || nj < 0 || ni >= W || nj >= H) continue;
+        const nq = nj * W + ni; if (!lab[nq] && sel(nq)) { lab[nq] = 1; st.push(nq); }
+      }
+    }
+    sizes.push(n);
+  }
+  return sizes.sort((x, y) => y - x);
+}
+if (want('alias')) {
+  const g = 'Colour aliasing (WI29)';
+  for (const [view, ph, tag] of [['A4C', 0.60, 'MITRAL_IN'], ['A5C', 0.15, 'LVOT'], ['PSAX_AV', 0.2, 'RVOT']]) {
+    let nCore = 0, wCore = 0, nLow = 0, wLow = 0, island = 0, nIsl = 0, px2 = 0;
+    for (let f = 0; f < 8; f++) {
+      const R = renderDoppler(view, ph, {}), T = colourTruth(R, {}, tag);
+      px2 = 100 / (R.pxPerCm * R.pxPerCm);                        // mm2 per pixel
+      for (let q = 0; q < T.W * T.H; q++) {
+        const a = T.a[q]; if (a < 0) continue;
+        if (a >= 1.1 && a <= 1.9) { nCore++; wCore += T.wrapped[q]; }
+        else if (a < 0.95) { nLow++; wLow += T.wrapped[q]; }
+      }
+      const isl = components(T.W, T.H, (q) => T.a[q] >= 1.1 && T.a[q] <= 1.9 && !T.wrapped[q]);
+      nIsl += isl.length; if (isl.length && isl[0] > island) island = isl[0];
+    }
+    const nm = `normal ${view} ${ph.toFixed(2)} (${tag})`;
+    check(g, `${nm}: colour pixels wrapped at 1.1-1.9 x Nyquist (8 frames)`, nCore ? wCore / nCore : null, [0.95, 1], '', `${nCore} px`);
+    check(g, `${nm}: colour pixels wrapped below 0.95 x Nyquist`, nLow ? wLow / nLow : null, [0, 0.01], '', `${nLow} px`);
+    check(g, `${nm}: largest unwrapped island inside the aliased core`, island * px2, [0, 1], 'mm2', `${(nIsl / 8).toFixed(1)} islands per frame`);
+  }
+  // MS PISA dome (A4C 0.62): the laminar convergence in the LA wraps as one
+  // cap whose border is a thin band: the full width of the band of 'wrong' pixels
+  // (wrapped below 1 x Nyquist, or not wrapped above it), from each one's distance
+  // to the 1 x Nyquist isovelocity contour (|a - 1| / |grad a|, in mm), 95th percentile
+  {
+    const path = { mitralStenosis: true, grade: 'severe' };
+    const dist = [], comps = [];
+    for (let f = 0; f < 6; f++) {
+      const R = renderDoppler('A4C', 0.62, path), T = colourTruth(R, path, 'MITRAL_IN', TISSUE.LA), W = T.W;
+      const mmPx = 10 / R.pxPerCm;
+      for (let q = W + 1; q < W * (T.H - 1) - 1; q++) {
+        const a = T.a[q]; if (a < 0.5 || a > 1.5) continue;           // (the first alias contour; at 2 x Nyquist a laminar estimate wraps back)
+        if ((a < 1) === !T.wrapped[q]) continue;                   // right side of the contour
+        const ax = T.a[q + 1] >= 0 && T.a[q - 1] >= 0 ? (T.a[q + 1] - T.a[q - 1]) / 2 : 0;
+        const ay = T.a[q + W] >= 0 && T.a[q - W] >= 0 ? (T.a[q + W] - T.a[q - W]) / 2 : 0;
+        const gr = Math.hypot(ax, ay); if (gr < 1e-4) continue;
+        dist.push(Math.abs(a - 1) / gr * mmPx);
+      }
+      const mm2 = (10 / R.pxPerCm) ** 2;
+      comps.push(components(W, T.H, (q) => T.a[q] >= 0 && T.wrapped[q]).filter((n) => n * mm2 >= 0.5).length);
+    }
+    dist.sort((x, y) => x - y);
+    check(g, 'severe MS A4C 0.62 PISA dome: alias band full width (95th percentile of the wrong-hue pixels)', dist.length ? 2 * dist[Math.floor(0.95 * dist.length)] : 0, [0, 2], 'mm', `${dist.length} wrong-hue px over 6 frames`);
+    check(g, 'severe MS A4C 0.62 PISA dome: wrapped regions >= 0.5 mm2 (most in one frame)', Math.max(...comps), [1, 1], '', `per frame ${comps.join(' ')}`);
+  }
+}
+
 // ---- report ------------------------------------------------------------------
 const fmt = (v) => (typeof v === 'number' ? v.toFixed(2) : String(v));
 let pass = 0, known = 0, fail = 0, lastGroup = '';

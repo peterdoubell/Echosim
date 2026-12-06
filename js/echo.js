@@ -1067,7 +1067,12 @@ export class EchoView {
         let mx = x + sx, my = y + sy, mz = z + sz;
         if (my < baseY + 0.3) { my = apxY + (my - apxY) * lsyInv; mx *= rS; mz *= rS; scls[q] = 1; }
         else { my -= dMy; scls[q] = 3; }
-        sI[q] = e * scatSmooth(mx * lux + my * luy + mz * luz, mx * lvx + my * lvy + mz * lvz, mx * lex + my * ley + mz * lez, 0x3c6ef372);
+        // (the seed is arbitrary, like every speckle seed: it picks one realisation.
+        // Image measures of thin structures read through the speckle are noisy, the
+        // MS AML body / tip thickness ratio on the image above all: 0.54-0.76 over
+        // the blood seeds on review 13's build, 0.58-0.89 over heart seeds here, with
+        // the same mean cross-profile)
+        sI[q] = e * scatSmooth(mx * lux + my * luy + mz * luz, mx * lvx + my * lvy + mz * lvz, mx * lex + my * ley + mz * lez, 0x9b05688c);
         sQ[q] = e * SCAT_Q[0];
       } else {
         if (!statOk[q]) {
@@ -1342,17 +1347,21 @@ export class EchoView {
                   // per-cell variance estimate: noisy, as a scanner's is
                   vr = clamp(vr * (0.75 + 0.5 * hash01(cx0 * 73856093 ^ cy0 * 19349663, cz0 ^ bloodSalt)), 0, 1);
                 } else {
-                  // Laminar flow is not a flat fill either: each ~2 mm colour cell
-                  // holds an autocorrelation ESTIMATE of the mean velocity from a
-                  // few pulses, so it scatters about the true value, re-drawn every
-                  // frame: a mottled column whose mean is still the flow's velocity.
-                  // The estimator's spread has a part set by the ensemble length and
-                  // the signal-to-noise ratio (a fraction of the Nyquist limit,
-                  // LAMINAR_FLOOR, whatever the speed: slow venous and inflow columns
-                  // mottle as visibly as fast ones) and a part that grows with the
-                  // spectral width, i.e. with the velocity (LAMINAR_MOTTLE).
-                  const jc = 5, cx0 = Math.floor(wx * jc), cy0 = Math.floor(wy * jc), cz0 = Math.floor(wz * jc);
-                  const dv = clamp(scatGauss(cx0, cy0, cz0, bloodSalt ^ 0x51ed270b), -2, 2) * (LAMINAR_MOTTLE * alos + LAMINAR_FLOOR * nyqEff);
+                  // Laminar flow is not a perfectly flat fill either: each ~2 mm colour
+                  // cell holds an autocorrelation ESTIMATE of the mean velocity from a
+                  // few pulses, re-drawn every frame. After the scanner's spatial
+                  // filtering a laminar estimate scatters by only a few per cent of
+                  // the Nyquist limit: a part set by the ensemble length and the
+                  // signal-to-noise ratio (LAMINAR_FLOOR, a fraction of the Nyquist
+                  // limit) and a part that grows with the spectral width, i.e. with
+                  // the velocity (LAMINAR_MOTTLE). So a laminar stream that exceeds
+                  // the limit aliases as ONE coherent island bounded by a smooth
+                  // isovelocity contour (bright yellow straight to bright cyan), not
+                  // as a mosaic: a mosaic is the variance branch above (turbulence).
+                  // (The noise is a smooth field over ~2 mm cells, interpolated, so it
+                  // shows no square tiles, and it is read at the in-plane point: the
+                  // elevation dither would checkerboard it.)
+                  const dv = clamp(scatSmooth(wx0 * 5, wy0 * 5, wz0 * 5, bloodSalt ^ 0x51ed270b), -2, 2) * (LAMINAR_MOTTLE * alos + LAMINAR_FLOOR * nyqEff);
                   // (the estimate keeps the flow's sign: noise does not flip a cell,
                   // nor does it wrap a cell that the flow itself does not alias)
                   const lim = alos < 0.97 * nyqEff ? 0.97 * nyqEff : 1e9;
@@ -1917,12 +1926,33 @@ export class EchoView {
       }
       const exV = [this._scatExcess(st.vent, this._offLx, this._offLy), this._scatExcess(st.vent, this._offAx, this._offAy)];
       const exF = this._exFlat;
-      for (let idx = 0; idx < w * h; idx++) {
+      // The excess assumes the pass's neighbours hold the same field at the same
+      // amplitude. Where they do not (a thin bright layer between dark ones, the
+      // border between two populations, whose fields are independent), the
+      // correlated cross terms are missing and the full correction would leave the
+      // layer too dark: it is scaled by eta, the mean over the two adjacent taps of
+      // min(1, neighbour amplitude / own amplitude), 0 for another population.
+      const L = 2 * this._RMAX + 1, RMx = this._RMAX, N = w * h;
+      const oLx = this._offLx, oLy = this._offLy, oAx = this._offAx, oAy = this._offAy;
+      const eta = (idx, c, e2, ox, oy, b) => {
+        let s = 0;
+        for (let sg = -1; sg <= 1; sg += 2) {
+          const o = b * L + RMx + sg, q = idx + oy[o] * w + ox[o];
+          if (q < 0 || q >= N || !mask[q] || scls[q] !== c) continue;
+          const r = w2[q];
+          s += r >= e2 ? 1 : Math.sqrt(r / e2);
+        }
+        return 0.5 * s;
+      };
+      for (let idx = 0; idx < N; idx++) {
         const c = scls[idx];
         if (!mask[idx] || c === 0) continue;
+        const e2 = w2[idx]; if (!(e2 > 0)) continue;
         let li = (depthBuf[idx] * lutK) | 0; if (li >= LN) li = LN - 1;
-        const ex = c === 1 ? exV : exF, o = bin[idx] * RM1;
-        const s = 1 / Math.sqrt(ex[0][o + latLut[li]] * ex[1][o + axLut[li]]);
+        const ex = c === 1 ? exV : exF, b = bin[idx], o = b * RM1;
+        const xl = 1 + (ex[0][o + latLut[li]] - 1) * eta(idx, c, e2, oLx, oLy, b);
+        const xa = 1 + (ex[1][o + axLut[li]] - 1) * eta(idx, c, e2, oAx, oAy, b);
+        const s = 1 / Math.sqrt(xl * xa);
         sI[idx] *= s; sQ[idx] *= s;
       }
     }
@@ -3251,10 +3281,13 @@ function specBeats(path) {
 // high-variance cell the mean of the broad spectrum still leans the flow's way,
 // so the hue follows the true direction (with a random magnitude), and only an
 // occasional cell wraps.
-// cell-to-cell scatter of the colour velocity estimate in laminar flow (fraction of the velocity, 1 SD)
-export const LAMINAR_MOTTLE = 0.22;
+// cell-to-cell scatter of the colour velocity estimate in laminar flow (fraction of
+// the velocity, 1 SD; clipped at 2 SD): a few per cent, as a spatially filtered
+// autocorrelation estimate of laminar flow scatters (review 13: 0.22 / 0.07 broke a
+// laminar alias into a red / blue mosaic)
+export const LAMINAR_MOTTLE = 0.02;
 // ... and its velocity-independent part (fraction of the Nyquist limit, 1 SD)
-export const LAMINAR_FLOOR = 0.07;
+export const LAMINAR_FLOOR = 0.02;
 export function dopplerColor(los, nyq, variance, jitter) {
   const raw = Number.isFinite(los) ? los : 0;
   const jit = Number.isFinite(jitter) ? jitter : 0;
