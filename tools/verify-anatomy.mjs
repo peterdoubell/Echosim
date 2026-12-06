@@ -2293,6 +2293,16 @@ function yArmRow(grp, vn, tag, ph, st = 3, path = {}, label = '') {
       check(PL, `A5C: aortic sections beyond the root, count / largest (${tag})`, extra.length + (extra[0] || 0) / 10, [0, 1.3], '',
         `${extra.map((a) => a.toFixed(1)).join(' / ') || 'none'} cm2 (descending aorta <= 3 cm2)`);
     }
+    // KNOWN-FAIL (review 13, TTE-8; deferred): a five-chamber view shows the RA
+    // beside the root. The model's RA lies 1-4 cm behind every apical plane that
+    // holds the aortic-valve centre, and no plane that passes the rows above shows
+    // more than ~1.9 cm2 of it: it needs an anterior RA vestibule beside the right
+    // of the root at valve level (new anatomy, not this round).
+    const S5 = planeSample(v, GED, {}, 0.08);
+    KNOWN = true;
+    check(PL, 'A5C: RA area in the plane with the A5C rows above passing (ED)', areaOf(S5, cellsWhere(S5, (l) => l === T.RA)), [4, 25], 'cm2',
+      'the RA lies behind every apical plane through the aortic valve: needs an anterior RA vestibule beside the root (deferred, TTE-8)');
+    KNOWN = false;
   }
   // A4C end-systole: open cavity, area change consistent with the A2C
   {
@@ -3260,30 +3270,51 @@ const FOLD_PHASES = [0, 0.1, 0.2, 0.3, 0.42, 0.62, 0.8];
     // muscle's section' was the moderator band cut across its middle; the muscle
     // now runs through the band where this plane crosses it and down to the
     // anterior wall). An island that only hangs on a chorda or a leaflet is free.
-    let sep = 0, any = 0, atS = 0, atA = 0;
-    for (const ph of Array.from({ length: 20 }, (_, i) => i * 0.05)) {
-      const G = geometryAt(ph, {}), S = planeSample(EXTRA_VIEWS.RVIT, G, {}, 0.05);
-      const { comps } = components(S, (l) => l === TISSUE.MYO);
-      let s = 0, a = 0;
-      for (const cells of comps) {
-        let free = true;
-        for (const k of cells) {
-          const i = k % S.nx;
-          for (const kk of [i + 1 < S.nx ? k + 1 : -1, i > 0 ? k - 1 : -1, k + S.nx, k - S.nx]) {
-            const l = kk >= 0 && kk < S.lab.length ? S.lab[kk] : -1;
-            if (l !== TISSUE.MYO && l !== TISSUE.RV && l !== TISSUE.VALVE) { free = false; break; }
+    const islands = (path, step) => {
+      let sep = 0, any = 0, atS = 0, atA = 0;
+      for (const ph of Array.from({ length: 20 }, (_, i) => i * 0.05)) {
+        const G = geometryAt(ph, path), S = planeSample(EXTRA_VIEWS.RVIT, G, path, step);
+        const { comps } = components(S, (l) => l === TISSUE.MYO);
+        let s = 0, a = 0;
+        for (const cells of comps) {
+          let free = true;
+          for (const k of cells) {
+            const i = k % S.nx;
+            for (const kk of [i + 1 < S.nx ? k + 1 : -1, i > 0 ? k - 1 : -1, k + S.nx, k - S.nx]) {
+              const l = kk >= 0 && kk < S.lab.length ? S.lab[kk] : -1;
+              if (l !== TISSUE.MYO && l !== TISSUE.RV && l !== TISSUE.VALVE) { free = false; break; }
+            }
+            if (!free) break;
           }
-          if (!free) break;
+          if (!free) continue;
+          a += cells.length * S.step * S.step;
+          for (const k of cells) { const q = ptK(S, k); if (lumenDist(q[0], q[1], q[2], G.A, 'LV_EPI') < 0) s += S.step * S.step; }
         }
-        if (!free) continue;
-        a += cells.length * S.step * S.step;
-        for (const k of cells) { const q = ptK(S, k); if (lumenDist(q[0], q[1], q[2], G.A, 'LV_EPI') < 0) s += S.step * S.step; }
+        if (s > sep) { sep = s; atS = ph; }
+        if (a > any) { any = a; atA = ph; }
       }
-      if (s > sep) { sep = s; atS = ph; }
-      if (a > any) { any = a; atA = ph; }
-    }
+      return { sep, any, atS, atA };
+    };
+    const { sep, any, atS, atA } = islands({}, 0.05);
     check('RV inflow', 'RVIT: septal (LV epicardium) myocardium island inside the RV (worst of phases 0-0.95)', sep, [0, 0], 'cm2', sep > 0 ? `phase ${atS}` : '');
     check('RV inflow', 'RVIT: myocardial islands not continuous with a wall (worst of 20 phases, 0-0.95)', any, [0, 0.1], 'cm2', `phase ${atA.toFixed(2)}; b262fd2 0.34-0.61 cm2 (the moderator band)`);
+    // the same in the other cases: the two the finding names (TR, PH) on the same
+    // 0.05 cm grid, the rest on a 0.1 cm grid. KNOWN-FAIL where a section that is
+    // not the band is still cut free (all three fail on b262fd2 as well, with the
+    // band island on top: asd 0.61, vsd 4.05, tamponade 0.53 cm2):
+    const WHY = {
+      asd: 'the head of the posterior papillary muscle is cut clear of the diaphragmatic wall of the dilated RV at end-diastole',
+      vsd: 'the plane grazes the root of the posterior papillary muscle at the septal junction of the volume-loaded LV in mid-diastole',
+      tamponade: 'the inverted RV free wall (early-diastolic collapse) is cut obliquely',
+    };
+    for (const [key, path] of Object.entries({ ...PATHS, tamponade: { effusion: true, tamponade: true } })) {
+      if (key === 'normal') continue;
+      const named = key === 'tr' || key === 'phtn', r = islands(path, named ? 0.05 : 0.1);
+      KNOWN = !!WHY[key] && r.any > 0.1;
+      check('RV inflow', `RVIT ${key}: myocardial islands not continuous with a wall (worst of 20 phases${named ? '' : ', 0.1 cm grid'})`, r.any, [0, 0.1], 'cm2',
+        `phase ${r.atA.toFixed(2)}` + (KNOWN ? `; ${WHY[key]}` : ''));
+      KNOWN = false;
+    }
   }
   {
     // (review 13, TTE-4 / ANA-9) the anterior papillary muscle is cut along its
@@ -4013,10 +4044,13 @@ SECTION = 'Pathology';
     for (const vn of ['PSAX_AV', 'RVIT']) for (const key of Object.keys(C12)) {
       let worst = 4, at = 0;
       for (let i = 0; i < 20; i++) { const d = lungMin(ALL_V[vn], gAt(key, i), C12[key]); if (d < worst) { worst = d; at = i * 0.05; } }
-      // KNOWN-FAIL (RVIT, as on b262fd2): its window lies at the lung edge at every phase
+      // KNOWN-FAIL (RVIT, as on b262fd2): its window lies at the lung edge at every
+      // phase. No roll, tilt or coronary-sinus weight of the plane clears it, and the
+      // beam swing that does (60 deg) meets the tricuspid inflow at 23 deg (limit 15):
+      // it needs the parasternal lung window near the skin (the vessels group's isLung)
       KNOWN = vn === 'RVIT' && worst <= 3;
       check(g, `${vn} ${key}: first lung depth on any beam, minimum over 20 phases (4 = none within 4 cm)`, worst, [3.001, 4], 'cm',
-        worst < 4 ? `at ${at.toFixed(2)}` + (KNOWN ? '; the RV inflow window lies at the lung edge at every phase (pivoting does not clear it): pending the RVIT plane re-search' : '') : '');
+        worst < 4 ? `at ${at.toFixed(2)}` + (KNOWN ? '; the RV inflow window lies at the lung edge at every phase (neither pivoting nor a plane re-search clears it): pending vessels (parasternal lung window)' : '') : '');
       KNOWN = false;
     }
     GC.clear();

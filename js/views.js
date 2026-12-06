@@ -353,6 +353,18 @@ export const TTE_VIEWS = {
 // great artery in the far field (rolled 35 / tilted 15 it cuts ~9 cm2 of the
 // aortic root). The IVC, near vertical, crosses this tilted long-axis plane at
 // ~40 deg (as it crosses the PLAX): its mouth is cut, not a length of tube.
+// (Review 13, TTE-4: the round echo that floated in the RV on this plane was the
+// moderator band cut across its middle. A re-search over rolls 10-38, tilts 2-22
+// and CS weights 0.4-0.8 (144 planes) found no plane that spares the septum and
+// misses the band: the band section vanishes only where the plane passes on the
+// septal side of the band's septal end, and then 6-15 % of the sector is septum
+// and LV. The plane is therefore unchanged and the anatomy carries the fix: the
+// anterior papillary muscle runs through the band where this plane crosses it
+// (anatomy.js APM_BAND, 0.57-0.79 cm from the septal end over the cycle) and on
+// to the anterior wall, so the plane cuts the muscle along its length with its
+// chordae. The window also lies at the lung edge - first lung at 2.05 cm in five
+// cases: no roll, tilt or CS weight clears it, and the 60 deg swing that does
+// meets the tricuspid inflow at 23 deg; that is the parasternal lung window's.)
 // Within it the beam runs posteriorly from the chest wall, swung RVIT_SWING
 // toward the inflow axis (the probe angled inferomedially toward the right hip),
 // so the beam crosses the valve from the RV into the RA, meeting the tricuspid
