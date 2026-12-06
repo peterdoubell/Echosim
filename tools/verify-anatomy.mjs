@@ -61,6 +61,10 @@ function tvSeptOffset(A0, A) {
 
 const rows = [];
 let SECTION = 'Normal';                         // report section of the rows that follow
+// review 13 WI1: unturned ME4C + 45-60 deg rows that stay out of range (KNOWN-FAIL; set from the measured values)
+const UNTURNED_KNOWN = { '45tr': true, '50tr': true, '55tr': true, '60tr': true, '55br': true, '60br': true, '45pool': true, '50pool': true, '55pool': true, '60pool': true };
+const UNTURNED_NOTE = 'AL body 0.4-0.75 cm off the wall on the flank these planes cut; closing it lowers PSAX AL ES/ED below 1 and closes the TG mid SAX cleft (anatomy.js PAP)';
+const UNTURNED_NOTE_POOL = 'ES: the two muscles wall off an apical LV pocket in these planes (anatomy.js PAP)';
 let KNOWN = false;                              // rows that follow are KNOWN-FAIL
 function check(group, name, val, range, unitStr = 'cm', note = '') {
   const ok = val != null && Number.isFinite(val) && val >= range[0] && val <= range[1];
@@ -1725,8 +1729,9 @@ const worstOf = (xs) => xs.reduce((m, v) => (v.val > m.val ? v : m), { val: -1e9
   const tg = pms(TEE_VIEWS.TGSAX, GED);
   for (let i = 0; i < 2; i++) {
     check('TGSAX', `${nm[i]} PM cross-section diameter (ED)`, 2 * Math.sqrt(tg.area[i] / Math.PI), [1.0, 1.5]);
-    check('TGSAX', `${nm[i]} PM to endocardium gap (ED)`, tg.gap[i], [0.15, 0.6]);
   }
+  // (review 13: the complete 0.15-0.6 cm gap all round each muscle is replaced by
+  // the partial-cleft rows of the review-13 papillary block below)
   const pEd = pms(TTE_VIEWS.PSAX, GED), pEs = pms(TTE_VIEWS.PSAX, GES);
   for (let i = 0; i < 2; i++) {
     // KNOWN-FAIL (posteromedial, ~0.9): its head descends below the plane's
@@ -1774,26 +1779,9 @@ const worstOf = (xs) => xs.reduce((m, v) => (v.val > m.val ? v : m), { val: -1e9
     for (const vn of ['A2C', 'A4C', 'A3C', 'MECOMM']) {
       const S = planeSample(TTE_VIEWS[vn] || EXTRA_VIEWS[vn] || TEE_VIEWS[vn], G, {}, 0.05);
       check('Papillary', `${vn} (${ph}): blood cleft between a papillary muscle and the wall over its lower 40 %`, cleft(S, G, 0.4), [0, 0.15]);
-      // KNOWN-FAIL at ED in A2C and ME commissural (A4C and A3C pass): the TG
-      // mid SAX (a short-axis plane 3.6 cm below the annulus) cuts both muscles
-      // at ~0.57 of their base-to-head height, where the TGSAX rows require a
-      // 1.5-6 mm blood gap all round each muscle (the free body of the
-      // mid-papillary short axis). A long-axis plane through a muscle at that
-      // height shows that gap, so the lower 70 % cannot be solid while those
-      // rows hold. Tried: a fillet to 0.5 or 0.6 of the height, or a fillet on
-      // the wall-facing side up to 0.7, closes both TGSAX gaps (0.00 cm) and
-      // leaves these rows almost unchanged (the planes cut the muscles' flanks);
-      // pulling the bases toward the heads (0.12 / -1.9 rad) puts the PSAX clock
-      // rows at 2.8 / 6.6 h and the TGSAX posteromedial gap at 0.11 cm. The A4C
-      // passes because the anterolateral body runs anterior of that plane above
-      // its fillet (anatomy.js PAP). The posteromedial muscle lies along both ME
-      // commissural plane (0.55 cm on the ME4C + 65 deg preset with its
-      // MECOMM_TURN turn, views.js; 0.70 on the plane the papillary repair was
-      // fitted to, 0.85 with the beam left on the ME4C line) and the A2C cuts
-      // its upper body (0.40). At ES all four pass (systolic fillet rise).
-      KNOWN = ph === 'ED' && (vn === 'A2C' || vn === 'MECOMM');
+      // (review 13: the web of each muscle, anatomy.js PAP, keeps the lower 70 %
+      // attached in every long-axis plane; the TG mid SAX keeps a partial cleft)
       check('Papillary', `${vn} (${ph}): blood cleft between a papillary muscle and the wall over its lower 70 %`, cleft(S, G, 0.7), [0, 0.15]);
-      KNOWN = false;
     }
   }
   // 3-D: the run of each muscle's axis (from its base) with no blood between the
@@ -1815,12 +1803,8 @@ const worstOf = (xs) => xs.reduce((m, v) => (v.val > m.val ? v : m), { val: -1e9
       att = t;
     }
     check('Papillary', `${names[i]}: base attachment length along the wall (ED)`, att * L, [1.2, 3]);
-    // KNOWN-FAIL (see the 70 % rows): the TG mid SAX gap at ~0.57 of the height
-    // keeps each body clear of the wall from ~0.5 of the height at ED, so the
-    // free length is ~2.0-2.2 cm (head radius included)
-    KNOWN = true;
+    // (review 13: 2.04 / 2.21 cm before the webs; head radius included)
     check('Papillary', `${names[i]}: free papillary length, head clear of the wall (ED)`, (1 - att) * L + m.rt, [0.5, 1.8]);
-    KNOWN = false;
   }
   // ME commissural: one LV cavity, no muscle column splitting it off
   const lvShare = (G) => {
@@ -1879,19 +1863,152 @@ const worstOf = (xs) => xs.reduce((m, v) => (v.val > m.val ? v : m), { val: -1e9
     }
     return area;
   };
-  // KNOWN-FAIL (TEE-8), double barrel: the posteromedial muscle stands free
-  // along the ME commissural plane above its fillet (see the 70 % rows): 1.00 cm
-  // on the ME4C + 65 deg preset with its turn (views.js MECOMM_TURN), 0.95 cm on
-  // the plane the papillary repair was fitted to, 2.15 cm with the beam left on
-  // the ME4C line. The island row passes: the turned plane runs just clear of
-  // the anterolateral head, which the earlier planes cut as an island
-  // (1.1 cm2; 2.7 cm2 with both heads in the unturned + 60 deg plane) because
-  // they met the anterolateral wall at ~1-2 o'clock at the papillary base level
-  // while the PSAX clock row puts the anterolateral base at 3 o'clock or later.
-  KNOWN = true;
+  // (review 13: 1.00 cm before the webs, anatomy.js PAP; more phases below)
   check('Papillary', 'MECOMM (ED): papillary column standing free with an LV channel behind it (double barrel), length', barrel(mecommS, GED), [0, 0.5]);
-  KNOWN = false;
   check('Papillary', 'MECOMM (ED): papillary section floating free of the wall (island), area', islandArea(mecommS, GED), [0, 0.1], 'cm2');
+}
+// Review 13 (WI1: ANA-2, TEE-5, TTE-2, TEE-6): short free heads on wall-attached
+// bodies (anatomy.js PAP webs). Muscle masks: 1 anterolateral (AL), 2
+// posteromedial (PM), by the nearer muscle axis.
+{
+  const segD3 = (q, m) => { const ab = sub(m.b, m.a), t = Math.max(0, Math.min(1, dot(sub(q, m.a), ab) / dot(ab, ab))); return Math.hypot(...sub(q, add(m.a, mul(ab, t)))); };
+  const mask2 = (S, G) => { const P = new Uint8Array(S.lab.length); for (let k = 0; k < S.lab.length; k++) { if (S.lab[k] !== TISSUE.MYO) continue; const q = ptK(S, k); if (isPapAt(G, q)) P[k] = segD3(q, G.A.pap[0]) < segD3(q, G.A.pap[1]) ? 1 : 2; } return P; };
+  const nb4 = (S, k) => { const i = k % S.nx; return [i + 1 < S.nx ? k + 1 : -1, i > 0 ? k - 1 : -1, k + S.nx < S.lab.length ? k + S.nx : -1, k - S.nx]; };
+  // muscle mi's cells with LV blood within w cm on both sides along the scan line
+  const bothSides = (S, P, mi, w = 0.8) => {
+    const nx = S.nx, R = Math.round(w / S.step); let n = 0;
+    for (let k = 0; k < P.length; k++) {
+      if (P[k] !== mi) continue; const i0 = k % nx, j = (k - i0) / nx; let L = false, Rr = false;
+      for (let st = 1; st <= R && !L; st++) { const i = i0 - st; if (i < 0) break; const l = S.lab[j * nx + i]; if (l === TISSUE.LV) L = true; else if (l === TISSUE.MYO && !P[j * nx + i]) break; }
+      for (let st = 1; st <= R && !Rr; st++) { const i = i0 + st; if (i >= nx) break; const l = S.lab[j * nx + i]; if (l === TISSUE.LV) Rr = true; else if (l === TISSUE.MYO && !P[j * nx + i]) break; }
+      if (L && Rr) n++;
+    }
+    return n * S.step * S.step;
+  };
+  // area of muscle mi's sections in contact with the (non-papillary) wall; and of sections with no contact (islands)
+  const contact = (S, P, mi) => {
+    const seen = new Uint8Array(P.length); let att = 0, isl = 0;
+    for (let k0 = 0; k0 < P.length; k0++) {
+      if (!P[k0] || (mi && P[k0] !== mi) || seen[k0]) continue; const st = [k0]; seen[k0] = 1; let n = 0, wall = false;
+      while (st.length) { const k = st.pop(); n++; for (const kk of nb4(S, k)) { if (kk < 0) continue; if (P[kk] && (!mi || P[kk] === mi)) { if (!seen[kk]) { seen[kk] = 1; st.push(kk); } } else if (S.lab[kk] === TISSUE.MYO && !P[kk]) wall = true; } }
+      if (wall) att += n * S.step * S.step; else isl += n * S.step * S.step;
+    }
+    return { att, isl };
+  };
+  // scan lines (constant depth) as runs of L (LV blood), P (papillary), W (other myocardium), X
+  const rowsOf = (S, P) => { const nx = S.nx, cls = (k) => (S.lab[k] === TISSUE.LV ? 'L' : S.lab[k] === TISSUE.MYO ? (P[k] ? 'P' : 'W') : 'X'), out = [];
+    for (let j = 0; j < S.nd; j++) { const seg = []; for (let i = 0; i < nx;) { const c = cls(j * nx + i); let i1 = i; while (i1 < nx && cls(j * nx + i1) === c) i1++; seg.push({ c, w: (i1 - i) * S.step }); i = i1; } out.push(seg); }
+    return out; };
+  // double barrel: as the MECOMM row above (longest run of scan lines with a papillary run between LV blood, one side a 0.15-0.8 cm channel ending on the wall)
+  const barrel = (S, P) => { let run = 0, best = 0;
+    for (const seg of rowsOf(S, P)) { let found = false;
+      for (let q = 1; q + 1 < seg.length; q++) { if (seg[q].c !== 'P' || seg[q - 1].c !== 'L' || seg[q + 1].c !== 'L') continue;
+        for (const [ch, far] of [[seg[q - 1], seg[q - 2]], [seg[q + 1], seg[q + 2]]]) if (far && far.c === 'W' && ch.w > 0.15 && ch.w < 0.8) found = true; }
+      run = found ? run + S.step : 0; if (run > best) best = run; }
+    return best; };
+  // trident: depth over which the LV blood forms >= 3 runs (>= 0.15 cm) split by papillary tissue
+  const trident = (S, P) => { let n = 0;
+    for (const seg of rowsOf(S, P)) { let runs = 0, sep = 0;
+      for (let q = 0; q < seg.length; q++) { if (seg[q].c === 'L' && seg[q].w >= 0.15) runs++; if (seg[q].c === 'P' && q > 0 && q + 1 < seg.length && seg[q - 1].c === 'L' && seg[q + 1].c === 'L') sep++; }
+      if (runs >= 3 && sep >= 2) n++; }
+    return n * S.step; };
+  const lvShare = (S) => { const C = components(S, (l) => l === TISSUE.LV), sz = C.comps.map((c) => c.length), tot = sz.reduce((a, b) => a + b, 0); return tot ? Math.max(...sz) / tot : 0; };
+  // lower-share cleft (as the 70 % rows above): blood run between a papillary cell (below `top` of its height) and the wall, along the in-plane outward radial direction
+  const cleft = (S, G, P, top) => { const A = G.A, pr = S.p; let gap = 0;
+    for (let k = 0; k < S.lab.length; k++) {
+      if (!P[k]) continue; const q = ptK(S, k), m = A.pap[P[k] - 1], ab = sub(m.b, m.a); if (dot(sub(q, m.a), ab) / dot(ab, ab) > top) continue;
+      let u = [q[0] * pr.lat[0] + q[2] * pr.lat[2], q[0] * pr.dir[0] + q[2] * pr.dir[2]]; const n = Math.hypot(...u); if (n < 1e-6) continue; u = [u[0] / n, u[1] / n];
+      const i0 = k % S.nx, j0 = (k - i0) / S.nx; let run = 0, wall = false;
+      for (let st = S.step; st < 2; st += S.step) { const i = Math.round(i0 + u[0] * st / S.step), j = Math.round(j0 + u[1] * st / S.step);
+        if (i < 0 || i >= S.nx || j < 0 || j >= S.nd) break; const l = S.lab[j * S.nx + i]; if (l < 0) break;
+        if (l === TISSUE.LV) { run += S.step; continue; } if (l === TISSUE.MYO && P[j * S.nx + i]) { if (run > 0) break; continue; }
+        wall = l === TISSUE.MYO; break; }
+      if (wall && run > gap) gap = run;
+    }
+    return gap; };
+  const me4c = TEE_VIEWS.ME4C;
+  // ME4C (ANA-2): the posteromedial muscle lies >= 0.8 cm off the plane; the anterolateral one shows along the lateral wall
+  for (const ph of [0.99, 0.1, 0.24, 0.3, 0.42, 0.6, 0.75]) {
+    const G = geometryAt(ph, {}), S = planeSample(me4c, G, {}, 0.05), P = mask2(S, G);
+    check('Papillary', `ME4C (${ph}): posteromedial section with LV blood within 0.8 cm on both sides`, bothSides(S, P, 2), [0, 0.2], 'cm2', 'b262fd2: 0.41-1.69');
+    if (ph === 0.99 || ph === 0.42) check('Papillary', `ME4C (${ph}): anterolateral section attached to the lateral wall`, contact(S, P, 1).att, [0.3, 5], 'cm2');
+  }
+  for (const [G, tag] of [[GED, 'ED'], [GES, 'ES']]) {
+    const pr = me4c.probe(), n = unit(cross(pr.dir, pr.lat)), b = G.A.pap[1].b;
+    check('Papillary', `ME4C: posteromedial head distance from the plane (${tag})`, Math.abs(dot(sub(b, pr.pos), n)), [0.8, 3], 'cm', 'b262fd2: 0.38 / 0.36');
+  }
+  // ME2C (ANA-2): the posteromedial section joins the inferior wall (no head island)
+  for (const ph of [0, 0.99]) {
+    const G = geometryAt(ph, {}), S = planeSample(TEE_VIEWS.ME2C, G, {}, 0.05);
+    check('Papillary', `ME2C (${ph}): papillary sections free of the wall (islands)`, contact(S, mask2(S, G), 0).isl, [0, 0.1], 'cm2', 'b262fd2: 1.20');
+  }
+  // ME commissural (TEE-5) from mid-diastole to early systole
+  for (const ph of [0.65, 0.75, 0.85, 0.99, 0.05, 0.2]) {
+    const G = geometryAt(ph, {}), S = planeSample(TEE_VIEWS.MECOMM, G, {}, 0.05), P = mask2(S, G);
+    check('Papillary', `MECOMM (${ph}): double barrel length`, barrel(S, P), [0, 0.5], 'cm', 'b262fd2: 0.55-1.0');
+    check('Papillary', `MECOMM (${ph}): blood cleft beside a papillary muscle over its lower 70 %`, cleft(S, G, P, 0.7), [0, 0.15], 'cm', 'b262fd2: 0.25-0.55');
+    check('Papillary', `MECOMM (${ph}): LV blood pool in one piece (largest component share)`, lvShare(S), [0.97, 1], '');
+  }
+  // the unturned omniplane sweep from the ME4C (how a learner finds the commissural view)
+  const om4 = teeOmni(me4c.probe());
+  for (const X of [45, 50, 55, 60]) {
+    const vw = { probe: () => teeManipulate(me4c.probe(), { omni: om4 + X }), depth: 15, half: Math.PI / 4 };
+    let tr = 0, br = 0, pool = 1;
+    for (const ph of [0.99, 0.2, 0.42, 0.65]) { const G = geometryAt(ph, {}), S = planeSample(vw, G, {}, 0.05), P = mask2(S, G); tr = Math.max(tr, trident(S, P)); br = Math.max(br, barrel(S, P)); pool = Math.min(pool, lvShare(S)); }
+    // KNOWN-FAIL where out of range (b262fd2: trident 1.0-1.5, barrel 1.5-2.05, pool 0.92):
+    KNOWN = UNTURNED_KNOWN[`${X}tr`] ?? false;
+    check('Papillary', `unturned ME4C + ${X} deg: three-channel (trident) depth, worst of 0.99/0.2/0.42/0.65`, tr, [0, 0], 'cm', KNOWN ? UNTURNED_NOTE : '');
+    KNOWN = UNTURNED_KNOWN[`${X}br`] ?? false;
+    check('Papillary', `unturned ME4C + ${X} deg: double barrel length, worst of 0.99/0.2/0.42/0.65`, br, [0, 0.5], 'cm', KNOWN ? UNTURNED_NOTE : '');
+    KNOWN = UNTURNED_KNOWN[`${X}pool`] ?? false;
+    check('Papillary', `unturned ME4C + ${X} deg: LV blood pool in one piece, lowest of 0.99/0.2/0.42/0.65`, pool, [0.95, 1], '', KNOWN ? UNTURNED_NOTE_POOL : '');
+    KNOWN = false;
+  }
+  // TG mid SAX (ED): a partial cleft beside each muscle (replaces the complete 0.15-0.6 cm gap rows).
+  // Wall cells beneath a muscle = compact-wall surface cells inside its angular shadow from the LV
+  // centroid; the cleft share is those not touching the muscle, the width their largest distance to it.
+  const saxCleft = (S, P, mi) => {
+    const nx = S.nx, comp = components(S, (l, k) => P[k] === mi), big = comp.comps.reduce((m, c) => (c.length > m.length ? c : m), []);
+    if (!big.length) return { frac: NaN, width: NaN };
+    let cx = 0, cy = 0, cn = 0; for (let k = 0; k < S.lab.length; k++) if (S.lab[k] === TISSUE.LV || P[k]) { const i = k % nx; cx += i; cy += (k - i) / nx; cn++; } cx /= cn; cy /= cn;
+    const ang = (k) => { const i = k % nx; return Math.atan2((k - i) / nx - cy, i - cx); };
+    const t0 = Math.atan2(big.reduce((a, k) => a + Math.sin(ang(k)), 0), big.reduce((a, k) => a + Math.cos(ang(k)), 0));
+    const rel = (k) => { const a = ang(k) - t0; return Math.atan2(Math.sin(a), Math.cos(a)); };
+    let lo = 9, hi = -9; for (const k of big) { const a = rel(k); lo = Math.min(lo, a); hi = Math.max(hi, a); }
+    const inB = new Set(big); let n = 0, cl = 0, wmax = 0;
+    for (let k = 0; k < S.lab.length; k++) {
+      if (S.lab[k] !== TISSUE.MYO || P[k]) continue; const a = rel(k); if (a < lo || a > hi) continue;
+      let touch = false, blood = false; for (const kk of [k + 1, k - 1, k + nx, k - nx]) { if (inB.has(kk)) touch = true; else if (S.lab[kk] === TISSUE.LV) blood = true; }
+      if (!touch && !blood) continue; n++; if (touch) continue;
+      const i0 = k % nx, j0 = (k - i0) / nx; let dmin = 1e9; for (const m of big) { const i = m % nx, j = (m - i) / nx; dmin = Math.min(dmin, Math.hypot(i - i0, j - j0)); }
+      const w = (dmin - 1) * S.step; if (w > 0.8) continue; cl++; wmax = Math.max(wmax, w);
+    }
+    return { frac: n ? cl / n : NaN, width: wmax };
+  };
+  // perimeter share of muscle mi's largest section in contact with the (non-papillary) wall
+  const wallShare = (S, P, mi) => {
+    const comp = components(S, (l, k) => P[k] === mi), big = comp.comps.reduce((m, c) => (c.length > m.length ? c : m), []); let per = 0, w = 0;
+    for (const k of big) { let edge = false, ww = false; for (const kk of [k + 1, k - 1, k + S.nx, k - S.nx]) { if (P[kk] === mi) continue; edge = true; if (S.lab[kk] === TISSUE.MYO && !P[kk]) ww = true; } if (edge) { per++; if (ww) w++; } }
+    return { area: big.length * S.step * S.step, share: per ? w / per : 0 };
+  };
+  const nmP = ['anterolateral', 'posteromedial'];
+  {
+    const S = planeSample(TEE_VIEWS.TGSAX, GED, {}, 0.05), P = mask2(S, GED);
+    for (const mi of [1, 2]) {
+      const c = saxCleft(S, P, mi);
+      check('TGSAX', `${nmP[mi - 1]} (ED): blood cleft beside the muscle, share of the wall beneath it`, 100 * c.frac, [15, 60], '%', 'b262fd2: 100 (ringed)');
+      check('TGSAX', `${nmP[mi - 1]} (ED): blood cleft beside the muscle, widest`, c.width, [0.1, 0.5], 'cm');
+    }
+  }
+  // TTE PSAX (TTE-2): no papillary section fully ringed by blood at ED; each touches the wall
+  {
+    const S = planeSample(TTE_VIEWS.PSAX, GED, {}, 0.05), P = mask2(S, GED); let ringed = 0;
+    for (const mi of [1, 2]) {
+      const r = wallShare(S, P, mi); if (r.share === 0 && r.area >= 0.2) ringed++;
+      check('PSAX', `${nmP[mi - 1]} section (ED): perimeter share touching the wall (gap <= 0.05 cm)`, 100 * r.share, [20, 100], '%', 'b262fd2: 0');
+    }
+    check('PSAX', 'papillary sections >= 0.2 cm2 fully ringed by blood (ED), count', ringed, [0, 0], '', 'b262fd2: 2');
+  }
 }
 // LAA in the TTE A2C and the ME2C (ED): a finger-like pouch standing off the LA
 // body at the screen-right, beside the anterior mitral annulus. Appendage cells
