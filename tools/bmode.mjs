@@ -3,7 +3,7 @@
 // canvases, and returns the grey image together with the per-pixel tissue kind,
 // depth and beam index, so image-physics properties (which reflector is the
 // brightest, how a pleural line fades) can be checked numerically.
-import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, sectorHalfOf } from '../js/views.js';
+import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, sectorHalfOf, applyTrack } from '../js/views.js';
 
 const noop = () => {};
 const stubCtx = () => new Proxy({
@@ -43,7 +43,7 @@ export function renderBmode(name, phase = 0, path = {}, stride = 1, frame = null
   e.sectorHalf = sectorHalfOf(vw);           // (90 deg TEE sector, as main.js setView)
   const G = geometryAt(phase, path);
   let probe = { ...base };
-  if (vw.track) { const o = vw.track(G.A); probe = { ...base, pos: add(base.pos, o), target: base.target && add(base.target, o) }; }
+  if (vw.track) probe = applyTrack(base, vw, G.A);
   const f0 = e._frame;
   if (frame != null) e._frame = frame;
   e.render(G, path, probe, 0);
@@ -113,7 +113,7 @@ export function renderDoppler(name, phase = 0, path = {}, opts = {}) {
   e.sectorHalf = sectorHalfOf(vw);           // (90 deg TEE sector, as main.js setView)
   const G = geometryAt(phase, path);
   let probe = { ...base };
-  if (vw.track) { const o = vw.track(G.A); probe = { ...base, pos: add(base.pos, o), target: base.target && add(base.target, o) }; }
+  if (vw.track) probe = applyTrack(base, vw, G.A);
   e.render(G, path, probe, 0);
   const SW = e.img.width, SH = e.img.height;
   return { SW, SH, alpha: e._dalpha, rgb: e._dcol, kind: e._kind, depth: e._depth, cx: SW * 0.5, apexY: SH * 0.04,

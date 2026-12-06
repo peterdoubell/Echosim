@@ -23,7 +23,7 @@ import { geometryAt, classify, TISSUE, hemoSummary, hemodynamics, longitudinalSt
 import { measureModel } from '../js/report.js';
 import { LM, REF, lumenDist, mitralLift, tricuspidLift, RIDGE, BODY_AX, diaphragmBelow, rwmaBlend, stomachDist, rapEstimate } from '../js/anatomy.js';
 import { MS_AREA } from '../js/hemodynamics.js';
-import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, ALL_VIEWS as ALL_V, teePathDist, teeManipulate, teeOmni, sectorHalfOf } from '../js/views.js';
+import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, ALL_VIEWS as ALL_V, teePathDist, teeManipulate, teeOmni, sectorHalfOf, applyTrack } from '../js/views.js';
 import { renderBmode, beamSample, speckleAxis, renderDoppler } from './bmode.mjs';
 import { velocityAt, VALVE_DEFS, msLeafletProfile } from '../js/cardiac-model.js';
 
@@ -430,7 +430,7 @@ check('LA', 'LA volume (voxel, ES)', laV, [30, 70], 'mL', 'LAVI 16-34 mL/m2 x BS
 {
   const cuspPx = (view, G, path = {}) => {
     let p = view.probe();
-    if (view.track) { const o = view.track(G.A); p = { ...p, pos: add(p.pos, o) }; }
+    p = applyTrack(p, view, G.A);
     const vc = G.A.valves.aortic.c, U = LM.U_AO, R = LM.AO.annR;
     const rel = sub(vc, p.pos), cd = dot(rel, p.dir), cl = dot(rel, p.lat), pts = [];
     for (let i = -160; i <= 160; i += 2) for (let j = -160; j <= 160; j += 2) {
@@ -544,7 +544,7 @@ function inCava(q, A) {
 }
 function viewStats(view, G, extra = {}) {
   let p = view.probe(); const depth = view.depth, half = sectorHalfOf(view);
-  if (view.track) { const o = view.track(G.A); p = { ...p, pos: add(p.pos, o) }; }   // landmark-tracking views
+  p = applyTrack(p, view, G.A);   // landmark-tracking views
   const st = {};
   const tag = (k, x, dpt) => { const s = st[k] || (st[k] = { n: 0, sx: 0, sd: 0, dmin: 1e9, dmax: -1e9 }); s.n++; s.sx += x; s.sd += dpt; if (dpt < s.dmin) s.dmin = dpt; if (dpt > s.dmax) s.dmax = dpt; };
   for (let r = 0.2; r < depth; r += 0.12) {
@@ -843,7 +843,7 @@ SECTION = 'TEE';
 // world point and tissue, so areas, adjacency and in-plane landmarks can be read.
 function sectorGrid(view, G, path = {}, h = 0.1) {
   let p = view.probe();
-  if (view.track) { const o = view.track(G.A); p = { ...p, pos: add(p.pos, o) }; }
+  p = applyTrack(p, view, G.A);
   const D = view.depth, nu = Math.ceil(D / h), cells = new Map();
   for (let j = 1; j * h < D; j++) for (let i = -nu; i <= nu; i++) {
     const u = i * h, v = j * h;
@@ -1144,7 +1144,7 @@ const PLAX_N_X = () => { const c = cross(PLAX_N, [0, 1, 0]); return c; };
   // attached at both ends rather than hanging from one
   let worstOff = 0;
   for (const G of [GED, GES]) {
-    const v = TTE_VIEWS.A4C; let p = v.probe(); if (v.track) p = { ...p, pos: add(p.pos, v.track(G.A)) };
+    const v = TTE_VIEWS.A4C; let p = v.probe(); p = applyTrack(p, v, G.A);
     for (const e of [G.A.mod.a, G.A.mod.b]) worstOff = Math.max(worstOff, Math.abs(dot(sub(e, p.pos), p.normal)));
   }
   check('RV', 'both moderator-band ends within 0.3 cm of the tracked A4C plane (ED and ES)', worstOff, [0, 0.3]);
@@ -1190,7 +1190,7 @@ for (const [name, v] of [['PLAX', TTE_VIEWS.PLAX], ['PSAX', TTE_VIEWS.PSAX], ['P
 // g[j*N+i] = tissue code (-1 outside the sector); x = (i - N/2) mm, depth = j mm.
 function gridPx(view, G, path = {}, px = 0.1) {
   let p = view.probe();
-  if (view.track) { const o = view.track(G.A); p = { ...p, pos: add(p.pos, o) }; }
+  p = applyTrack(p, view, G.A);
   const D = view.depth, N = Math.round(2 * D / px), M = Math.round(D / px);
   const g = new Int8Array(N * M).fill(-1);
   for (let j = 0; j < M; j++) for (let i = 0; i < N; i++) {
@@ -1334,7 +1334,7 @@ function erodeSurvivors(S, k, r) {
     for (const nm of ['PSAX', 'PSAX_MV', 'RVIT', 'SC_IVC', 'PLAX']) {
       const v = TTE_VIEWS[nm] || EXTRA_VIEWS[nm];
       let p = v.probe();
-      if (v.track) { const o = v.track(G.A); p = { ...p, pos: add(p.pos, o) }; }
+      p = applyTrack(p, v, G.A);
       for (let th = -0.66; th <= 0.661; th += 0.02) {
         const bd = add(mul(p.dir, Math.cos(th)), mul(p.lat, Math.sin(th)));
         let seenLiver = false, run0 = -1, bandLen = 0;
@@ -1571,7 +1571,7 @@ function geo(phase, key = 'normal') {
 // cm, x lateral (screen-right +) and d depth, with pt(i, j) -> 3-D point.
 function planeSample(view, G, path = {}, step = 0.1, depth = view.depth) {
   let p = view.probe(); const half = sectorHalfOf(view);
-  if (view.track) { const o = view.track(G.A); p = { ...p, pos: add(p.pos, o) }; }
+  p = applyTrack(p, view, G.A);
   const xm = depth * Math.sin(half);
   const nx = Math.ceil(2 * xm / step) + 1, nd = Math.ceil(depth / step) + 1;
   const lab = new Int8Array(nx * nd).fill(-1);
@@ -2111,7 +2111,7 @@ const laPart = (A, q) => {
   // reads as a dark stalk off the LA roof
   let run2 = { val: 0, tag: '' };
   for (const vn of ['A4C', 'A2C', 'A3C']) for (const [G, ph] of [[GED, 'ED'], [GES, 'ES']]) {
-    const V = ALL_V[vn]; let p = V.probe(); if (V.track) p = { ...p, pos: add(p.pos, V.track(G.A)) };
+    const V = ALL_V[vn]; let p = V.probe(); p = applyTrack(p, V, G.A);
     for (let th = -0.6; th <= 0.6; th += 0.02) {
       const bd = add(mul(p.dir, Math.cos(th)), mul(p.lat, Math.sin(th)));
       let r = 0, best = 0;
@@ -2480,7 +2480,7 @@ function yArmRow(grp, vn, tag, ph, st = 3, path = {}, label = '') {
       // PSAX-AV: the shut valve's 'Y' with its commissures at ~2 (R/L, toward the
       // PV), ~10 (R/N, toward the TV) and ~6 o'clock (N/L, toward the LA), measured
       // on the image: the three arms of the cusp tissue round the valve centre
-      const v = TTE_VIEWS.PSAX_AV; let p = v.probe(); p = { ...p, pos: add(p.pos, v.track(GED.A)) };
+      const v = TTE_VIEWS.PSAX_AV; let p = applyTrack(v.probe(), v, GED.A);
       const av = GED.A.valves.aortic.c, cd = dot(sub(av, p.pos), p.dir), cl = dot(sub(av, p.pos), p.lat), R = LM.AO.annR;
       const H = new Array(72).fill(0);
       for (let i = -80; i <= 80; i++) for (let j = -80; j <= 80; j++) {
@@ -3931,6 +3931,56 @@ SECTION = 'Pathology';
       KNOWN = false;
     }
   }
+
+  // ---- heart (review 13, WI5): PSAX-AV follows the root by pivoting, not by sliding under the lung ----
+  {
+    const g = 'Parasternal lung window (review 13)';
+    // The renderer's pleural depth on a beam (echo.js _marchArtifacts): the first depth
+    // beyond the 2 cm parasternal near field at which the beam is in lung and still in
+    // lung 0.4 cm deeper. Sliding the transducer 0.73 cm caudally with the root put the
+    // left sector edge of the PSAX-AV under the lung from 0.30 to 0.65 (pleura at
+    // ~1.9 cm, the RA behind it lost in the lung artefact).
+    const C12 = { ...PATHS, tamponade: { effusion: true, tamponade: true } }, GC = new Map();
+    const gAt = (key, i) => { const k = `${key}@${i}`; if (!GC.has(k)) GC.set(k, geometryAt(i * 0.05, C12[key])); return GC.get(k); };
+    const lungMin = (view, G, path) => {
+      const p = applyTrack(view.probe(), view, G.A), half = sectorHalfOf(view); let best = 4;
+      for (let i = 0; i <= 38; i++) {
+        const a = -half + 2 * half * i / 38, d = add(mul(p.dir, Math.cos(a)), mul(p.lat, Math.sin(a)));
+        const isL = (t) => { const q = add(p.pos, mul(d, t)); return classify(q[0], q[1], q[2], G, path).tissue === TISSUE.LUNG; };
+        for (let t = 2.05; t < best; t += 0.05) if (isL(t) && isL(t + 0.4)) { best = t; break; }
+      }
+      return best;
+    };
+    for (const vn of ['PSAX_AV', 'RVIT']) for (const key of Object.keys(C12)) {
+      let worst = 4, at = 0;
+      for (let i = 0; i < 20; i++) { const d = lungMin(ALL_V[vn], gAt(key, i), C12[key]); if (d < worst) { worst = d; at = i * 0.05; } }
+      // KNOWN-FAIL (RVIT, as on b262fd2): its window lies at the lung edge at every phase
+      KNOWN = vn === 'RVIT' && worst <= 3;
+      check(g, `${vn} ${key}: first lung depth on any beam, minimum over 20 phases (4 = none within 4 cm)`, worst, [3.001, 4], 'cm',
+        worst < 4 ? `at ${at.toFixed(2)}` + (KNOWN ? '; the RV inflow window lies at the lung edge at every phase (pivoting does not clear it): pending the RVIT plane re-search' : '') : '');
+      KNOWN = false;
+    }
+    GC.clear();
+    // the image (stride-1 B-mode, normal): the RA stays an echo-free chamber beside the root
+    let rMax = 0, rAt = 0, hMax = 0, hAt = 0, hMid = 0, lMin = 4;
+    for (let i = 0; i < 20; i++) {
+      const ph = i * 0.05, R = renderBmode('PSAX_AV', ph, {}, 1, 1000);
+      const by = (K) => { const v = []; for (let q = 0; q < R.SW * R.SH; q++) if (R.mask[q] && R.kind[q] === K) v.push(R.grey[q]); return v; };
+      const ra = by(TISSUE.RA), la = by(TISSUE.LA), mean = (v) => v.reduce((a, b) => a + b, 0) / Math.max(1, v.length);
+      const ratio = mean(ra) / mean(la), hi = ra.filter((q) => q > 40).length / Math.max(1, ra.length) * 100;
+      if (ratio > rMax) { rMax = ratio; rAt = ph; }
+      if (hi > hMax) { hMax = hi; hAt = ph; }
+      if (ph > 0.29 && ph < 0.61) hMid = Math.max(hMid, hi);
+      for (let a = 0; a < R.NA; a++) if (R.lungD[a] < lMin) lMin = R.lungD[a];
+    }
+    check(g, 'PSAX_AV: RA mean grey / LA mean grey, maximum over 20 phases (stride-1 B-mode)', rMax, [0, 1.5], '', `at ${rAt.toFixed(2)}; b262fd2 2.32 at 0.45`);
+    check(g, 'PSAX_AV: RA pixels above grey 40 at 0.30-0.60 (where the lung artefact lay over the RA)', hMid, [0, 20], '%', 'b262fd2 38.6 %');
+    check(g, 'PSAX_AV: pleural depth the renderer finds on any beam, minimum over 20 phases (4 = none)', Math.min(4, lMin), [3.001, 4], 'cm', 'b262fd2 1.89 cm at 0.33-0.55');
+    // KNOWN-FAIL (20.4-21.6 % at 0.10-0.20 on b262fd2 too): early-systolic blood speckle, not lung
+    KNOWN = hMax > 20;
+    check(g, 'PSAX_AV: RA pixels above grey 40, maximum over 20 phases', hMax, [0, 20], '%', `at ${hAt.toFixed(2)}` + (KNOWN ? '; pending render: early-systolic blood speckle in both atria (0.10-0.20), not lung' : ''));
+    KNOWN = false;
+  }
 }
 
 {
@@ -4294,7 +4344,7 @@ SECTION = 'TEE';
   // sinuses (0.3-1.5 cm above the valve) against the narrowest at the STJ
   // (1.5-2.6 cm)
   {
-    const v = TEE_VIEWS.MEAVLAX; let p = v.probe(); if (v.track) p = { ...p, pos: add(p.pos, v.track(GED.A)) };
+    const v = TEE_VIEWS.MEAVLAX; let p = applyTrack(v.probe(), v, GED.A);
     const av = GED.A.valves.aortic.c, u = unit(sub(LM.U_AO, mul(p.normal, dot(LM.U_AO, p.normal)))), w = unit(cross(u, p.normal));
     const c0 = sub(av, mul(p.normal, dot(sub(av, p.pos), p.normal))), wid = [];
     for (let h = 0; h <= 3.0001; h += 0.05) {
@@ -4352,7 +4402,7 @@ SECTION = 'TEE';
   SECTION = 'Pathology';
   const AS = { aorticStenosis: true, lvh: true };
   {
-    const G = geometryAt(0.2, AS), v = TTE_VIEWS.PSAX_AV; let p = v.probe(); p = { ...p, pos: add(p.pos, v.track(G.A)) };
+    const G = geometryAt(0.2, AS), v = TTE_VIEWS.PSAX_AV; let p = applyTrack(v.probe(), v, G.A);
     const av = G.A.valves.aortic.c, cd = dot(sub(av, p.pos), p.dir), cl = dot(sub(av, p.pos), p.lat), st = 0.02, N = 80, NW = 2 * N + 1;
     const lab = new Int8Array(NW * NW).fill(-1), at = (i, j) => (j + N) * NW + (i + N);
     for (let j = -N; j <= N; j++) for (let i = -N; i <= N; i++) {
@@ -4468,8 +4518,8 @@ SECTION = 'TEE';
     // coronary ostia in the tracked end-diastolic PSAX-AV plane, as clock hours
     // round the root centre (12 = towards the probe, clockwise on the display)
     {
-      const G9 = geo(0.99), A9 = G9.A, v = TV3.PSAX_AV, pr = v.probe(A9), off = v.track ? v.track(A9) : [0, 0, 0];
-      const pos = pr.pos.map((x, i) => x + off[i]), d3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const G9 = geo(0.99), A9 = G9.A, v = TV3.PSAX_AV, pr = applyTrack(v.probe(A9), v, A9);
+      const pos = pr.pos, d3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
       const c = [0, 1, 2].map((i) => A9.ao.valve[i] + LM3.U_AO[i] * A9.ao.sinusH - pos[i]), cx = d3(c, pr.lat), cy = d3(c, pr.dir);
       const acc = { L: { n: 0, sa: 0, lum: 0 }, R: { n: 0, sa: 0, lum: 0 } };
       for (let r = 1.0; r <= 3.4; r += 0.04) for (let a = 0; a < 360; a++) {
@@ -4523,7 +4573,7 @@ SECTION = 'TEE';
     const pe = PATHS.eff, Ge = geo(0.99, 'eff'), Ae = Ge.A, h = 0.04, tsA = {};
     let line = 0, touch = 0;
     for (const [vn, v] of [['PLAX', TTE_VIEWS.PLAX], ['PSAX_AV', TTE_VIEWS.PSAX_AV], ['MEAVLAX', TEE_VIEWS.MEAVLAX], ['MEAVSAX', TEE_VIEWS.MEAVSAX]]) {
-      const pr = v.probe(Ae), off = v.track ? v.track(Ae) : [0, 0, 0], pos = pr.pos.map((x, i) => x + off[i]), half = Math.tan(sectorHalfOf(v));
+      const pr = applyTrack(v.probe(Ae), v, Ae), pos = pr.pos, half = Math.tan(sectorHalfOf(v));
       tsA[vn] = 0;
       for (let d = 0.3; d < v.depth; d += h) for (let x = -d * half; x <= d * half; x += h) {
         const q = [0, 1, 2].map((i) => pos[i] + pr.dir[i] * d + pr.lat[i] * x), ti = classify(q[0], q[1], q[2], Ge, pe).tissue;
@@ -5728,7 +5778,7 @@ SECTION = 'Pathology';
       const p = PATHS[key]; let phPk = 0, qPk = -1;
       for (let i = 0; i < 240; i++) { const q = hemodynamics(i / 240, p).Qpa; if (q > qPk) { qPk = q; phPk = i / 240; } }
       const G = geometryAt(phPk, p), V = TTE_VIEWS.PSAX_AV;
-      let pr = V.probe(); if (V.track) pr = { ...pr, pos: add(pr.pos, V.track(G.A)) };
+      let pr = applyTrack(V.probe(), V, G.A);
       const rel = sub(G.A.valves.pulmonic.c, pr.pos), al = dot(rel, pr.dir), la = dot(rel, pr.lat), h = 0.1;
       const blood = [TISSUE.RV, TISSUE.AORTA, TISSUE.LA, TISSUE.LV, TISSUE.RA];
       let nIn = 0, nAway = 0, nOut = 0;
@@ -6159,7 +6209,7 @@ SECTION = 'Pathology';
   const sec0 = SECTION; SECTION = 'Doppler';
   const g = 'M-mode, tissue Doppler, IVC sniff';
   const TP = { effusion: true, tamponade: true };
-  const probeOf = (vn, path) => { const vw = ALL_V[vn], p = vw.probe(); if (vw.track) { const o = vw.track(geometryAt(0.99, path).A); p.pos = add(p.pos, o); } return p; };
+  const probeOf = (vn, path) => { const vw = ALL_V[vn]; return applyTrack(vw.probe(), vw, geometryAt(0.99, path).A); };
   const mm = (vn, key, path) => { const ln = mmodeLine(vn, key, path, probeOf(vn, path)); return mmodeRead(mmodeSweep(ln, path, 120, 260, Math.max(0, ln.depth - 3.2), ln.depth + 3.2)); };
   // TAPSE: the lateral tricuspid annulus's excursion on the M-mode trace against
   // the model's (report) TAPSE

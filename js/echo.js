@@ -9,7 +9,7 @@
 import { classify, velocityAt, geometryAt, hemoSummary, hemodynamics, TISSUE, VALVE_DEFS, FLOW, AORTIC_CUSPS, shuntLabel, stenosisCw, FLOW_AXES, FLOW_SITES, membSite, valveAt, asdStream } from './cardiac-model.js';
 import { LM, rapEstimate, diaphragmBelow, rwmaBlend, lumenDist, hepaticVeinSegs, mitralLift, setIvcBreath, ivcBreath } from './anatomy.js';
 import { clamp } from './mathutils.js';
-import { ALL_VIEWS, sectorHalfOf } from './views.js';
+import { ALL_VIEWS, sectorHalfOf, applyTrack, retrack } from './views.js';
 // (a case on its own cycle — tamponade's tachycardia — and its breath)
 import { phaseOfTime, timeOfPhase, respPath, SWING_LAST } from './cardiac-model.js';
 import { alternansGain } from './electrophysiology.js';
@@ -491,9 +491,9 @@ export function defaultSiteGeometry(view, key, path = {}) {
   if (vw && site) {
     const ref = typeof site.ref === 'function' ? site.ref(path) : site.ref;
     const Gr = refPhases(path)[ref];
-    const probe = vw.probe();
-    let P = probe.pos;
-    if (vw.track) { const o = vw.track(Gr.A); P = [P[0] + o[0], P[1] + o[1], P[2] + o[2]]; }
+    let probe = vw.probe(), P = probe.pos;
+    // (a view that pivots to follow its landmark keeps the transducer and turns the plane)
+    if (vw.track) { const tp = applyTrack(probe, vw, Gr.A); P = tp.pos; if (vw.trackMode === 'pivot') probe = tp; }
     r = siteGeometry(site, path, Gr, P, probe, sectorHalfOf(vw), vw.depth || 16, !!site.align);
   }
   m.set(ck, r);
@@ -2038,12 +2038,13 @@ export class EchoView {
     const vw = ALL_VIEWS[this.viewName];
     const refOf = (st) => {
       const Gr = refPhases(path)[typeof st.ref === 'function' ? st.ref(path) : st.ref] || G;
-      let P = probe.pos;
+      let P = probe.pos, pr = probe;
       if (vw && vw.track && G.A && Gr.A) {
-        const o1 = vw.track(G.A), o0 = vw.track(Gr.A);
-        P = [P[0] - o1[0] + o0[0], P[1] - o1[1] + o0[1], P[2] - o1[2] + o0[2]];
+        // (a pivoting view keeps the transducer: the reference-phase plane instead)
+        const t = retrack(probe, vw, G.A, Gr.A);
+        P = t.pos; if (vw.trackMode === 'pivot') pr = t;
       }
-      return [Gr, P];
+      return [Gr, P, pr];
     };
     const half = this.sectorHalf;
     // The colour box sits over the lesion the view is used for, whatever site
@@ -2057,20 +2058,20 @@ export class EchoView {
       for (const k of siteCandidates(this.viewName, path)) {
         if (k === key) break;
         if (!les.includes(k)) continue;
-        const [Gl, Pl] = refOf(DOPPLER_SITES[k]);
-        const b = siteGeometry(DOPPLER_SITES[k], path, Gl, Pl, probe, half, this.depthCm, false).box;
+        const [Gl, Pl, prl] = refOf(DOPPLER_SITES[k]);
+        const b = siteGeometry(DOPPLER_SITES[k], path, Gl, Pl, prl, half, this.depthCm, false).box;
         if (Math.abs(b.off) > 1.0 || Math.abs(b.theta) > half * 0.97 || b.depth > this.depthCm * 0.94) continue;
         this._lfocus = { theta: b.theta, depth: clamp(b.depth, 1, this.depthCm * 0.9) };
         break;
       }
     }
-    const [Gr, P] = refOf(site);
+    const [Gr, P, prRef] = refOf(site);
     // the view's standard site is recorded aligned (angling to a modified window
     // where the jet needs it); a site the operator picks is taken as the beam
     // meets it, and flagged when that is too steep to measure
     // (a user-picked site is recorded as the beam meets it, unless dopplerAlign:
     // the operator angles to a modified window, as for the standard site)
-    const sg = siteGeometry(site, path, Gr, P, probe, half, this.depthCm, (!user || !!this.dopplerAlign) && !!site.align);
+    const sg = siteGeometry(site, path, Gr, P, prRef, half, this.depthCm, (!user || !!this.dopplerAlign) && !!site.align);
     const modeDef = typeof site.mode === 'function' ? site.mode(path) : site.mode;
     const mode = this.dopplerMode === 'PW' || this.dopplerMode === 'CW' ? this.dopplerMode : modeDef;
     this._dGate = {

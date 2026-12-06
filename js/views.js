@@ -27,6 +27,32 @@ export function probeFrom(target, dir, right, standoff) {
   const normal = vcross(d, lat);
   return { pos: vsub(target, vscale(d, standoff)), dir: d, lat, normal, target: target.slice() };
 }
+// Views that follow a moving landmark give its offset o = view.track(A) from where
+// it lies at end-diastole. By default the transducer slides with it (the apical
+// windows, the TEE tip in the oesophagus). With trackMode 'pivot' the transducer
+// stays on its window and the plane is turned about it, by the smallest rotation
+// that takes the landmark (probe.target) onto target + o: a parasternal view
+// follows the root by tilting, as a sonographer does, and does not slide its
+// near field under the lung (review 13, TTE-7).
+function pivotTo(probe, target) {
+  const a = norm(vsub(probe.target, probe.pos)), b = norm(vsub(target, probe.pos));
+  const ax = vcross(a, b), s = Math.hypot(ax[0], ax[1], ax[2]), c = vdot(a, b);
+  if (s < 1e-9) return { ...probe, target };
+  const k = vscale(ax, 1 / s);
+  const rot = (v) => vadd(vadd(vscale(v, c), vscale(vcross(k, v), s)), vscale(k, vdot(k, v) * (1 - c)));
+  return { ...probe, dir: rot(probe.dir), lat: rot(probe.lat), normal: rot(probe.normal), target };
+}
+export function applyTrack(probe, view, A) {
+  if (!view || !view.track || !A) return probe;
+  const o = view.track(A), target = probe.target && vadd(probe.target, o);
+  return view.trackMode === 'pivot' && target ? pivotTo(probe, target) : { ...probe, pos: vadd(probe.pos, o), target };
+}
+// the probe such a view has at another instant of the cycle (Aref), from its live one (at A)
+export function retrack(probe, view, A, Aref) {
+  if (!view || !view.track || !A || !Aref) return probe;
+  const d = vsub(view.track(Aref), view.track(A)), target = probe.target && vadd(probe.target, d);
+  return view.trackMode === 'pivot' && target ? pivotTo(probe, target) : { ...probe, pos: vadd(probe.pos, d), target };
+}
 // Parasternal windows look through ~2 cm of chest wall (skin, fat, pectoralis,
 // intercostal muscle) before the first cardiac structure. Rather than a fixed
 // standoff, back the probe off along the beam until the shallowest point of the
@@ -301,7 +327,8 @@ export const TTE_VIEWS = {
   // (14.5 cm deep: the PA bifurcation and both branch origins and the LA body
   // behind the root; the sector's far-left corner, low on the patient's right,
   // stops short of the liver dome)
-  PSAX_AV: { probe: psaxAvProbe, depth: 14.5, track: (A) => [0, 0.8 * (A.lv.A[1] - A0.lv.A[1]), 0] },   // follows the root's descent
+  // follows the root's descent by tilting the plane about the transducer (trackMode 'pivot', applyTrack)
+  PSAX_AV: { probe: psaxAvProbe, depth: 14.5, track: (A) => [0, 0.8 * (A.lv.A[1] - A0.lv.A[1]), 0], trackMode: 'pivot' },
   A4C: { probe: a4cProbe, depth: 17, track: a4cTrack },
   // (15 cm deep: the LA and its roof; the PA bifurcation and the right PA lie
   // just beyond the LA roof in this plane and run along the beam to 17 cm)
