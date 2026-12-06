@@ -20,6 +20,17 @@ const { EchoView, sectorPxPerCm } = await import('../js/echo.js');
 const { geometryAt } = await import('../js/cardiac-model.js');
 
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+// One stable path object per distinct case, as the app passes: the renderer's
+// caches (the spectral sweep, the reference-phase geometry) are keyed on the path
+// object, and a fresh {} per call would defeat them (re-sampling a whole cycle
+// every frame) without changing the image.
+const PATHS = new Map();
+export function stablePath(path = {}) {
+  const key = JSON.stringify(path);
+  let p = PATHS.get(key);
+  if (!p) { p = { ...path }; PATHS.set(key, p); }
+  return p;
+}
 const EVS = {};   // one renderer per sampling stride, so a coarse render leaves the stride-1 renderer's frame sequence (speckle) untouched
 // Render one standard view (name as in views.js) at `phase` for pathology `path`
 // with the same per-view settings main.js applies; colour Doppler off. `stride`
@@ -29,6 +40,7 @@ const EVS = {};   // one renderer per sampling stride, so a coarse render leaves
 // this one render and restores it afterwards: the image then does not depend on
 // how many renders came before it, and later renders are not shifted by it.
 export function renderBmode(name, phase = 0, path = {}, stride = 1, frame = null) {
+  path = stablePath(path);
   if (!EVS[stride]) { EVS[stride] = new EchoView(stubCanvas(), null); EVS[stride]._pinStride = stride; EVS[stride]._stride = stride; }
   const e = EVS[stride];
   const tee = TEE_VIEWS[name], vw = tee || TTE_VIEWS[name] || EXTRA_VIEWS[name];
@@ -95,6 +107,7 @@ export function speckleAxis(R, th, d, half = 12) {
 // / `opts.mode` / `opts.pwNyquist` when given. The spectral canvas is 440 px wide.
 let EVD = null;
 export function renderDoppler(name, phase = 0, path = {}, opts = {}) {
+  path = stablePath(path);
   if (!EVD) { EVD = new EchoView(stubCanvas(), { width: 440, height: 120, getContext: () => stubCtx() }); EVD._pinStride = 1; EVD._stride = 1; }
   const e = EVD;
   const tee = TEE_VIEWS[name], vw = tee || TTE_VIEWS[name] || EXTRA_VIEWS[name];
