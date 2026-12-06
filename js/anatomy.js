@@ -824,7 +824,7 @@ const gradeKey = (path) => (path.grade === 'mild' || path.grade === 'moderate' ?
 // tamponade: inspiratory diastolic septal flattening (fraction of the LV radius;
 // 0.4: an end-diastolic PSAX eccentricity index ~1.14 in inspiration, ~0.97 in expiration)
 const TAMP_SEPT_BOW = 0.4;
-const PH_SEPT = [0.48, 0.12], PH_WIDEN = 0.04, PH_FWIN = 0.08;
+const PH_SEPT = [0.48, 0.12], PH_WIDEN = 0.04, PH_FWOUT = 0.11;
 export function rightHeartLoad(path = {}) {
   const g = gradeKey(path);
   const msPH = path.mitralStenosis && g === 'severe';           // secondary (post-capillary) PH
@@ -855,10 +855,13 @@ export function rightHeartLoad(path = {}) {
   // (widen: the D-shaped LV keeps its end-diastolic volume by bulging away from
   // the septum - the share of the LV radius added at end-diastole, none at
   // end-systole where the septal shift is unchanged)
-  // (fwIn: the RV takes the space the flattened septum hands over in diastole, and
-  // holds the solved RV end-diastolic volume with its free wall standing in by
-  // this share of the transverse semi-axis)
-  return { rvC, rvL, septum, msPH, trVol, widen: path.rvpo ? PH_WIDEN : 0, fwIn: path.rvpo ? PH_FWIN : 0 };
+  // (fwOut: the RV takes the space the flattened septum hands over in diastole at
+  // its solved end-diastolic size - basal diameter 49 mm, dilated; pulling the
+  // free wall in at end-diastole to give that volume back made it 45 mm, a normal
+  // size in the report. The pressure-loaded free wall shortens less instead: at
+  // end-systole it stands out by this share of the transverse semi-axis, which
+  // holds the drawn area change and ejection fraction at the solved values)
+  return { rvC, rvL, septum, msPH, trVol, widen: path.rvpo ? PH_WIDEN : 0, fwOut: path.rvpo ? PH_FWOUT : 0 };
 }
 // Anterior systolic swing of the aortic root above its annulus (cm): gain x the LA reservoir filling
 // (0 at its minimum, 1 at its maximum, from the atrial curve) x the reservoir
@@ -1044,7 +1047,7 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   const rvW = rvpoScale * (1 + (lvScale - 1) * 0.35);
   const rv = {
     c: [rvB.c[0] - (rvpoScale - 1) * 1.2 + rvDir[0] * push, rvApexY + rvCreep + rvRy, rvB.c[2] + (rvpoScale - 1) * 0.6 + rvDir[2] * push],
-    r: [rvB.r[0] * rvS * rvW * (1 - RH.fwIn * (1 - kR)), rvRy, rvB.r[2] * rvS * rvW],
+    r: [rvB.r[0] * rvS * rvW * (1 + RH.fwOut * kR), rvRy, rvB.r[2] * rvS * rvW],
   };
   // annulus normal, facing the RA, tilted by the lateral-minus-septal excursion
   const tvN = unit(mad(unit(sub(Tlive, [-2.3, rvApexY + 0.6, 1.9])), TV_LAT, (tvLatDrop - tvSep) / (2 * TV_R)));

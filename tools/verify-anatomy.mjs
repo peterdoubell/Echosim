@@ -3886,6 +3886,11 @@ SECTION = 'Pathology';
   check('Right heart', 'PH: RV FAC (A4C)', mPh.rvfac, [15, 35], '%', `normal ${mN.rvfac.toFixed(0)} %`);
   check('Right heart', 'DCM: TAPSE', mD.tapse / 10, [0.8, 1.7], 'cm');
   check('Right heart', 'severe TR: RVD1', mTr.rvd1 / 10, [4.2, 6.5], 'cm');
+  // (review 13: the pressure-loaded RV is dilated in the report - above the 4.7 cm
+  // upper reference limit after rounding to the millimetre. Holding the solved RV
+  // volume by pulling the free wall in at end-diastole made it 4.5 cm, a 'normal
+  // size' RV with a PASP of 89 mmHg)
+  check('Right heart', 'PH: RVD1 (report: RV dilated above 4.7 cm)', mPh.rvd1 / 10, [4.8, 6.0], 'cm', 'b262fd2 4.8 cm');
   check('Right heart', 'severe MS: PASP (4 vTR^2 + RAP)', mMs.pasp, [50, 70], 'mmHg', `TR ${mMs.trVmax.toFixed(1)} m/s, RAP ${mMs.rap}`);
   // severe TR: early-peaking triangular CW envelope; PH: rounded mid-systolic
   const trPk = (key) => { let b = 0, bp = 0; for (let p = 0.02; p < 0.48; p += 0.002) { const e = trEnvelope(p, { ...PATHS[key], grade: 'severe' }); if (e > b) { b = e; bp = p; } } return (bp - 0.02) / 0.46 * 100; };

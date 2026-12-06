@@ -22,12 +22,12 @@ Key modelling choices, each made to match what a sonographer sees:
 | Structure | Model |
 |---|---|
 | LV | Half-prolate body with basal shoulder, mitral and LVOT funnels, apical thinning and trabeculation; remodelling from the modelled EDV |
-| RV | Crescentic body with inflow, RVOT and apex taper; moderator band in the four-chamber plane, anterior papillary muscle |
+| RV | Crescentic body with inflow, RVOT and apex taper; moderator band across the apical third (its free-wall end follows the free wall toward the apex in systole); anterior papillary muscle running through the band to the anterior wall, posterior papillary muscle on the diaphragmatic wall, chordae from both muscles and from the septum; coarse trabecular columns on the apical and inflow free wall, smooth outflow |
 | Atria | Ellipsoids on their annuli, stretched to one shared **interatrial septum** (limbus ~3 mm, fossa ovalis ~1 mm; secundum ASD = real defect); LAA on the anterior LA wall (seen in A2C), broad-based RAA, pulmonary veins, SVC/IVC, crista, Eustachian valve, coronary sinus |
 | Mitral / tricuspid | Hinged leaflets on a D-shaped, saddle-shaped annulus: coaptation ~0.45 cm below the hinge line with ~0.5 cm apposition; fish-mouth orifice in PSAX-MV; MS commissural fusion and doming; MR P2 prolapse graded with severity; chordae to the live free edges |
 | Tricuspid annulus | Hinges: lateral rim moves by TAPSE, septal rim ~45 % of it |
 | Aortic valve / root | Three cusps in their sinuses (RCC anterior, LCC left, NCC toward the septum), hammock-shaped when closed (Y closure in PSAX-AV), sinuses, STJ, ascending aorta, arch, descending aorta |
-| Papillary muscles | Wall-based cones at ~4 and ~8 o'clock, free tips under the commissures |
+| Papillary muscles | Wall-attached bodies at ~4 and ~8 o'clock: filleted into the wall over their lower part, tied to it by trabecular webs above that, with short free heads (0.8–0.9 cm) under the commissures |
 | Coronaries | LM, LAD, LCx, RCA and PDA as smooth tubes in their grooves |
 | Pericardium & surroundings | Parietal pericardium (not between the atria), anterior epicardial fat pad, transverse sinus; a continuous diaphragm whose height field rises to meet the pericardial sac (one fused bright line on subcostal views); an ellipsoidal liver with IVC and hepatic veins; aerated lung with parasternal and apical windows; parasternal views look through ~1.6 cm of chest wall |
 
@@ -277,7 +277,9 @@ Fixed since:
   - The sinus venarum joins the caval orifices, so SVC → RA → IVC is one
     channel.
   - The caval junctions are tethered to the mediastinum.
-  - ME bicaval, subcostal IVC and RV inflow show the cavae entering the RA.
+  - ME bicaval and subcostal IVC show the cavae entering the RA. (The RV
+    inflow plane cuts only the mouth of the IVC, not a run of it: known open,
+    see review 13.)
 - **Planes:**
   - ME4C passes through both AV valves and the apex.
   - ME bicaval passes through both cavae and the fossa.
@@ -287,7 +289,9 @@ Fixed since:
   - PSAX-MV, PSAX-AV and ME AV SAX follow the annulus or root through the
     cycle.
 - **Remodelling:** a dilated LV grows toward the apex, with the fibrous
-  skeleton fixed. The apical windows follow the live apex.
+  skeleton fixed. The apical windows follow the live apex. (Since review 13
+  the base remodels with the cavity and only the annulus holds back: see
+  below.)
 - **Great vessels:**
   - Candy-cane arch with the RPA snug beneath it.
   - The RVOT moves as a unit with the pulmonary valve, so it stays in front
@@ -317,7 +321,8 @@ stand until a further panel review.
   - The diaphragm domes rise laterally.
   - The subcostal window is closer.
 - **Caval and RV inflow:** hepatic-vein confluence in the subcostal IVC view,
-  and the CS and IVC orifices in the RV inflow view.
+  and the CS ostium and the IVC mouth in the RV inflow view (no run of IVC:
+  known open, see review 13).
 - **Motion:**
   - The mitral annulus displaces by angle, so the aorto-mitral curtain no
     longer lengthens.
@@ -351,6 +356,89 @@ Known open (tagged in the audit):
 - Shunts (ASD, VSD) flow against a prescribed RA / RV pressure curve: the right
   heart is not lumped-modelled, so Qp:Qs comes from the left heart alone.
 - Speckle and PSF stay horizontal rather than following the sector arcs.
+
+### Review 13 (commit `b262fd2`): cardiac anatomy
+
+These changes have **not** been independently re-reviewed. Values are from
+`tools/verify-anatomy.mjs`; the value on `b262fd2` is in brackets.
+
+- **Moderator band:** its free-wall end now moves toward the apex with the
+  shortening free wall, by 0.4 of TAPSE (it moved toward the base, so in systole
+  the band ran along the free wall and split the RV into two channels in A4C
+  and ME4C). Both ends are seated on the live four-chamber plane.
+  - Free-wall end apical to the lateral tricuspid rim, least over the cycle:
+    2.10 cm (0.12).
+  - End-diastole to end-systole apical excursion of that end: 0.98 cm (−0.97).
+  - Depth over which RV blood lies on both sides of one muscle section in A4C
+    and ME4C in systole: 0–0.45 cm (about 1.75).
+- **Papillary muscles:** each body is filleted into the wall over its lower
+  part, tied to the wall by a trabecular web above that, and flattened toward
+  the wall, with a short free head. The posteromedial head sits further toward
+  the inferior wall, out of the ME4C plane.
+  - Free head length: 0.82 and 0.94 cm (2.04 and 2.21).
+  - ME4C posteromedial section with LV blood on both sides: 0–0.15 cm² at
+    seven phases (0.41–1.69); head 0.89 / 0.81 cm off the plane (0.38 / 0.36).
+  - ME commissural: no double barrel and no cleft at six phases from 0.65 to
+    0.20 (0.55–1.0 cm and 0.25–0.55 cm).
+  - PSAX at end-diastole: no section fully ringed by blood (2); 21 % and 35 % of
+    each section's perimeter touches the wall (0).
+  - TG mid SAX keeps a partial blood cleft beside each muscle (18 % of the
+    wall beneath it, 0.23–0.25 cm wide). The audit rows that required a
+    complete ring of blood were replaced by partial-cleft rows.
+- **RV inflow apparatus:** the round echo that floated in the RV inflow view
+  was the moderator band cut across its middle. A search of 144 planes found
+  none that spares the septum and misses the band, so the plane is unchanged
+  and the anatomy carries the fix.
+  - The anterior papillary muscle runs through the band where the plane
+    crosses it and on to the anterior wall, so the view cuts it along its
+    length with a chorda to the leaflet. Free myocardial islands over 20
+    phases: 0.00 cm² in the normal, TR and PH cases (0.76, 0.77 and 0.55).
+  - A posterior papillary muscle stands on the diaphragmatic wall. The
+    tricuspid valve has nine chordae (two): from the anterior muscle, the
+    posterior muscle and the septum.
+  - Coarse trabecular columns cover the free wall of the apical third and of
+    the inflow; the outflow and the mid lateral wall stay smooth. Endocardial
+    relief over a 3 cm arc in A4C: 0.36 cm (0.07).
+- **LV base:** the remodelling scale of a dilated or small LV now holds to
+  0.6 cm below the annulus, and only the fibrous annulus holds back (a DCM
+  annulus is 1.15 times normal). The mitral and outflow funnels follow the
+  cavity, and the basal septum round the outflow tract thickens in systole.
+  - Report LVIDd / LVIDs (mm): DCM 64 / 55 (52 / 45), MR 60 / 38 (51 / 34),
+    VSD 55 / 38 (50 / 36), tamponade 42 / 30 (47 / 33), normal 49 / 33
+    (unchanged).
+  - Teichholz volume of the report LVIDd against the circulation EDV: 0.91–1.16
+    in those cases (0.56–1.50).
+  - Septal thickening on a cursor perpendicular to the long axis, 2.4 and
+    2.8 cm below the mitral centre: 36 % and 35 % (0 % and 20 %).
+- **Pulmonary hypertension:** the septum is flattened at end-diastole as well
+  as in systole. Eccentricity index 1.25 at end-diastole (1.14) and 1.49 at
+  end-systole; straight septal edge at end-systole 1.60 cm (1.30). The RV keeps
+  its solved end-diastolic size, and its pressure-loaded free wall shortens
+  less.
+- **PSAX-AV tracking:** the view follows the root's descent by pivoting the
+  plane about a fixed transducer. It used to slide the transducer, which
+  carried the left sector edge into lung and laid a lung artefact over the RA
+  from 0.33 to 0.55 of the cycle. No beam meets lung within 4 cm in any of the
+  12 cases; RA / LA mean grey at most 1.10 (2.32).
+
+Known open after this round (tagged in the audit):
+- ME4C shows the RA at about half the LA's area (0.44 at end-diastole, 0.56 at
+  end-systole), and does not show the RA dilatation of the TR, PH and ASD
+  cases. A shaft turn of the ME station (`ME_TURN` in `js/views.js`, left at 0)
+  brings the RA into the sector but breaks the ME4C long-axis, apex, ME
+  commissural, ME2C and ME LAX rows; no station on the path reaches 0.7.
+- On the omniplane sweep from the ME4C at +45° to +60° without the preset's
+  turn, both papillary muscles still stand partly free: three-channel depth
+  0.25–0.40 cm (1.0–1.5), double barrel up to 1.0 cm at +60° (2.05), LV pool in
+  one piece 0.86–0.93 (0.92).
+- The RV inflow view cuts only the mouth of the IVC, and its window lies at
+  the lung edge (first lung at 2.05 cm in five cases). In the ASD, VSD and
+  tamponade cases a section other than the band is still cut free in that view
+  (0.19–0.39 cm²).
+- The papillary-level PSAX cuts the RV crescent at the sector edge.
+- The apical five-chamber view shows almost no RA (0.35 cm²).
+- On a fixed cursor 2.4 cm below the mitral centre the posterior wall thickens
+  30 % (target 35–60 %): at end-systole that cursor lies in the mitral funnel.
 
 ## Known limitations
 
