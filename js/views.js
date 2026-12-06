@@ -558,9 +558,15 @@ export function teePathPoint(s) {
 // four-chamber sector (~35 deg left of the beam), the 2C plane at +90 deg holds
 // the appendage beside the anterior mitral annulus, and the ME LAX holds the
 // LVOT, cusps and root ~29 deg right of the beam.
-const ME_S = 1.0, ME_AIM = 0.65, ME_POST = 0.4;
+// ME_TURN: the shaft turned toward the patient's right (deg, about the
+// oesophageal path tangent, as teeManipulate's rotate) from that aim, shared by
+// the ME four-chamber, commissural, two-chamber and long-axis views, so their
+// 'same transducer and beam' relations hold.
+const ME_S = 1.0, ME_AIM = 0.65, ME_POST = 0.4, ME_TURN = 0;
 function meBaseProbe() {
-  const pos = teePathPoint(ME_S), tgt = vadd(vadd(M, vscale(vsub(APEX, M), ME_AIM)), [0, 0, -ME_POST]);
+  const pos = teePathPoint(ME_S), tgt0 = vadd(vadd(M, vscale(vsub(APEX, M), ME_AIM)), [0, 0, -ME_POST]);
+  const tan = teePathTangent(teePathParam(pos)), turn = ROT_SIGN * ME_TURN * Math.PI / 180;
+  const tgt = vadd(pos, vrot(vsub(tgt0, pos), tan, turn));
   const dir = norm(vsub(tgt, pos));
   const { lft } = teeFrame(dir);                     // 0 deg: the patient's left on the screen-right
   return teeClear(probeFrom(tgt, dir, lft, Math.hypot(...vsub(tgt, pos))));
