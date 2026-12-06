@@ -411,7 +411,7 @@ These changes have **not** been independently re-reviewed. Values are from
   - Septal thickening on a cursor perpendicular to the long axis, 2.4 and
     2.8 cm below the mitral centre: 36 % and 35 % (0 % and 20 %).
 - **Pulmonary hypertension:** the septum is flattened at end-diastole as well
-  as in systole. Eccentricity index 1.25 at end-diastole (1.14) and 1.49 at
+  as in systole. Eccentricity index 1.24 at end-diastole (1.14) and 1.49 at
   end-systole; straight septal edge at end-systole 1.60 cm (1.30). The RV keeps
   its solved end-diastolic size, and its pressure-loaded free wall shortens
   less.
