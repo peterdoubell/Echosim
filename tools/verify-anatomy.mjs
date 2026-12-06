@@ -5926,6 +5926,102 @@ SECTION = 'Pathology';
   SECTION = sec0;
 }
 
+// ---- review 13 (vessels): the thorax behind the heart and the TEE pleural line ----
+// Both lower lobes fill the paravertebral gutters behind the heart, the posterior
+// mediastinum (oesophagus to spine) holds no lung, the TEE near field is lung-free,
+// and the trachea is midline (ANA-8). The transgastric far-field pleura is one
+// smooth curve, not a garland of lung fingers (TEE-10, PHY-7). (Rendered last, as
+// the rows above, so the speckle sequence of the earlier rows is unchanged.)
+{
+  const sec0 = SECTION; SECTION = 'Normal';
+  const T3 = await import('../js/thorax3d.js');
+  const { teePathAt, teePathParam, teePathPolyline, TEE_PATH_TOP } = await import('../js/views.js');
+  const { SKEL, AIRWAY, spineDist, thoraxCavityDist, bodyToWorld: Wb, worldToBody: Bw } = T3;
+  const G0 = geometryAt(ED, {});
+  const clsB = (l, a, s) => { const p = Wb(l, a, s); return classify(p[0], p[1], p[2], G0, {}).tissue; };
+  // vertebral body centre (anterior coordinate) at each level, from the spine field
+  const spineA = (s) => { let best = [0, 1e9]; for (let a = -12; a <= -4; a += 0.02) { const d = spineDist(SKEL.l0, a, s); if (d < best[1]) best = [a, d]; } return best[0]; };
+  const oes = teePathPolyline(-6, TEE_PATH_TOP, 0.25).map((p) => Bw(...p));
+  const oesAt = (s) => { for (let i = 0; i + 1 < oes.length; i++) { const [p, q] = [oes[i], oes[i + 1]]; if ((p[2] - s) * (q[2] - s) <= 0 && p[2] !== q[2]) { const t = (s - p[2]) / (q[2] - p[2]); return [0, 1, 2].map((k) => p[k] + t * (q[k] - p[k])); } } return null; };
+  const gR = [], gL = []; let koN = 0, koLung = 0, koWhere = '';
+  for (let s = -6; s <= 8; s += 1) {
+    const sa = spineA(s);
+    // paravertebral gutter: 1.8-6.3 cm either side of the vertebral midline, from 1.5 cm
+    // behind to 2 cm in front of the vertebral body's centre, inside the thoracic
+    // cavity and clear of the bone
+    const gut = (side) => {
+      let tot = 0, lc = 0;
+      for (let l = 0; l <= 4.5; l += 0.25) for (let a = sa - 1.5; a <= sa + 2.0; a += 0.25) {
+        const ll = SKEL.l0 + side * (1.8 + l);
+        if (thoraxCavityDist(ll, a, s) > 0 || spineDist(ll, a, s) < 0.2) continue;
+        tot++; if (clsB(ll, a, s) === TISSUE.LUNG) lc++;
+      }
+      return tot ? lc / tot : 0;
+    };
+    gR.push(gut(-1)); gL.push(gut(+1));
+    // posterior-mediastinal keep-out: the vertebral body + 0.2 cm, and the band
+    // (+-1 cm across) from the oesophagus back to the front of the vertebral body
+    for (let l = -2.5; l <= 2.5; l += 0.25) for (let a = sa - 2; a <= sa + 2; a += 0.25) {
+      if (spineDist(SKEL.l0 + l, a, s) >= 0.2) continue;
+      koN++; if (clsB(SKEL.l0 + l, a, s) === TISSUE.LUNG) { koLung++; koWhere = `spine at s ${s}`; }
+    }
+    const o = oesAt(s);
+    if (o) {
+      const fa = sa + SKEL.spineR;
+      for (let t = 0; t <= 1; t += 0.05) for (let w = -1; w <= 1; w += 0.25) {
+        const l = o[0] + t * (SKEL.l0 - o[0]) + w, a = o[1] + t * (fa - o[1]);
+        koN++; if (clsB(l, a, s) === TISSUE.LUNG) { koLung++; koWhere = `oesophagus-spine band at s ${s}`; }
+      }
+    }
+  }
+  const mn = (v) => Math.min(...v), arg = (v) => v.indexOf(mn(v)) - 6;
+  check('Thorax', 'right paravertebral gutter lung share (min over s -6..8)', mn(gR), [0.7, 1], '', `worst at s ${arg(gR)}`);
+  check('Thorax', 'left paravertebral gutter lung share (min over s -6..8)', mn(gL), [0.7, 1], '', `worst at s ${arg(gL)}`);
+  check('Thorax', 'lung inside the posterior-mediastinal keep-out (spine + 0.2, oesophagus-spine band)', koLung, [0, 0], 'samples', `${koN} samples${koWhere ? ', ' + koWhere : ''}`);
+  // the TEE near field at the ME and UE stations: no lung within 1.5 cm of the probe path
+  const uME = Math.min(...['ME4C', 'ME2C', 'MELAX', 'MEAVSAX', 'MEBICAVAL', 'UEARCHLAX', 'UEARCHSAX'].map((v) => teePathParam(TEE_VIEWS[v].probe().pos)));
+  let nNear = 0, nTot = 0;
+  for (let u = uME - 1; u <= TEE_PATH_TOP; u += 0.25) {
+    const c = teePathAt(u);
+    for (let i = -6; i <= 6; i++) for (let j = -6; j <= 6; j++) for (let k = -6; k <= 6; k++) {
+      if (Math.hypot(i, j, k) * 0.25 > 1.5) continue;
+      nTot++; if (classify(c[0] + i * 0.25, c[1] + j * 0.25, c[2] + k * 0.25, G0, {}).tissue === TISSUE.LUNG) nNear++;
+    }
+  }
+  check('Thorax', 'lung within 1.5 cm of the TEE path at the ME/UE stations', nNear, [0, 0], 'samples', `${nTot} samples, path u ${(uME - 1).toFixed(1)}..${TEE_PATH_TOP}`);
+  let tw = 0;
+  for (let n = 0; n + 1 < AIRWAY.trachea.length; n++) for (let t = 0; t <= 1; t += 0.1) tw = Math.max(tw, Math.abs(AIRWAY.trachea[n][0] + t * (AIRWAY.trachea[n + 1][0] - AIRWAY.trachea[n][0]) - SKEL.l0));
+  check('Thorax', 'trachea centre to the vertebral midline (max along the trachea)', tw, [0, 1.0], 'cm');
+  // (not this round: the spine stays where it is, so the descending aorta is not
+  // yet against the vertebral body)
+  {
+    let gap = 1e9;
+    for (let s = -4; s <= 2; s += 1) {
+      const sa = spineA(s);
+      for (let l = 0; l <= 6; l += 0.1) for (let a = sa - 2; a <= sa + 4; a += 0.1) {
+        if (clsB(SKEL.l0 + l, a, s) !== TISSUE.AORTA) continue;
+        // the aortic lumen point's distance to the vertebral body, less the wall
+        gap = Math.min(gap, spineDist(SKEL.l0 + l, a, s) - 0.25);
+      }
+    }
+    KNOWN = true;
+    check('Thorax', 'descending aortic wall to the vertebral body (s -4..2)', gap < 1e8 ? gap : null, [0, 0.5], 'cm', 'KNOWN: deferred (ANA-8), the spine and DTA stay put this round (TEE descending-aorta views)');
+    KNOWN = false;
+  }
+  // transgastric far fields: the per-beam pleural depth (stride 1) has no cusps away
+  // from the line's ends (beams with 6 lung beams either side)
+  for (const [ph, tag] of [[ED, 'ED'], [ES, 'ES']]) for (const nm of ['TGSAX', 'TGRVIN', 'TG2C', 'TGLAX']) {
+    const R = renderBmode(nm, ph, {}, 1), L = R.lungD, NA = R.NA;
+    let d2 = 0, nb = 0;
+    for (let a = 6; a < NA - 6; a++) {
+      let ok = true; for (let k = -6; k <= 6; k++) if (!(L[a + k] < 1e8)) { ok = false; break; }
+      if (ok) { nb++; d2 = Math.max(d2, Math.abs(L[a - 1] - 2 * L[a] + L[a + 1])); }
+    }
+    check('Thorax', `${nm} pleural line: max |second difference| of per-beam depth away from the line ends (${tag})`, nb ? d2 : null, [0, 0.3], 'cm', `${nb} beams`);
+  }
+  SECTION = sec0;
+}
+
 // ---- report ------------------------------------------------------------------
 const fmt = (v) => (typeof v === 'number' ? v.toFixed(2) : String(v));
 const SECTIONS = [...new Set(rows.map((r) => r.section))];

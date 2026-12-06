@@ -3024,9 +3024,12 @@ const LUNG_WINDOWS = (() => {
 // the heart. Unbounded, the apical cone's axis (right, posterior and superior
 // through the heart) removed the whole right posterior hemithorax and the
 // parasternal one most of the left lower lobe. Both caps are rounded
-// (capK), and the two cones join smoothly (joinK): a hard max of two
-// ruled surfaces is a crease, which a plane cuts as a cusp in the pleural line.
-export const LUNG_SHAPE = { capBehind: 4.0, capK: 1.5, postA: -6.0, joinK: 1.2 };
+// (capK), the two cones join smoothly (coneK) and the right lung's anterior
+// region joins the rest smoothly (joinK): a hard max of two ruled surfaces is a
+// crease, which a plane cuts as a cusp in the pleural line. (A coneK much above
+// 0.6 pulls the lateral lung off the posterolateral LV, where the PSAX at the
+// mitral level ends its pleural line inside the sector.)
+export const LUNG_SHAPE = { capBehind: 4.0, capK: 1.5, postA: -6.0, joinK: 2.0, coneK: 0.6 };
 // the share of b in smin(a, b, k) (for blending what goes with each value)
 const smixW = (a, b, k) => Math.max(0, Math.min(1, 0.5 + 0.5 * (a - b) / k));
 function lungWindowLen() {
@@ -3069,10 +3072,15 @@ function medKeepOut(lb, ab, sb) {
 // Over the front of the heart (the anterior margins of both lungs and the cardiac
 // notch, which the transgastric beams reach through the heart) the margin is
 // smoother: the field falls by antCut (finer octave by antFine) in front of body
-// anterior antA (+-1 cm) and right of body left antL (+-1 cm). (At full amplitude
-// the transgastric short-axis and RV-inflow far fields cut it as a zig-zag of
-// lung fingers, a garland of cusps in the pleural line.)
-export const LUNG_LOBE = { wl: 2.8, amp: 0.3, sac: 0.45, fine: 0.5, antCut: 0.5, antFine: 1.0, antA: 5.5, antL: 5.0 };
+// anterior antA (+-1 cm) and right of body left antL (+-1 cm). Lateral to the
+// upper heart (behind body anterior tgA, left of body left tgL and above body
+// superior tgS, each +-1 cm: the lingula and upper lobe beside the LA, LAA and PA,
+// which the transgastric two-chamber and long-axis beams meet almost along their
+// own direction) the field falls by tgCut and has no finer octave. (At full
+// amplitude the transgastric far fields cut it as a zig-zag of lung fingers, a
+// garland of cusps in the pleural line, and a staircase where the margin runs
+// along the beams; review 13, TEE-10 and PHY-7.)
+export const LUNG_LOBE = { wl: 2.8, amp: 0.3, sac: 0.45, fine: 0.5, antCut: 0.5, antFine: 1.0, antA: 5.5, antL: 5.0, tgCut: 0.4, tgA: 3.5, tgL: 3.5, tgS: 5.0 };
 const _LOBE_W = (() => {
   const f = (1 + Math.sqrt(5)) / 2, n = Math.hypot(1, f);
   return [[0, 1, f], [0, 1, -f], [1, f, 0], [1, -f, 0], [f, 0, 1], [-f, 0, 1]].map((d, i) =>
@@ -3083,14 +3091,15 @@ const LOBE_REACH = 6 * LUNG_LOBE.amp * (1 + LUNG_LOBE.fine) * 1.01;
 function lungLobulation(l, a, s) {
   const k = 2 * Math.PI / LUNG_LOBE.wl;
   const ant = smoothstep(LUNG_LOBE.antA - 1, LUNG_LOBE.antA + 1, a) * smoothstep(LUNG_LOBE.antL + 1, LUNG_LOBE.antL - 1, l);
-  const fine = LUNG_LOBE.fine * (1 - LUNG_LOBE.antFine * ant);
+  const tg = smoothstep(LUNG_LOBE.tgA + 1, LUNG_LOBE.tgA - 1, a) * smoothstep(LUNG_LOBE.tgL - 1, LUNG_LOBE.tgL + 1, l) * smoothstep(LUNG_LOBE.tgS - 1, LUNG_LOBE.tgS + 1, s);
+  const fine = LUNG_LOBE.fine * (1 - LUNG_LOBE.antFine * ant) * (1 - tg);
   let v = 0;
   for (const w of _LOBE_W) {
     const ph = k / w[3] * (l * w[0] + a * w[1] + s * w[2]);
     // (with a finer octave: an irregular margin has no long inflections)
     v += Math.sin(ph + w[4]) + fine * Math.sin(2.13 * ph + 1.7 * w[4]);
   }
-  return LUNG_LOBE.amp * (1 - LUNG_LOBE.antCut * ant) * v;
+  return LUNG_LOBE.amp * (1 - LUNG_LOBE.antCut * ant) * (1 - LUNG_LOBE.tgCut * tg) * v;
 }
 function isLung(x, y, z) {
   const lb = x * BL[0] + y * BL[1] + z * BL[2] - MIDLINE;
@@ -3152,8 +3161,8 @@ function isLung(x, y, z) {
     const c = smin(c0, e, LUNG_SHAPE.capK), wc = smixW(c0, e, LUNG_SHAPE.capK);         // weight of the cap
     cl += (el - cl) * wc; ca += (ea - ca) * wc; cs += (es - cs) * wc;
     if (g < -1e8) { g = c; fl = cl; fa = ca; fs = cs; continue; }
-    const wj = 1 - smixW(g, c, LUNG_SHAPE.joinK);                                  // (smooth max: weight of c)
-    g = smax(g, c, LUNG_SHAPE.joinK);
+    const wj = 1 - smixW(g, c, LUNG_SHAPE.coneK);                                  // (smooth max: weight of c)
+    g = smax(g, c, LUNG_SHAPE.coneK);
     fl += (cl - fl) * wj; fa += (ca - fa) * wj; fs += (cs - fs) * wj;
   }
   // the lung's edge is a lobulated margin (the lingula, the cardiac notch, the
@@ -3174,7 +3183,10 @@ function isLung(x, y, z) {
     const od = Math.hypot(ox, oy, oz);
     const pl = ox * (BL[0] * 0.5 + BP[0] * 0.85) + oy * (BL[1] * 0.5 + BP[1] * 0.85) + oz * (BL[2] * 0.5 + BP[2] * 0.85);
     const s1 = Math.max(DTA_R + AORTA_PLEURA - od, 0.45 * od - pl, od - 6);
-    return smin(s1, g, 2.5) < 0;
+    // (and nowhere nearer the aortic wall than AORTA_PLEURA: since the window cones
+    // end behind the heart, the general boundary also reaches the aorta below the
+    // level of the LA, and the mediastinal fat round it keeps the pleura off it)
+    return smax(smin(s1, g, 2.5), -sdCapsule(x, y, z, DTA_P[0], DTA_P[1], DTA_P[2], DTA_BOT[0], DTA_BOT[1], DTA_BOT[2], DTA_R + AORTA_PLEURA), 0.3) < 0;
   }
   return g < 0;
 }

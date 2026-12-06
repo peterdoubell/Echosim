@@ -139,6 +139,8 @@ export function airwayDist(l, a, s) {
   }
   return d;
 }
+// (the thoracic cavity's signed distance in body coordinates, for the audits)
+export const thoraxCavityDist = (l, a, s, grow = 0) => cavity(l, a, s, grow);
 export const bodyToWorld = (l, a, s) => world(l, a, s);
 export const worldToBody = (x, y, z) => bodyOf(x, y, z);
 export const SKELETON_CELL = 0.4;
