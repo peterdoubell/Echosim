@@ -12,9 +12,9 @@
 // cached per pathology), buildReport() grades and words it, and reportText()
 // renders plain text for copying. The DOM side lives in js/main.js.
 
-import { geometryAt, classify, TISSUE, hemoSummary, hemodynamics, eaRatio, longitudinalStrain, gradeOf, shuntLabel } from './cardiac-model.js';
+import { geometryAt, classify, TISSUE, hemoSummary, hemodynamics, eaRatio, longitudinalStrain, regionalStrain, gradeOf, shuntLabel } from './cardiac-model.js';
 import { MS_AREA } from './hemodynamics.js';
-import { lumenDist, LM, rapEstimate } from './anatomy.js';
+import { lumenDist, LM, rapEstimate, buildRwma } from './anatomy.js';
 import { TTE_VIEWS } from './views.js';
 import {
   REF_SOURCE, bsa, gradeGraded, gradeNormal, gradeLimit, gradeLvef, gradeLavi, lvGeometry,
@@ -256,11 +256,32 @@ export function measureModel(path = {}) {
   // pulmonary-to-systemic flow ratio of a shunt (RVOT vs LVOT stroke volume)
   m.qpqs = m.shunt ? hemoSummary(path).QpQs : null;
   m.rwma = path.rwma || null;
+  // regional wall motion (graded from the segmental strain) and, for a chronic
+  // infarct, the end-diastolic thickness of the scar against the opposite wall:
+  // radial calipers from the LV long axis at the mid-ventricular level through
+  // the most affected mid segment and the segment opposite it
+  m.wallMotion = wallMotion(path);
+  if (m.wallMotion) {
+    const mid = regionalStrain(path).segments.filter((s) => s.level === 1).reduce((a, s) => (s.strain > a.strain ? s : a));
+    const A = GED.A, y = A.lv.apexY + 0.5 * (A.lv.M[1] - A.lv.apexY);
+    const wallAt = (ang) => {
+      const c = Math.cos(ang), s = Math.sin(ang);
+      let endo = null;
+      for (let t = 0.3; t < 7; t += 0.01) {
+        if (endo == null) { if (lumenDist(c * t, y, s * t, A, 'LV') > 0) endo = t; } else if (lumenDist(c * t, y, s * t, A, 'LV_EPI') > 0) return (t - endo) * 10;
+      }
+      return null;
+    };
+    // (the thinnest wall over the segment's width; the remote wall opposite it)
+    let scar = Infinity;
+    for (let da = -0.6; da <= 0.61; da += 0.1) { const w = wallAt(mid.angle + da); if (w != null) scar = Math.min(scar, w); }
+    m.scarWall = Number.isFinite(scar) ? scar : null; m.remoteWall = wallAt(mid.angle + Math.PI);
+  }
   m.grade = gradeOf(path);
   m.esPhase = ES; m.rvEsPhase = rvEs;
   // linear measurements are reported (and graded) in whole millimetres, as a
   // sonographer reads them off the caliper
-  for (const k of ['lvidd', 'lvids', 'ivsd', 'pwd', 'sov', 'stj', 'asc', 'rvd1', 'lvBasal', 'tapse', 'mapse', 'ivc', 'trVc']) if (m[k] != null) m[k] = Math.round(m[k]);
+  for (const k of ['lvidd', 'lvids', 'ivsd', 'pwd', 'sov', 'stj', 'asc', 'rvd1', 'lvBasal', 'tapse', 'mapse', 'ivc', 'trVc', 'scarWall', 'remoteWall']) if (m[k] != null) m[k] = Math.round(m[k]);
   _cache.set(key, m);
   return m;
 }
@@ -269,12 +290,61 @@ export function measureModel(path = {}) {
 const f0 = (v) => (v == null || !Number.isFinite(v) ? '—' : v.toFixed(0));
 const f1 = (v) => (v == null || !Number.isFinite(v) ? '—' : v.toFixed(1));
 const f2 = (v) => (v == null || !Number.isFinite(v) ? '—' : v.toFixed(2));
-const RWMA_WORDS = {
-  septal: 'septal and apical hypokinesis (LAD territory)', anteroseptal: 'anteroseptal hypokinesis (LAD territory)',
-  anterior: 'anterior hypokinesis (LAD territory)', lateral: 'lateral hypokinesis (circumflex territory)',
-  inferior: 'inferior hypokinesis (RCA territory)', inferolateral: 'inferolateral hypokinesis (circumflex territory)',
-  posterior: 'inferolateral hypokinesis (circumflex territory)', apical: 'apical hypokinesis (LAD territory)',
+
+// ---- regional wall motion ------------------------------------------------------------
+// One grade per AHA segment, from the model's segmental longitudinal strain
+// (cardiac-model.js regionalStrain: the bullseye's own values) on the bullseye's
+// colour scale: akinetic > -6 % (blue), hypokinetic -6 to -13 % (pale to pink),
+// normal <= -13 % (red); systolic lengthening (> 0 %) is dyskinetic. The report,
+// the bullseye readout and the teaching text all use this one grading.
+export const WALL_MOTION_CUTS = { akinetic: -6, normal: -13 };
+export function segmentMotion(strain) {
+  if (strain > 0) return 'dyskinetic';
+  return strain > WALL_MOTION_CUTS.akinetic ? 'akinetic' : strain > WALL_MOTION_CUTS.normal ? 'hypokinetic' : 'normal';
+}
+const RWMA_TERRITORY = {
+  septal: 'LAD', anteroseptal: 'LAD', anterior: 'LAD', apical: 'LAD',
+  lateral: 'circumflex', inferolateral: 'circumflex', posterior: 'circumflex', inferior: 'RCA',
 };
+const WM_NOUN = { dyskinetic: 'dyskinesis', akinetic: 'akinesis', hypokinetic: 'hypokinesis' };
+const andList = (a) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
+// Segment names ('basal anteroseptal', ..., 'apex') -> 'the basal and mid
+// anteroseptal segments, the apical septal segment and the apex' (levels that
+// share the same walls are named together).
+export function segmentPhrase(names) {
+  const groups = [];
+  for (const lv of ['basal', 'mid', 'apical']) {
+    const walls = names.filter((n) => n.startsWith(lv + ' ')).map((n) => n.slice(lv.length + 1));
+    if (!walls.length) continue;
+    const gp = groups.find((x) => x.key === walls.join());
+    if (gp) gp.levels.push(lv); else groups.push({ key: walls.join(), walls, levels: [lv] });
+  }
+  const parts = groups.map((gp) => {
+    const n = gp.walls.length * gp.levels.length;
+    const what = gp.levels.length === 1 && gp.levels[0] === 'apical' && gp.walls.length === 4 ? 'four apical' : `${andList(gp.levels)} ${andList(gp.walls)}`;
+    return `the ${what} segment${n > 1 ? 's' : ''}`;
+  });
+  if (names.includes('apex')) parts.push('the apex');
+  return andList(parts);
+}
+// The graded wall motion of an RWMA case: { region, territory, chronic, grade
+// (segment name -> grade), akinetic/hypokinetic/dyskinetic (segment names),
+// text: 'Akinesis of ...; hypokinesis of ... (LAD territory)' }, or null.
+export function wallMotion(path = {}) {
+  const rw = buildRwma(path);
+  if (!rw) return null;
+  const out = { region: rw.region, territory: RWMA_TERRITORY[rw.region] || 'LAD', chronic: rw.chronic, grade: {}, dyskinetic: [], akinetic: [], hypokinetic: [] };
+  for (const s of regionalStrain(path).segments) {
+    const gr = segmentMotion(s.strain);
+    out.grade[s.name] = gr;
+    if (gr !== 'normal') out[gr].push(s.name);
+  }
+  const SCORE = { normal: 1, hypokinetic: 2, akinetic: 3, dyskinetic: 4 };
+  out.wmsi = Object.values(out.grade).reduce((a, gr) => a + SCORE[gr], 0) / Object.keys(out.grade).length;
+  out.segments = ['dyskinetic', 'akinetic', 'hypokinetic'].filter((k) => out[k].length).map((k) => `${WM_NOUN[k]} of ${segmentPhrase(out[k])}`).join('; ');
+  out.text = `${cap(out.segments)} (${out.territory} territory)`;
+  return out;
+}
 
 // Patient defaults: the model is one idealised adult, 175 cm / 75 kg.
 export const DEFAULT_PATIENT = { sex: 'male', age: 45, height: 175, weight: 75 };
@@ -340,6 +410,9 @@ export function buildReport(path, patient = DEFAULT_PATIENT, learner = {}) {
       row('LV mass', f0(m.lvmass), 'g', g.lvmi, `${f0(lvmi)} g/m²`),
       row('RWT', f2(m.rwt), '', { range: '≤ 0.42', level: m.rwt > 0.42 ? 'mild' : 'normal', word: geom || '' }),
       row('GLS', f1(m.gls), '%', { range: `≤ ${GLS_NORMAL}`, level: glsOk ? 'normal' : 'abnormal', word: glsOk ? 'normal' : 'reduced' }),
+      // (ASE/EACVI 2015 wall motion score index: 1 normal, 2 hypokinetic,
+      // 3 akinetic, 4 dyskinetic, averaged over the 17 segments)
+      ...(m.wallMotion ? [row('Wall motion score index', f2(m.wallMotion.wmsi), '', { range: '1.00', level: m.wallMotion.wmsi > 1 ? 'abnormal' : 'normal', word: `${m.wallMotion.akinetic.length} akinetic, ${m.wallMotion.hypokinetic.length} hypokinetic` })] : []),
       row('MAPSE', f0(m.mapse), 'mm', { range: '≥ 10', level: m.mapse >= 10 ? 'normal' : 'abnormal', word: m.mapse >= 10 ? 'normal' : 'reduced' }),
       // (in mitral stenosis the inflow E/A reflects the valve, not LV filling)
       ...(path.mitralStenosis ? [] : [row('E/A', f1(m.ea), '', { range: `${EA_NORMAL[0]}–${EA_NORMAL[1]}`, level: eaOk ? 'normal' : 'abnormal', word: eaOk ? 'normal' : (m.ea < EA_NORMAL[0] ? 'low' : 'high') })]),
@@ -389,8 +462,11 @@ export function buildReport(path, patient = DEFAULT_PATIENT, learner = {}) {
   // ---- findings (BSE order: LV, RV, atria, valves, aorta, pericardium, IVC) ----
   const F = [];
   const lvSize = g.lvidd.level === 'normal' && g.lvedvi.level === 'normal' ? 'Normal LV size' : `LV ${g.lvedvi.level !== 'normal' ? g.lvedvi.word : g.lvidd.word} (LVEDVi ${f0(lvedvi)} mL/m², LVIDd ${f0(m.lvidd)} mm)`;
-  const wall = g.ivsd.level === 'normal' && g.pwd.level === 'normal' ? 'normal wall thickness' : `increased wall thickness (IVSd ${f0(m.ivsd)} mm, PWd ${f0(m.pwd)} mm)`;
-  F.push({ section: 'Left ventricle', text: `${lvSize} with ${wall}${geom && geom !== 'normal geometry' ? `; ${geom}` : ''}. LVEF ${f0(m.lvef)}% (${g.lvef.word})${m.gls != null ? `, GLS ${f1(m.gls)}%` : ''}. ${m.rwma ? `Regional wall motion abnormality: ${RWMA_WORDS[m.rwma] || m.rwma}.` : 'No regional wall motion abnormality.'} Forward stroke volume ${f0(m.svFwd)} mL (SVi ${f0(svi)} mL/m²${lowFlow ? ', low flow' : ''}).${path.mitralStenosis ? '' : ` Mitral inflow E/A ${f1(m.ea)}.`}` });
+  // (a chronic infarct: the akinetic wall is a thinned, echo-bright scar)
+  const wm = m.wallMotion, scar = wm && wm.chronic && m.scarWall != null;
+  const wall = g.ivsd.level === 'normal' && g.pwd.level === 'normal' ? `normal wall thickness${scar ? ' outside the infarct scar' : ''}` : `increased wall thickness (IVSd ${f0(m.ivsd)} mm, PWd ${f0(m.pwd)} mm)`;
+  const scarText = scar ? ` The akinetic wall is thinned (${f0(m.scarWall)} mm at end-diastole, ${f0(m.remoteWall)} mm opposite) and echo-bright: an old (healed) transmural infarct.` : '';
+  F.push({ section: 'Left ventricle', text: `${lvSize} with ${wall}${geom && geom !== 'normal geometry' ? `; ${geom}` : ''}. LVEF ${f0(m.lvef)}% (${g.lvef.word})${m.gls != null ? `, GLS ${f1(m.gls)}%` : ''}. ${wm ? `Regional wall motion: ${wm.segments} (${wm.territory} territory), wall motion score index ${f2(wm.wmsi)}.${scarText}` : 'No regional wall motion abnormality.'} Forward stroke volume ${f0(m.svFwd)} mL (SVi ${f0(svi)} mL/m²${lowFlow ? ', low flow' : ''}).${path.mitralStenosis ? '' : ` Mitral inflow E/A ${f1(m.ea)}.`}` });
   // (an RV below the normal basal diameter — compressed and underfilled, as in
   // tamponade — is small, not dilated: like a small LV, not a conclusion item)
   const rvOk = g.rvd1.level !== 'high' && g.tapse.level === 'normal' && g.rvfac.level === 'normal';
@@ -439,10 +515,10 @@ export function buildReport(path, patient = DEFAULT_PATIENT, learner = {}) {
   }
   if (ms) C.push(`${cap(ms.word)} (MVA ${f2(m.mvaPlan)} cm² by planimetry, ${f2(m.mvaPht)} cm² by pressure half-time; mean gradient ${f1(m.mvMeanGrad)} mmHg at ${hr} bpm).`);
   if (mr && path.mr) C.push(`${mrLabel} (EROA ${f2(m.mrEroa)} cm², RVol ${f0(m.mrRvol)} mL, RF ${f0(m.mrRf)}%).`);
+  if (wm) C.push(`Regional wall motion abnormality in the ${wm.territory} territory: ${wm.segments}.${scar ? ` The akinetic wall is thinned (${f0(m.scarWall)} mm) and echo-bright: old (healed) transmural infarction.` : ''}`);
   if (g.lvef.level !== 'normal') C.push(`${cap(g.lvef.word)} LV systolic function, LVEF ${f0(m.lvef)}%.`);
   const load = path.vsd && m.shunt ? ', volume load from the shunt' : '';
   if (g.lvedvi.level !== 'normal' && g.lvedvi.level !== 'low') C.push(`${cap(g.lvedvi.word)} LV (LVEDVi ${f0(lvedvi)} mL/m²${load}).`);
-  if (m.rwma) C.push(`Regional wall motion abnormality: ${RWMA_WORDS[m.rwma] || m.rwma}.`);
   if (geom && geom !== 'normal geometry') C.push(`LV ${geom}.`);
   if (mr && !path.mr) C.push(`${mrLabel} (EROA ${f2(m.mrEroa)} cm², RVol ${f0(m.mrRvol)} mL, RF ${f0(m.mrRf)}%${mrNote}).`);
   if (g.lavi.level !== 'normal') C.push(`${cap(g.lavi.word)} left atrium (LAVi ${f0(lavi)} mL/m²${load}).`);

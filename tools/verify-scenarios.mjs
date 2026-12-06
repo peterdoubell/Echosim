@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { Heartbeat, vcgToLeads } from '../js/electrophysiology.js';
 import { hemoSummary, geometryAt, regionalStrain } from '../js/cardiac-model.js';
 import { rwmaBlend } from '../js/anatomy.js';
-import { DCM_SEVERITIES } from '../js/scenarios.js';
+import { DCM_SEVERITIES, RWMA_SCENARIOS } from '../js/scenarios.js';
 
 let checks = 0;
 function check(name, test) { assert.ok(test, name); checks++; console.log(`PASS ${name}`); }
@@ -41,6 +41,41 @@ for (const [region, expected] of Object.entries(territories)) {
   check(`${region}: rendered myocardial deformation follows selected wall`, affected > 0.65 && remote < 0.05);
   heart.setPathology({});
   check(`${region}: clearing case removes injury immediately`, Math.abs(heart.leads().V2 - baseline.V2) < 1e-12);
+}
+
+// Review 13 (WI34): every loadable RWMA case is a chronic (healed) transmural
+// scar, so its ECG is chronic too: pathological Q / QS waves (>= 40 ms) in the
+// leads facing the territory, with the persistent ST elevation checked above.
+// Q width: from QRS onset (|VCG| departs from its pre-QRS value by > 0.02 mV)
+// while the lead's first deflection is negative, until it returns to baseline.
+{
+  const qWidth = (path, lead) => {
+    const hb = new Heartbeat(); hb.setPathology(path); hb.advance(3);
+    const b = hb._beats.find((x) => x.t > 1.2);
+    const v0 = [...hb.vcgAt(b.t - 0.09)], l0 = vcgToLeads(v0)[lead];
+    let onset = null;
+    for (let tr = -0.09; tr <= 0.06 && onset == null; tr += 0.001) {
+      const v = hb.vcgAt(b.t + tr);
+      if (Math.hypot(v[0] - v0[0], v[1] - v0[1], v[2] - v0[2]) > 0.02) onset = tr;
+    }
+    let first = 0, depth = 0;
+    for (let tr = onset; tr <= 0.1; tr += 0.001) {
+      const x = vcgToLeads(hb.vcgAt(b.t + tr))[lead] - l0;
+      if (!first) { if (x > 0.02) return { ms: 0, depth: 0 }; if (x < -0.02) first = -1; }
+      if (first === -1) { depth = Math.min(depth, x); if (x >= 0) return { ms: (tr - onset) * 1000, depth }; }
+    }
+    return { ms: (0.1 - onset) * 1000, depth };
+  };
+  for (const [region, sc] of Object.entries(RWMA_SCENARIOS)) {
+    const q = sc.qLeads.map((l) => [l, qWidth({ rwma: region }, l)]);
+    const msg = q.map(([l, x]) => `${l} ${x.ms.toFixed(0)} ms ${x.depth.toFixed(2)} mV`).join(', ');
+    check(`${region}: pathological Q/QS >= 40 ms (>= 0.1 mV deep) in ${sc.qLeads.join(', ')} [${msg}]`, q.every(([, x]) => x.ms >= 40 && x.depth <= -0.1));
+    check(`${region}: ECG text names the chronic (healed) infarct with Q waves`, /^Old \(healed\) /.test(sc.ecgText) && /Q waves/.test(sc.ecgText) && !/injury/.test(sc.ecgText));
+    // (V1 is left out: the model's normal V1 already starts negative, 70 ms)
+    const ctl = sc.qLeads.filter((l) => l !== 'V1').map((l) => [l, qWidth({ rwma: { region, chronic: false } }, l).ms, qWidth({}, l).ms]);
+    check(`${region}: the Q waves belong to the chronic scar (acute spec / normal heart < 40 ms: ${ctl.map(([l, a, n]) => `${l} ${a.toFixed(0)}/${n.toFixed(0)}`).join(', ')})`,
+      ctl.length > 0 && ctl.every(([, a, n]) => a < 40 && n < 40));
+  }
 }
 
 // Explicit STEMI rhythm must not silently replace an inferior case with an

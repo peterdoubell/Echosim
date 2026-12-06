@@ -6,7 +6,7 @@ import { geometryAt, hemoSummary, pvLoop, longitudinalStrain, regionalStrain, ea
 // Measurements thresholds and the displayed "normal band" text.
 // (cardiac-model.js does not re-export REF, so import it directly.)
 import { GRADED, gradeLvef } from './references.js';
-import { buildReport, reportText, fillTemplate, TEMPLATES, TEMPLATE_FOR, DEFAULT_PATIENT } from './report.js';
+import { buildReport, reportText, fillTemplate, TEMPLATES, TEMPLATE_FOR, DEFAULT_PATIENT, wallMotion } from './report.js';
 import { initFeedback } from './feedback.js';
 import { initPathway } from './pathway-ui.js';
 import { Heart3D } from './heart3d.js';
@@ -48,7 +48,7 @@ const TEE_CAM = Object.fromEntries(Object.keys(TEE_VIEWS).map((k) => [k, 'TEE'])
 
 const PATHOLOGY = {
   normal:    { flags: {}, view: 'PLAX', name: 'Normal heart',
-    text: 'Four chambers contract and relax in sequence. Valves open and close cleanly; laminar inflow (<b>red</b>, toward the apex in diastole) and outflow (<b>away</b> in systole) stay below the Nyquist limit. <span class="cue">Baseline for comparison.</span>' },
+    text: 'Four chambers contract and relax in sequence. Valves open and close cleanly; laminar inflow (<b>red</b>, toward the apex in diastole) and outflow (<b>away</b> in systole). At the default ±62 cm/s colour scale the faster laminar flows (mitral E wave, LVOT) may alias: one clean, sharp-edged colour reversal at the core of the stream, not a mosaic. <span class="cue">Baseline for comparison.</span>' },
   mr: { flags: { mr: true }, view: 'A4C', name: 'Mitral regurgitation',
     text: 'An incompetent mitral valve lets blood leak <b>backwards</b> from LV to LA during systole. <span class="cue">Look for a turbulent (mosaic) high-velocity jet firing into the left atrium in systole.</span>' },
   ms: { flags: { mitralStenosis: true }, view: 'A4C', name: 'Mitral stenosis',
@@ -58,7 +58,7 @@ const PATHOLOGY = {
   dcm: { flags: { dilated: true }, view: 'A4C', name: 'Dilated cardiomyopathy',
     text: 'The left ventricle is enlarged and contracts poorly (low ejection fraction). <span class="cue">Big rounded LV with little wall thickening through the cycle and sluggish, low-velocity flow.</span>' },
   rwma: { flags: { rwma: 'septal' }, view: 'A4C', name: 'Regional wall-motion abnormality',
-    text: 'After a myocardial infarction one territory stops contracting. <span class="cue">Watch the <b>septal</b> wall fail to thicken and move inward in systole while the other walls contract normally — regional, not global, dysfunction. Overall EF is reduced.</span>' },
+    text: 'An old (healed) myocardial infarction leaves a thinned, echo-bright scar in one coronary territory that does not thicken or move inward in systole (<b>akinesis</b>), with reduced thickening (hypokinesis) at its border. <span class="cue">Watch the <b>septum and apex</b> (LAD territory) stay thin and still in systole while the other walls thicken and move inward — regional, not global, dysfunction. Overall EF is reduced.</span>' },
   effusion: { flags: { effusion: true }, view: 'PLAX', name: 'Pericardial effusion',
     text: 'Fluid collects in the pericardial sac. <span class="cue">An echo-free (black) space surrounding the heart, typically first seen posteriorly/inferiorly.</span>' },
   // (hr: the sinus tachycardia its circulation is solved at; loading the case sets the rate)
@@ -76,12 +76,11 @@ const PATHOLOGY = {
 
 // Per-pathology "what to look for" checklist + a guided-view hint.
 const CHECKS = {
-  normal:   { look: ['All four chambers', 'Valves opening & closing cleanly', 'Laminar inflow/outflow under Nyquist'], hint: 'Sweep through the cycle and watch red diastolic inflow flip to systolic ejection.' },
+  normal:   { look: ['All four chambers', 'Valves opening & closing cleanly', 'Laminar inflow/outflow (may alias as one clean colour reversal at the ±62 cm/s default)'], hint: 'Sweep through the cycle and watch red diastolic inflow flip to systolic ejection.' },
   mr:       { look: ['Mitral valve leaflets', 'Systolic mosaic jet into the LA', 'Dilated left atrium'], hint: 'Bring the mitral valve into the beam and pause in systole to see the jet fill the LA.' },
   ms:       { look: ['Thickened/bright mitral leaflets', 'Small orifice', 'Accelerated diastolic inflow'], hint: 'Watch the diastolic inflow velocity on the spectral trace — it stays high and prolonged.' },
   as:       { look: ['Restricted aortic valve', 'Thick (hypertrophied) LV wall', 'High-velocity systolic jet', 'Stroke volume index (low flow < 35 mL/m²)', 'Dilated ascending aorta'], hint: 'Grade on all three: severe AS is Vmax ≥ 4.0 m/s (peak ΔP ≥ 64 mmHg), mean gradient ≥ 40 mmHg and AVA < 1.0 cm²; then check the flow (SVi).' },
   dcm:      { look: ['Enlarged rounded LV', 'Little wall thickening', 'Low EF'], hint: 'Compare LVIDd and EF in Measurements against a normal heart.' },
-  rwma:     { look: ['One akinetic wall segment', 'Thinned, bright scar', 'Normal thickening elsewhere', 'Reduced global EF'], hint: 'Pause in systole and watch the septum fail to thicken while the lateral wall does.' },
   effusion: { look: ['Echo-free rim around the heart', 'Largest posteriorly', 'Anterior to the descending aorta'], hint: 'Look behind the LV posterior wall for the dependent black crescent.' },
   tamponade: { look: ['Sinus tachycardia', 'RA free-wall inversion (> 1/3 of the cycle)', 'RV early-diastolic collapse', 'Plethoric IVC', 'Inspiratory septal shift toward the LV', 'Mitral E falls > 25% in inspiration, tricuspid E rises > 40%', 'Swinging heart with electrical alternans'], hint: 'A4C: scrub through late diastole and early systole to catch the RA wall folding in; watch the septum and the RV across a breath; then PW the mitral and tricuspid inflow over several breaths.' },
   vsd:      { look: ['Interventricular septum', 'Systolic jet LV→RV', 'Turbulent mosaic'], hint: 'Centre the septum and pause in systole to catch the trans-septal jet.' },
@@ -664,9 +663,12 @@ function drawBullseye() {
   bullCtx.textAlign = 'left'; bullCtx.fillText('SEPT', 3, cy); bullCtx.textAlign = 'right'; bullCtx.fillText('LAT', W - 3, cy);
   // readouts
   setText('sGls', gls.toFixed(1) + ' %');            // the same value as the panel's GLS
+  // (a regional case: the report's own wall-motion grade of the same segments)
+  const wm = wallMotion(state.path);
   const worst = segments.reduce((m, s) => (s.strain > m.strain ? s : m), segments[0]);
   const abn = worst.strain > -12;
-  setText('sPattern', !abn ? 'normal / uniform' : (state.path.dilated ? 'global impairment' : worst.name + ' loss'));
+  setText('sPattern', wm ? `${wm.akinetic.length} akinetic, ${wm.hypokinetic.length} hypokinetic`
+    : !abn ? 'normal / uniform' : (state.path.dilated ? 'global impairment' : worst.name + ' loss'));
   const gEl = document.getElementById('sGls'); if (gEl) gEl.classList.toggle('warn', gls > -16);
 }
 
@@ -815,8 +817,9 @@ function renderTeaching(key) {
   if (key === 'rwma') {
     const region = RWMA_SCENARIOS[state.path.rwma || 'septal'];
     p = { name: `${region.label} wall-motion abnormality`, text: `${region.cue} <span class="cue">${region.ecgText}</span>` };
-    c = { look: [`Reduced ${region.label.toLowerCase()} wall thickening`, 'Preserved contraction outside the affected region', `Matching ECG changes: ${region.leads.join(', ')}`],
-      hint: `Compare the affected wall with the other walls in ${region.view}; open 12-Lead to review the illustrative infarction pattern.` };
+    // (CHECKS has no rwma entry: the checklist follows the selected region)
+    c = { look: [`Akinetic ${region.label.toLowerCase()} scar: thinned, echo-bright, no systolic thickening or inward motion`, 'Hypokinetic border segments; normal thickening elsewhere', 'Bullseye: blue akinetic core, pale hypokinetic border', `Matching ECG: Q waves with persistent ST elevation in ${region.qLeads.join(', ')}`],
+      hint: `Pause in systole in ${region.view} and compare the scar with the opposite wall; open 12-Lead to review the illustrative healed-infarct pattern.` };
   } else if (key === 'dcm') {
     const severity = DCM_SEVERITIES[state.path.dcmSeverity || 'severe'];
     p = { name: `Dilated cardiomyopathy · ${severity.label}`, text: 'The LV is enlarged with globally reduced contraction. <span class="cue">Compare cavity size, wall thickening and the measured EF as you change impairment severity.</span>' };
@@ -853,7 +856,7 @@ function syncScenarioControls(key) {
   rwmaSelect.disabled = !isRwma; dcmSelect.disabled = !isDcm;
   if (isRwma) {
     rwmaSelect.value = state.path.rwma || 'septal';
-    setText('rwmaEcgHint', `${RWMA_SCENARIOS[rwmaSelect.value].ecgText}. Illustrative acute infarction example; RWMA can occur without these ECG changes.`);
+    setText('rwmaEcgHint', `${RWMA_SCENARIOS[rwmaSelect.value].ecgText}. Illustrative healed-infarct example; RWMA can occur without these ECG changes.`);
   }
   if (isDcm) dcmSelect.value = state.path.dcmSeverity || 'severe';
 }
@@ -1365,7 +1368,7 @@ const SIGNATURE = {
   ms:       'restricted, accelerated DIASTOLIC mitral inflow',
   as:       'a SYSTOLIC ejection jet OUT through a restricted aortic valve',
   dcm:      'a dilated, poorly-contracting LV with a low EF',
-  rwma:     'a single akinetic wall segment with normal thickening elsewhere',
+  rwma:     'a thinned, akinetic infarct scar in one coronary territory (septum and apex) with normal thickening elsewhere',
   effusion: 'an echo-free fluid rim surrounding the heart',
   tamponade: 'an effusion compressing the right heart: RA inversion, RV diastolic collapse, plethoric IVC',
   vsd:      'a systolic shunt jet crossing the VENTRICULAR septum',

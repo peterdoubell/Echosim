@@ -151,7 +151,7 @@ export const MODULES = [
     ],
     tasks: [
       { id: 'simpson', text: 'On the dilated cardiomyopathy case, freeze and trace the endocardium at end-diastole and end-systole (Simpson tool) to calculate LVEF.', sim: { path: 'dcm', view: 'A4C' } },
-      { id: 'rwma', text: 'Load the regional wall motion case. Step through systole and identify which segments fail to thicken; check the bullseye plot.', sim: { path: 'rwma', view: 'A4C' } },
+      { id: 'rwma', text: 'Load the regional wall motion case. Step through systole and identify which segments do not thicken (akinetic) and which thicken less (hypokinetic); check the bullseye plot.', sim: { path: 'rwma', view: 'A4C' } },
     ],
     questions: [
       { q: 'In BSE terms, an LVEF of 42% is:', options: ['Impaired', 'Borderline low', 'Severely impaired', 'Normal'], answer: 0, explain: `BSE: ${efImp}–49% is impaired.` },
@@ -162,7 +162,7 @@ export const MODULES = [
       { q: 'Inferior wall akinesis is most often caused by occlusion of the:', options: ['Right coronary artery', 'Left anterior descending artery', 'First diagonal branch', 'Left main stem'], answer: 0, explain: 'The inferior wall is usually supplied by the RCA (or LCx if left-dominant).' },
       { q: 'Dyskinesis describes a segment that:', options: ['Moves outward in systole', 'Thickens normally', 'Does not move or thicken', 'Thickens less than normal'], answer: 0, explain: 'Hypokinesis = reduced, akinesis = absent, dyskinesis = paradoxical outward systolic motion.' },
       { q: 'This patient presents with breathlessness. What is the main finding?', case: { path: 'dcm', view: 'A4C' }, options: ['Dilated LV with globally reduced systolic function', 'Regional septal akinesis with normal LV size', 'Large pericardial effusion', 'Normal LV size and function'], answer: 0, explain: 'The LV is dilated and contracts poorly in every wall. The model measures LVEF ≈ 27% — severely impaired in BSE terms.' },
-      { q: 'Describe the wall motion in this case.', case: { path: 'rwma', view: 'A4C' }, options: ['Septal and apical hypokinesis — LAD territory', 'Global hypokinesis of a dilated LV', 'Lateral wall akinesis — LCx territory', 'Normal wall motion'], answer: 0, explain: 'The septum and apex fail to thicken while the lateral wall contracts: a regional (LAD) abnormality. LVEF is impaired (~41%): the remote walls are hyperkinetic but cannot make up the akinetic territory.' },
+      { q: 'Describe the wall motion in this case.', case: { path: 'rwma', view: 'A4C' }, options: ['Septal and apical akinesis — LAD territory', 'Global hypokinesis of a dilated LV', 'Lateral wall akinesis — LCx territory', 'Normal wall motion'], answer: 0, explain: 'The anteroseptum, apical septum and apex are thinned, echo-bright and do not thicken (akinesis: an old, healed LAD infarct), with hypokinetic border segments, while the lateral wall thickens. LVEF is impaired (~41%): the remote walls cannot make up the akinetic territory.' },
     ],
   },
   {

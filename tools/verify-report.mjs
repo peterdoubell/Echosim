@@ -14,7 +14,10 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { buildReport, fillTemplate, TEMPLATES, reportText } from '../js/report.js';
+import { buildReport, fillTemplate, TEMPLATES, reportText, segmentPhrase } from '../js/report.js';
+import { regionalStrain } from '../js/cardiac-model.js';
+import { RWMA_SCENARIOS } from '../js/scenarios.js';
+import { MODULES as PATHWAY } from '../js/pathway.js';
 import { gradeGraded, gradeLvef, gradeLavi, bsa } from '../js/references.js';
 
 const results = [];
@@ -137,6 +140,48 @@ for (const [k, [path, re]] of Object.entries(CASES)) {
   const trCk = (mainSrc.match(/\n\s*tr:\s*\{ look: \[([^\]]*)\], hint: '([^']*)'/) || []);
   const zog = ['vena contracta', 'hepatic', 'EROA', 'regurgitant volume', 'dense', 'triangular'].filter((w) => new RegExp(w, 'i').test((trCk[1] || '') + (trCk[2] || '')));
   check('TR checklist and hint name at least two Zoghbi severity criteria', zog.length >= 2, zog.join(', '));
+}
+
+// ---- review 13 (WI34): one model-derived wall-motion grade for the RWMA case ---------
+{
+  const src = (f) => fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'js', f), 'utf8');
+  // the bullseye's colour bands (main.js strainColor, t = -strain / 22): blue
+  // (akinetic) up to t 0.27 (-6 %), pale-to-pink (hypokinetic) to t 0.59 (-13 %)
+  const band = (s) => (s > -6 ? 'akinetic' : s > -13 ? 'hypokinetic' : 'normal');
+  for (const region of Object.keys(RWMA_SCENARIOS)) {
+    const path = { rwma: region }, rep = buildReport(path, P0), m = rep.m;
+    const segs = regionalStrain(path).segments;
+    const ak = segs.filter((s) => band(s.strain) === 'akinetic').map((s) => s.name);
+    const hy = segs.filter((s) => band(s.strain) === 'hypokinetic').map((s) => s.name);
+    const item = rep.conclusion.find((c) => /regional wall motion abnormality/i.test(c)) || '';
+    check(`RWMA ${region}: report segment lists equal the bullseye's akinetic and hypokinetic segments`,
+      m.wallMotion && m.wallMotion.akinetic.join() === ak.join() && m.wallMotion.hypokinetic.join() === hy.join()
+      && item.includes(`akinesis of ${segmentPhrase(ak)}`) && (!hy.length || item.includes(`hypokinesis of ${segmentPhrase(hy)}`)),
+      `${ak.length} akinetic, ${hy.length} hypokinetic: ${item.slice(0, 90)}`);
+    check(`RWMA ${region}: the report describes the thinned, echo-bright scar (wall <= 7 mm, >= 2 mm thinner than opposite)`,
+      m.scarWall <= 7 && m.remoteWall - m.scarWall >= 2 && /thinned \(\d+ mm\) and echo-bright: old \(healed\) transmural infarction/.test(item)
+      && rep.findings.some((f) => f.section === 'Left ventricle' && /thinned/.test(f.text) && !/with normal wall thickness\./.test(f.text)),
+      `scar ${m.scarWall} mm, opposite ${m.remoteWall} mm`);
+  }
+  // one wall-motion term for the default (septal, chronic) RWMA everywhere the trainee reads it
+  const pw = PATHWAY.flatMap((mod) => mod.questions || []).find((q) => q.case && q.case.path === 'rwma');
+  const main = src('main.js');
+  const rwText = (main.match(/\n\s*rwma: \{ flags:[^\n]*\n\s*text: '([^\n]*)' \},/) || [])[1] || '';
+  const sig = (main.match(/\n\s*rwma:\s*'([^']*)',/) || [])[1] || '';
+  const teach = (main.match(/c = \{ look: \[(`Akinetic[^\n]*)\],/) || [])[1] || '';
+  const texts = {
+    'report conclusion': buildReport({ rwma: 'septal' }, P0).conclusion.join(' '),
+    'pathway answer': pw ? pw.options[pw.answer] : '', 'pathway explanation': pw ? pw.explain : '',
+    'case text (PATHOLOGY.rwma)': rwText, 'challenge signature': sig, 'case checklist': teach,
+    'scenario cue': RWMA_SCENARIOS.septal.cue,
+  };
+  // (hypokinesis is named only for the border segments: 'hypokinesis of the
+  // <segments>' or a 'hypokinetic border')
+  const bad = Object.entries(texts).filter(([, t]) => !/akine(sis|tic)/i.test(t)
+    || /reduced (septal|[a-z]+ wall) thickening|poorly thickening|single akinetic|apical hypokinesis/i.test(t)
+    || /hypokine/i.test(t.replace(/hypokine(sis|tic)[^.;]{0,20}(border|of the)/gi, '')));
+  check('RWMA: the report, pathway, case text, checklist, cue and challenge feedback all grade the default scar akinetic', bad.length === 0, bad.map(([k]) => k).join(', ') || 'all akinetic');
+  check('RWMA: no hypokinesis-only wording left (RWMA_WORDS removed, dead CHECKS.rwma removed)', !/RWMA_WORDS/.test(src('report.js')) && !/One akinetic wall segment/.test(main) && !/Septal and apical hypokinesis/.test(src('pathway.js')));
 }
 
 // templates fill every placeholder
