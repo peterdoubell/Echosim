@@ -2142,6 +2142,11 @@ export class EchoView {
     // near-field reverberation arises in the chest wall between the transducer and
     // the first strong interface: it scales with that wall (≈ nothing for TEE)
     const revbGain = (harm ? 0.16 : 1.0) * Math.min(1, (this.nearFieldCm || 0) / 1.4);
+    // clutter beyond the chest wall (transthoracic windows only; below): wall
+    // thickness, strength by window (apical strongest) and the bands' lateral phase
+    const nfW = this.nearFieldCm || 0;
+    const cltK = nfW < 0.5 ? 0 : (harm ? 0.16 : 1.0) * (nfW < 1.5 ? 1 : 0.6);
+    const cltPh = 2 * Math.PI * 1.6 / Math.max(1, this._NA);
     const dTh = 2 * half / this._NA;                 // beam spacing (rad) of the artifact grid
     const spk = this._spk, lungD = this._lungDepth;
     // pleural echo at normal incidence: about level with the parietal pericardium
@@ -2307,6 +2312,34 @@ export class EchoView {
         if (depth < 2.4 && revbGain > 0) {
           b += revbGain * 0.012 * Math.exp(-depth / 0.8) * spk[idx];   // speckled, no fixed banding
         }
+        // ... and beyond the chest wall (fundamental imaging): echoes that bounced
+        // between the transducer face and the wall's layers return one wall
+        // thickness W later per extra round trip, so the wall's echo pattern is
+        // repeated beyond it: a speckled clutter haze over the first centimetres
+        // past the wall, fading over ~2.5 cm (the apical third of the LV in the
+        // apical views, the RV in the parasternal ones: the classic mimic of an
+        // apical thrombus), and faint, laterally coherent bands at 2W and 3W (the
+        // deep fascia / intercostal membrane repeated), varying slowly across the
+        // beams. About -50 dB on this scale (20-25 dB below myocardium), strongest
+        // through the apical window; harmonic imaging (revbGain) removes ~85% of it.
+        // It carries the wall's own stationary speckle, read back at the matching
+        // depth within the wall on the same beam, so it stays put while the probe
+        // is held still.
+        if (cltK > 0 && depth > nfW) {
+          const u = depth - nfW;
+          const b2 = (depth - 2 * nfW) / 0.17, b3 = (depth - 3 * nfW) / 0.17;
+          const ph = abin[idx] * cltPh;
+          let cl = CLT_HAZE * Math.min(1, u / 0.4) * Math.exp(-u / 2.5) +
+            CLT_BAND * ((b2 < 4 && b2 > -4 ? Math.exp(-0.5 * b2 * b2) * (0.6 + 0.4 * Math.sin(ph + 0.7)) : 0) +
+              (b3 < 4 && b3 > -4 ? 0.5 * Math.exp(-0.5 * b3 * b3) * (0.6 + 0.4 * Math.sin(1.3 * ph + 2.4)) : 0));
+          if (cl > 1e-5) {
+            // the wall pixel at the same phase within the wall, on this beam
+            const dW = depth - nfW * Math.floor(depth / nfW), f = dW / depth;
+            const si = Math.round(cx + (i - cx) * f), sj = Math.round(apexY + (j - apexY) * f), sq = sj * SW + si;
+            const sp = si >= 0 && si < SW && sj >= 0 && mask[sq] ? spk[sq] : spk[idx];
+            b += cltK * cl * sp * gain;
+          }
+        }
         // receiver noise floor: blood and echo-free regions are never digital zero —
         // a faint speckled floor (~-52 dB) that rises slightly with depth (TGC gain)
         b += 0.00012 * (0.5 + spk[idx]) * (1 + depth * 0.06) * gain;
@@ -2361,18 +2394,13 @@ export class EchoView {
     ctx.fillStyle = 'rgba(150,220,190,0.65)';
     ctx.font = '10px monospace';
     ctx.lineWidth = 1;
-    // depth rings across the fan, and a depth ruler down the right-hand side of
-    // the image (as on a scanner) with a tick every centimetre and a label every
-    // 2 cm, so every depth to the bottom of the field can be read
+    // a depth ruler down the right-hand side of the image (as on a scanner) with a
+    // tick every centimetre and a label every 2 cm, so every depth to the bottom of
+    // the field can be read. (No depth arcs across the sector: a scanner marks depth
+    // only at the edge of the image, never with lines over the blood pools.)
     const W = this.canvas.width;
     const rx = Math.min(W - 4, ox + SW * scale + 18);         // ruler x (canvas px)
     const yOf = (d) => oy + (apexY + d * pxPerCm) * scale;
-    for (let d = 2; d <= this.depthCm; d += 2) {
-      const rp = d * pxPerCm;
-      ctx.beginPath();
-      ctx.arc(ox + cx * scale, oy + apexY * scale, rp * scale, Math.PI / 2 - half, Math.PI / 2 + half);
-      ctx.stroke();
-    }
     ctx.strokeStyle = 'rgba(150,220,190,0.55)';
     ctx.beginPath();
     ctx.moveTo(rx, yOf(0)); ctx.lineTo(rx, yOf(this.depthCm));
@@ -3281,6 +3309,9 @@ function specBeats(path) {
 // high-variance cell the mean of the broad spectrum still leans the flow's way,
 // so the hue follows the true direction (with a random magnitude), and only an
 // occasional cell wraps.
+// near-field clutter beyond the chest wall (_composite, fundamental imaging):
+// amplitude of the haze where it starts and of the band at twice the wall depth
+const CLT_HAZE = 0.006, CLT_BAND = 0.004;
 // cell-to-cell scatter of the colour velocity estimate in laminar flow (fraction of
 // the velocity, 1 SD; clipped at 2 SD): a few per cent, as a spatially filtered
 // autocorrelation estimate of laminar flow scatters (review 13: 0.22 / 0.07 broke a

@@ -39,13 +39,14 @@ const EVS = {};   // one renderer per sampling stride, so a coarse render leaves
 // `frame` (optional) pins the renderer's frame counter (the blood-speckle seed) for
 // this one render and restores it afterwards: the image then does not depend on
 // how many renders came before it, and later renders are not shifted by it.
-export function renderBmode(name, phase = 0, path = {}, stride = 1, frame = null) {
+// `opts.harmonic` turns tissue-harmonic imaging on (default off, as main.js).
+export function renderBmode(name, phase = 0, path = {}, stride = 1, frame = null, opts = {}) {
   path = stablePath(path);
   if (!EVS[stride]) { EVS[stride] = new EchoView(stubCanvas(), null); EVS[stride]._pinStride = stride; EVS[stride]._stride = stride; }
   const e = EVS[stride];
   const tee = TEE_VIEWS[name], vw = tee || TTE_VIEWS[name] || EXTRA_VIEWS[name];
   const base = tee ? tee.probe() : (TTE_VIEWS[name] ? TTE_VIEWS[name].probe() : EXTRA_VIEWS[name].probe());
-  e.viewName = name; e.colorOn = false; e.showLabels = false; e.showColorBox = false;
+  e.viewName = name; e.colorOn = false; e.showLabels = false; e.showColorBox = false; e.harmonic = !!opts.harmonic;
   if (tee) { e.depthCm = tee.depth; e.freqMHz = 5.5; e.nearFieldCm = 0.3; e.elevFocus = 4.0; e.elevMin = 0.05; e.elevDiv = 0.015; }
   else {
     e.freqMHz = 2.7; e.elevFocus = 8.0; e.elevMin = 0.09; e.elevDiv = 0.025;

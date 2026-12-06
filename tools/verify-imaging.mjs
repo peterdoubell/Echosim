@@ -193,6 +193,60 @@ if (want('alias')) {
   }
 }
 
+// ============================================================================
+// 3. Near-field clutter, fundamental against harmonic (WI30, PHY-9)
+// ============================================================================
+// Cavity blood at least 3 mm from any other tissue (an eroded mask, so the walls'
+// PSF skirts do not count): in fundamental imaging the first centimetres past the
+// chest wall carry reverberation clutter (the apical LV in A4C, the RV in the
+// parasternal views); tissue-harmonic imaging clears it.
+function erodedPx(R, K, rcm) {
+  const W = R.SW, r = Math.max(1, Math.round(rcm * R.pxPerCm)), out = [];
+  for (let j = r; j < R.SH - r; j++) for (let i = r; i < W - r; i++) {
+    const q = j * W + i; if (!R.mask[q] || R.kind[q] !== K) continue;
+    let ok = true;
+    for (let dj = -r; dj <= r && ok; dj++) for (let di = -r; di <= r; di++) {
+      if (di * di + dj * dj > r * r) continue;
+      const p = q + dj * W + di; if (!R.mask[p] || R.kind[p] !== K) { ok = false; break; }
+    }
+    if (ok) out.push(q);
+  }
+  return out;
+}
+const greyIn = (R, qs, d0 = 0, d1 = 99) => { let s = 0, n = 0; for (const q of qs) if (R.depth[q] >= d0 && R.depth[q] <= d1) { s += R.grey[q]; n++; } return n ? s / n : null; };
+if (want('nearfield')) {
+  const g = 'Near field (WI30)';
+  for (const harm of [false, true]) {
+    const R = renderBmode('A4C', 0, {}, 1, 1000, { harmonic: harm }), lv = erodedPx(R, TISSUE.LV, 0.3);
+    const a = greyIn(R, lv, 2.5, 5), m = greyIn(R, lv, 6, 9);
+    check(g, `A4C ED ${harm ? 'harmonic' : 'fundamental'}: LV blood at 2.5-5 cm minus mid-cavity (6-9 cm), eroded 3 mm`, a != null && m != null ? a - m : null,
+      harm ? [-255, 5] : [15, 255], 'grey', `${a?.toFixed(1)} vs ${m?.toFixed(1)}`);
+  }
+  for (const v of ['PLAX', 'PSAX']) {
+    const R = renderBmode(v, 0, {}, 1, 1000), rv = erodedPx(R, TISSUE.RV, 0.3);
+    check(g, `${v} ED fundamental: RV blood (eroded 3 mm), mean grey`, greyIn(R, rv), [8, 255], 'grey', `${rv.length} px`);
+  }
+  // overlays: nothing drawn inside the sector but the labels (the depth ruler, its
+  // ticks and the focal caret stay at the image's right-hand edge); the path points
+  // of every stroke and fill _overlays makes, against the sector of a fitted image
+  {
+    const R0 = renderBmode('A4C', 0, {}), ev = renderDoppler('A4C', 0, {}).echo, pts = [];
+    let cur = [];
+    const rec = { save() {}, restore() {}, beginPath() { cur = []; }, closePath() {}, moveTo(x, y) { cur.push([x, y]); }, lineTo(x, y) { cur.push([x, y]); },
+      arc(x, y, r, a0, a1) { for (let k = 0; k <= 32; k++) { const a = a0 + (a1 - a0) * k / 32; cur.push([x + r * Math.cos(a), y + r * Math.sin(a)]); } },
+      stroke() { pts.push(...cur); }, fill() { pts.push(...cur); }, fillText() {}, strokeText() {},
+      fillRect(x, y, w, h) { pts.push([x, y], [x + w, y + h]); }, strokeRect(x, y, w, h) { pts.push([x, y], [x + w, y + h]); } };
+    const scale = 1.5, ox = 12, oy = 8, ppc = R0.pxPerCm;
+    ev._overlays(rec, { ox, oy, scale, cx: R0.cx, apexY: R0.apexY, pxPerCm: ppc, half: ev.sectorHalf });
+    let inside = 0;
+    for (const [x, y] of pts) {
+      const bx = (x - ox) / scale - R0.cx, by = (y - oy) / scale - R0.apexY, d = Math.hypot(bx, by) / ppc;
+      if (d > 0.1 && d < ev.depthCm - 0.05 && Math.abs(Math.atan2(bx, by)) < ev.sectorHalf - 0.01) inside++;
+    }
+    check(g, 'A4C: overlay path points inside the sector (labels excepted)', inside, [0, 0], '', `${pts.length} points drawn`);
+  }
+}
+
 // ---- report ------------------------------------------------------------------
 const fmt = (v) => (typeof v === 'number' ? v.toFixed(2) : String(v));
 let pass = 0, known = 0, fail = 0, lastGroup = '';
