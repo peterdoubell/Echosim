@@ -694,25 +694,41 @@ function geometryCore(phase, path, kappa) {
 // pull TAUT in systole). Modelled as a small fan of capsule segments so the
 // tissue sampler can paint them over the LV blood pool. Built once per frame off
 // the apex-anchored papillary tips (A.pap[i].b) and the mitral coaptation zone.
+const TV_SEPTAL_CHORDAE = [-0.62, -0.22, 0.22, 0.62], TV_SEPTAL_DROP = 0.8;   // intercommissural fractions; cm
 function buildChordae(G) {
   const A = G.A, path = G.path, segs = [];
   // Each papillary muscle tethers the halves of BOTH leaflets on its own side of
   // the valve (anterolateral PM -> the anterolateral halves, posteromedial PM ->
   // the posteromedial halves), inserting along the free edge.
-  const tipsFor = (name, pb, sides) => {
+  const tipsFor = (name, pb, sides, side, qs = [0.3, 0.72]) => {
     const lf = LEAFLETS[name], vc = A.valves[name].c;
-    const s = Math.sign((pb[0] - vc[0]) * lf.com[0] + (pb[1] - vc[1]) * lf.com[1] + (pb[2] - vc[2]) * lf.com[2]) || 1;
+    const s = side || Math.sign((pb[0] - vc[0]) * lf.com[0] + (pb[1] - vc[1]) * lf.com[1] + (pb[2] - vc[2]) * lf.com[2]) || 1;
     const out = [];
-    for (const sgn of sides) for (const q of [0.3, 0.72]) out.push(avTipWorld(name, G, sgn, s * q, name === 'mitral' && G.path && G.path.mitralStenosis ? MS_TUBE : 0));
+    for (const sgn of sides) for (const q of qs) out.push(avTipWorld(name, G, sgn, s * q, name === 'mitral' && G.path && G.path.mitralStenosis ? MS_TUBE : 0));
     return out;
   };
   // mitral: both LV papillary tips -> anterior/posterior leaflet free edges
   const rMit = path.mitralStenosis ? 0.07 : 0.035;  // fine strands; thickened, fused in MS
   for (const p of A.pap) for (const q of tipsFor('mitral', p.b, [1, -1])) segs.push({ a: p.b, b: q, r: rMit });
-  // tricuspid: the RV anterior papillary (fused to the moderator band) -> the
-  // anterior/posterior leaflet free edge, completing the septum→band→PM→leaflet chain
-  if (A.rvPap) {
-    for (const q of tipsFor('tricuspid', A.rvPap.b, [-1])) segs.push({ a: A.rvPap.b, b: q, r: 0.033, tv: true });
+  // tricuspid: three origins, as the RV's tension apparatus has (review 13,
+  // ANA-9). The anterior papillary muscle (joined by the moderator band) tethers
+  // the anterior half of the anterior/lateral leaflet, the posterior muscle its
+  // posterior half, and short chordae run straight from the septum to the septal
+  // leaflet - the septal attachments that mark the morphological RV.
+  const lfT = LEAFLETS.tricuspid, ant = Math.sign(lfT.com[2]) || 1;        // (+z: the outflow side)
+  // (the anterior muscle's third chorda crosses to the centre of the leaflet: with
+  // the valve closed the coaptation line crosses the RV inflow plane there)
+  if (A.rvPap) for (const q of tipsFor('tricuspid', A.rvPap.b, [-1], ant, [-0.3, 0.3, 0.72])) segs.push({ a: A.rvPap.b, b: q, r: 0.033, tv: true, apm: true });
+  // (the posterior muscle's chordae go to the posterior part of the leaflet, clear
+  // of the four-chamber plane its tip rides up into at end-systole)
+  if (A.rvPapP) for (const q of tipsFor('tricuspid', A.rvPapP.b, [-1], -ant, [0.5, 0.85])) segs.push({ a: A.rvPapP.b, b: q, r: 0.033, tv: true });
+  for (const q of TV_SEPTAL_CHORDAE) {
+    // origin: on the septal surface, TV_SEPTAL_DROP cm further into the RV than the free edge
+    const t = avTipWorld('tricuspid', G, 1, q);
+    for (let k = 0.1; k < 2.4; k += 0.1) {
+      const o = [t[0] + lfT.flow[0] * TV_SEPTAL_DROP + lfT.ap[0] * k, t[1] + lfT.flow[1] * TV_SEPTAL_DROP + lfT.ap[1] * k, t[2] + lfT.flow[2] * TV_SEPTAL_DROP + lfT.ap[2] * k];
+      if (lumenDist(o[0], o[1], o[2], A, 'RV') > 0.05) { segs.push({ a: o, b: t, r: 0.033, tv: true, septal: true }); break; }
+    }
   }
   return segs;
 }

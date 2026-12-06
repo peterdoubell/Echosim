@@ -3255,10 +3255,13 @@ const FOLD_PHASES = [0, 0.1, 0.2, 0.3, 0.42, 0.62, 0.8];
   {
     // the plane must not graze the convex septum: no island of septal (LV
     // epicardium) myocardium inside the RV, which reads as an RV mass, and no
-    // large myocardial island at all (the anterior papillary muscle's section,
-    // ~0.4-0.7 cm2, is the one the view shows)
+    // myocardial island that is not continuous with a wall (review 13, TTE-4: the
+    // 0.34-0.61 cm2 island this row used to accept as 'the anterior papillary
+    // muscle's section' was the moderator band cut across its middle; the muscle
+    // now runs through the band where this plane crosses it and down to the
+    // anterior wall). An island that only hangs on a chorda or a leaflet is free.
     let sep = 0, any = 0, atS = 0, atA = 0;
-    for (const ph of [0, 0.1, 0.2, 0.3, 0.42, 0.5, 0.62, 0.7, 0.8, 0.9, 0.95]) {
+    for (const ph of Array.from({ length: 20 }, (_, i) => i * 0.05)) {
       const G = geometryAt(ph, {}), S = planeSample(EXTRA_VIEWS.RVIT, G, {}, 0.05);
       const { comps } = components(S, (l) => l === TISSUE.MYO);
       let s = 0, a = 0;
@@ -3268,7 +3271,7 @@ const FOLD_PHASES = [0, 0.1, 0.2, 0.3, 0.42, 0.62, 0.8];
           const i = k % S.nx;
           for (const kk of [i + 1 < S.nx ? k + 1 : -1, i > 0 ? k - 1 : -1, k + S.nx, k - S.nx]) {
             const l = kk >= 0 && kk < S.lab.length ? S.lab[kk] : -1;
-            if (l !== TISSUE.MYO && l !== TISSUE.RV) { free = false; break; }
+            if (l !== TISSUE.MYO && l !== TISSUE.RV && l !== TISSUE.VALVE) { free = false; break; }
           }
           if (!free) break;
         }
@@ -3280,7 +3283,63 @@ const FOLD_PHASES = [0, 0.1, 0.2, 0.3, 0.42, 0.62, 0.8];
       if (a > any) { any = a; atA = ph; }
     }
     check('RV inflow', 'RVIT: septal (LV epicardium) myocardium island inside the RV (worst of phases 0-0.95)', sep, [0, 0], 'cm2', sep > 0 ? `phase ${atS}` : '');
-    check('RV inflow', 'RVIT: myocardial islands inside the RV (worst of phases 0-0.95)', any, [0, 1], 'cm2', `phase ${atA}`);
+    check('RV inflow', 'RVIT: myocardial islands not continuous with a wall (worst of 20 phases, 0-0.95)', any, [0, 0.1], 'cm2', `phase ${atA.toFixed(2)}; b262fd2 0.34-0.61 cm2 (the moderator band)`);
+  }
+  {
+    // (review 13, TTE-4 / ANA-9) the anterior papillary muscle is cut along its
+    // length where it rises from the anterior wall, with a chorda reaching a leaflet
+    // inside the slice; the RV has an anterior and a posterior papillary muscle and
+    // chordae from the septum to the septal leaflet
+    for (const [tag, G] of [['ED', GED], ['ES', GES]]) {
+      const S = planeSample(EXTRA_VIEWS.RVIT, G, {}, 0.05), m = G.A.rvPap;
+      const ab = sub(m.b, m.a), L2 = dot(ab, ab);
+      const inApm = (q) => { const t = Math.max(0, Math.min(1, dot(sub(q, m.a), ab) / L2)); return Math.hypot(...sub(q, add(m.a, mul(ab, t)))) < m.r + (m.rt - m.r) * t + 0.03; };
+      const { comps } = components(S, (l) => l === TISSUE.MYO);
+      let area = 0;
+      for (const cells of comps) {
+        let n = 0, wall = false;
+        for (const k of cells) {
+          if (inApm(ptK(S, k))) n++;
+          if (wall) continue;
+          const i = k % S.nx;
+          for (const kk of [i + 1 < S.nx ? k + 1 : -1, i > 0 ? k - 1 : -1, k + S.nx, k - S.nx]) {
+            const l = kk >= 0 && kk < S.lab.length ? S.lab[kk] : -1;
+            if (l !== TISSUE.MYO && l !== TISSUE.RV && l !== TISSUE.VALVE) { wall = true; break; }
+          }
+        }
+        if (wall) area += n * S.step * S.step;
+      }
+      check('RV inflow', `RVIT: anterior papillary section continuous with the anterior wall (${tag})`, area, [0.3, 4], 'cm2', `muscle ${Math.sqrt(L2).toFixed(1)} cm long`);
+      const off = (q) => Math.abs(dot(sub(q, S.p.pos), S.p.normal));
+      check('RV inflow', `RVIT: chordae from the anterior papillary muscle with both ends within 0.2 cm of the plane (${tag})`, G.chordae.filter((c) => c.apm && off(c.a) <= 0.2 && off(c.b) <= 0.2).length, [1, 3], '');
+    }
+    check('RV inflow', 'RV papillary bodies (anterior and posterior; model count)', [GED.A.rvPap, GED.A.rvPapP].filter(Boolean).length, [2, 4], '');
+    check('RV inflow', 'tricuspid septal chordae (septum to the septal leaflet; model count)', GED.chordae.filter((c) => c.septal).length, [3, 6], '');
+  }
+  {
+    // (review 13, ANA-9) coarse trabeculation of the apical free wall: in the A4C
+    // plane, the trabeculated endocardium against the smooth one (noTrab) on rays
+    // from a point inside the cavity; the largest max - min over a 3 cm arc of free
+    // wall (0.9 cm or more from the LV) centred in the apical half (< 8 cm deep)
+    const A = GED.A, As = geometryAt(0, { noTrab: true }).A, vw = TTE_VIEWS.A4C, p = applyTrack(vw.probe(), vw, A);
+    const c0 = mul(add(A.valves.tricuspid.c, mul(add(A.mod.a, A.mod.b), 0.5)), 0.5), c = sub(c0, mul(p.normal, dot(sub(c0, p.pos), p.normal)));
+    const wallAt = (AA, u) => { let t = 0.2; for (; t < 8; t += 0.01) { const q = add(c, mul(u, t)); if (lumenDist(q[0], q[1], q[2], AA, 'RV') > 0) break; } return t; };
+    const pts = [];
+    for (let a = 0; a < 360; a += 0.5) {
+      const t = a * Math.PI / 180, u = add(mul(p.dir, Math.cos(t)), mul(p.lat, Math.sin(t))), rs = wallAt(As, u), q = add(c, mul(u, rs));
+      pts.push({ q, dl: rs - wallAt(A, u), free: rs < 7.9 && lumenDist(q[0], q[1], q[2], A, 'LV_EPI') > 0.9, d: dot(sub(q, p.pos), p.dir) });
+    }
+    let best = 0;
+    for (let i = 0; i < pts.length; i++) {
+      let L = 0, mx = -9, mn = 9, j = i, ok = true;
+      while (L < 3 && j < i + pts.length - 1) {
+        const P = pts[j % pts.length], Q = pts[(j + 1) % pts.length];
+        if (!P.free) { ok = false; break; }
+        mx = Math.max(mx, P.dl); mn = Math.min(mn, P.dl); L += Math.hypot(...sub(Q.q, P.q)); j++;
+      }
+      if (ok && L >= 3 && pts[Math.floor((i + j) / 2) % pts.length].d < 8 && mx - mn > best) best = mx - mn;
+    }
+    check('RV inflow', 'RV apical endocardial relief, radial max-min over a 3 cm arc of the free wall in A4C (ED)', best, [0.3, 0.8], 'cm', 'b262fd2 0.07 cm');
   }
   {
     // diastole (peak E and diastasis): inside the open TV orifice ring (0.65 of the
