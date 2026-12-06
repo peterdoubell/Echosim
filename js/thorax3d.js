@@ -117,12 +117,15 @@ export function spineDist(l, a, s) {
 // the right and back, above and behind the artery, and its continuation (the
 // bronchus intermedius) descends behind it. Straight down and to the right from
 // the carina it ran through the artery's lumen where the artery reaches the hilum.)
+// (review 13, ANA-8: the trachea is centred on the vertebral midline SKEL.l0,
+// within 1 cm, deviated slightly to the right where the arch passes on its left;
+// it ran 1.7-2.0 cm right of the midline and 2.4-3.8 cm right of the oesophagus)
 export const AIRWAY = {
-  trachea: [[-2.7, -2.3, 16], [-3.0, -2.5, 10], [-3.0, -2.6, 6.2]], rT: 0.9,
-  right: [[-3.0, -2.6, 6.2], [-4.3, -4.2, 5.5], [-5.3, -4.9, 3.8]],
+  trachea: [[-1.2, -2.3, 16], [-1.8, -2.5, 10], [-1.9, -2.6, 6.2]], rT: 0.9,
+  right: [[-1.9, -2.6, 6.2], [-4.3, -4.2, 5.5], [-5.3, -4.9, 3.8]],
   // (drawn to the point where it passes under the arch: beyond it the model's
   // arch, pulmonary bifurcation and descending aorta leave it no room)
-  left: [[-3.0, -2.6, 6.2], [0, -1.6, 5.1]], rB: 0.6,
+  left: [[-1.9, -2.6, 6.2], [0, -1.6, 5.1]], rB: 0.6,
 };
 const cap3 = (p, a, b, r) => {
   const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
