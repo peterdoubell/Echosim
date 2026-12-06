@@ -1291,13 +1291,13 @@ function avLeafletHit(P, u, a, c, o, sc, mod, thickMul) {
     const t1 = _segT;
     const d2 = seg2d(u, a, L.ub, L.ab, L.ut, L.at);
     const t2 = _segT;
-    if (L.tube > 0 && seg2d(u, a, L.ut, L.at, L.ut, L.at + L.tube) <= (sgn > 0 ? P.thickA : P.thickP) * thickMul * (1.1 + MS_TIP_BULB)) return 1;
+    if (L.tube > 0 && seg2d(u, a, L.ut, L.at, L.ut, L.at + L.tube) <= (sgn > 0 ? P.thickA : P.thickP) * thickMul * (MS_BODY + MS_TIP_BULB)) return 1;
     const bodyFrac = 1 - (P.ovl + 0.08) / L.len;
     const f = d1 <= d2 ? t1 * bodyFrac : bodyFrac + t2 * (1 - bodyFrac);
     if (f > edgeCut) continue;
     const th0 = (sgn > 0 ? P.thickA : P.thickP) * thickMul;
     // thin membrane tapering to the free edge; rheumatic tips are bulbous
-    const th = mod && mod.ms ? th0 * (1.1 + MS_TIP_BULB * f * f * f) : th0 * (1.05 - 0.4 * f);
+    const th = mod && mod.ms ? th0 * (MS_BODY + MS_TIP_BULB * f * f * f) : th0 * (1.05 - 0.4 * f);
     if ((d1 < d2 ? d1 : d2) <= th) return f;
   }
   return -1;
@@ -1310,20 +1310,25 @@ const TV_MOD = { mild: { gap: 0.1 }, moderate: { gap: 0.25 }, severe: { gap: 0.4
 // Rheumatic MS leaflet shape (review 12, PAT-1 / PAT-5).
 // - MS_Q: open commissural span (|q| < MS_Q; fused beyond).
 // - Thickness: the body is ~1.2x a normal leaflet and still pliable, the
-//   thickening is at the free edge: half-thickness th0 * (1.1 + MS_TIP_BULB f^3)
-//   along the leaflet (f = 0 hinge .. 1 tip), i.e. ~2 mm bodies and ~4 mm tips
-//   (they were 1.9x thick, ~6 mm bulbs, which bloomed over the orifice).
+//   thickening is at the free edge: half-thickness th0 * (MS_BODY + MS_TIP_BULB f^3)
+//   along the leaflet (f = 0 hinge .. 1 tip), i.e. ~1.7 mm bodies and ~4 mm tips
+//   (they were 1.9x thick, ~6 mm bulbs, which bloomed over the orifice). Review
+//   13: MS_BODY 0.9 with the bulb 1.2 (was 1.1 + 1.0 f^3, the same tip): 1.2x the
+//   normal leaflet's mid-body (1.05 - 0.4 f), not 1.2x its hinge, so the body
+//   stays thinner than the tip on the image through diastole — at 1.1 the bright
+//   width of the body / tip was 0.54-0.82 from one diastolic frame to the next.
 // - MS_DEPTH: the tip ring below the annulus centre. Below it the fused tips and
 //   matted chordae continue for MS_TUBE as a short tunnel of the same lumen
 //   (subvalvular fusion), so a short-axis cut a few degrees off the ring plane
 //   still shows the limiting orifice as one closed fish-mouth.
 // - MS_BOW_A / MS_BOW_P: diastolic doming, the knee's offset from the hinge-tip
 //   chord (anterior leaflet: the "hockey stick"; the posterior leaflet is stiffer).
-const MS_Q = 0.66, MS_TIP_BULB = 1.0, MS_DEPTH = 1.4, MS_THICK = 1.2, MS_TUBE = 0.45;
+const MS_BODY = 0.9;
+const MS_Q = 0.66, MS_TIP_BULB = 1.2, MS_DEPTH = 1.4, MS_THICK = 1.2, MS_TUBE = 0.45;
 const MS_BOW_A = 0.45, MS_BOW_P = 0.2;
 const MS_CALC_F = 0.85;   // leaflet fraction (0 hinge .. 1 tip) beyond which the leaflet is calcified
 const MS_SHEAR = 0.25;                                    // tip-ring shear along the commissural axis
-const MS_TIP_T = 0.5 * (AVL.mitral.thickA + AVL.mitral.thickP) * MS_THICK * (1.1 + MS_TIP_BULB);   // tip half-thickness
+const MS_TIP_T = 0.5 * (AVL.mitral.thickA + AVL.mitral.thickP) * MS_THICK * (MS_BODY + MS_TIP_BULB);   // tip half-thickness
 // Planimetry is done on the IMAGE: the sonographer traces the inner border of the
 // bright leaflet ring, and that border lies inside the anatomical lumen by about
 // the half-width of the point-spread function (the leaflets bloom into the
@@ -1356,7 +1361,7 @@ export function msLeafletProfile(G, sgn = 1, q = 0) {
   const th0 = (sgn > 0 ? P.thickA : P.thickP) * MS_THICK;
   const bodyFrac = 1 - (P.ovl + 0.08) / L.len, fm = 0.5 * bodyFrac;
   return { hinge: [L.uh, L.ah], knee: [L.ub, L.ab], tip: [L.ut, L.at], tube: L.tube, flow: LEAFLETS.mitral.flow,
-    thBody: th0 * (1.1 + MS_TIP_BULB * fm * fm * fm), thTip: th0 * (1.1 + MS_TIP_BULB) };
+    thBody: th0 * (MS_BODY + MS_TIP_BULB * fm * fm * fm), thTip: th0 * (MS_BODY + MS_TIP_BULB) };
 }
 const _modCache = new WeakMap();
 function avMod(path) {
