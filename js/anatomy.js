@@ -107,6 +107,14 @@ const LVP = {
   wall: 0.9,         // basal / mid wall (IVSd = PWd = 0.9)
   apexWallFrac: 0.7, // apical wall thins to ~0.63 cm
 };
+// Remodelling at the base (review 13, PAT-1). A dilated (or under-filled) LV
+// changes size at the leaflet-tip level too: the cavity scale lvScale holds up
+// to BASE_FADE cm below the top of the body profile, and only the fibrous
+// annulus holds back, following BASE_HOLD less of it (the annulus dilates ~35 %
+// as much as the cavity: DCM x1.11). Before, the scale faded to 1 over the basal
+// ~2.5 cm, so severe DCM measured a normal LVIDd (52 mm) at the report caliper.
+const BASE_HOLD = 0.65, BASE_FADE = 0.6;
+const lvGrow = (L, s) => (L.lvScale === 1 ? 1 : 1 + (L.lvScale - 1) * (1 - BASE_HOLD * smoothstep(LVP.sTop - BASE_FADE, LVP.sTop, s)));
 
 // Mitral annulus centre: posterior to the LV long axis, so the LV outflow tract
 // occupies the anteroseptal base and the A4C plane (apex-mitral-tricuspid)
@@ -136,6 +144,8 @@ const AO = { annR: 1.15, sinusR: 1.65, stjR: 1.4, ascR: 1.5 };
 // d 2.2 cm, running close to the septum.
 const LVOT0 = [-0.95, -2.1, 0.55];
 const LVOT_R = 1.1;
+const LVOT_MUSC = 0.6;      // share of the tract (from its lower end) walled by full-thickness septum
+const LVOT_WALL = 0.85;     // diastolic thickness of that septum (share of the body's wall; it was 0.8, thinning to the root)
 // Angle-dependent mitral annular excursion. The anterior annulus is the fibrous
 // aorto-mitral curtain: it is continuous with the aortic annulus and descends with
 // the root (~55 % of the long-axis shortening), while the muscular posterolateral
@@ -947,7 +957,8 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   const rootSwing = mul(AO_LA_DIR, -aorticRootSwing(phase, mech && mech.laAmp));
   // the LVOT's lower end is part of the contracting LV body, so its offset from
   // the long axis follows the short-axis scaling (the basal septum moves in)
-  const LVOTlive = [LVOT0[0] * sS, axialMap(LVOT0[1]), LVOT0[2] * sS];
+  const lvotIn = sS * Math.min(1, lvScale);              // (an under-filled LV: the septum comes in under the root)
+  const LVOTlive = [LVOT0[0] * lvotIn, axialMap(LVOT0[1]), LVOT0[2] * lvotIn];
 
   // RV: apex-anchored too. The tricuspid annulus HINGES rather than translating:
   // its lateral rim descends toward the RV apex by TAPSE (~2.4 cm) while the
@@ -1600,8 +1611,7 @@ function lvRadiusAt(y, L) {
   let r;
   if (s <= LVP.sEq) { const q = (s - LVP.sEq) / LVP.sEq; r = LVP.b * Math.sqrt(Math.max(0, 1 - q * q)); }
   else { const u = Math.min(1, (s - LVP.sEq) / (LVP.sTop - LVP.sEq)); r = LVP.b - (LVP.b - LVP.rTop) * Math.pow(u, 2.5); }
-  const grow = L.lvScale === 1 ? 1 : 1 + (L.lvScale - 1) * (1 - smoothstep(LVP.sEq - 0.5, LVP.sTop, s));
-  return r * L.sS * grow;
+  return r * L.sS * lvGrow(L, s);
 }
 function lvEpiRadiusAt(y, L) {
   const s = (y - L.apexY) / L.sL;
@@ -1820,9 +1830,9 @@ function lvBody(x, y, z, A, g, flat = true) {
   // base stays put (an akinetic segment does not thicken)
   const dA = L.apexLift * (1 - g);
   const s = (y - L.apexY - dA) / (sL - dA / LVP.len);
-  // remodelling scale is full from the equator down and fades to 1 at the base,
-  // which the fibrous skeleton holds (the annuli do not balloon with the cavity)
-  const grow = L.lvScale === 1 ? 1 : 1 + (L.lvScale - 1) * (1 - smoothstep(LVP.sEq - 0.5, LVP.sTop, s));
+  // remodelling scale: full up to the leaflet tips; only the fibrous annulus
+  // holds back (lvGrow)
+  const grow = lvGrow(L, s);
   let sR = L.sS * grow;
   if (g > 0) { sR += (grow - sR) * g; sL += (L.sLDia - sL) * g; }
   const rho = Math.sqrt(x * x + z * z) / sR;
@@ -1848,7 +1858,7 @@ function dLVlumenS(x, y, z, A, g) {
     const ym = y - mitralLift(x, y, z, A);                  // angle-dependent annular level
     // (the funnel reaches 0.1 cm past the annulus, so it abuts the LA's clip at the
     // annular plane across the open orifice: no sliver of wall between the labels)
-    d = smin(d, sdFrustum(x, ym, z, M[0] * L.sS, M[1] - 1.3, (M[2] + 0.2) * L.sS, M[0], M[1] + 0.1, M[2], 1.8 * L.sS, L.mvR), 0.4);
+    d = smin(d, sdFrustum(x, ym, z, M[0] * L.sR, M[1] - 1.3, (M[2] + 0.2) * L.sR, M[0], M[1] + 0.1, M[2], 1.8 * L.sR, L.mvR), 0.4);
     d = smin(d, sdFrustum(x, y, z, lo[0], lo[1], lo[2], Av[0] + U_AO[0] * 0.03, Av[1] + U_AO[1] * 0.03, Av[2] + U_AO[2] * 0.03, L.lvotR, AO.annR * 0.97), 0.35);
   }
   // apical trabeculation roughens the endocardium in the apical third
@@ -1886,10 +1896,22 @@ function lvEpiS(x, y, z, A, g, ws, flat = true) {
   const w = lvWallAt(y, A, g, x, z) * ws;
   let d = lvBody(x, y, z, A, g, flat) - w;
   if (y > L.apexY + LVP.len * L.sL - 3.6) {
-    const wb = L.wall * 0.8 * ws;
+    // Basal septum round the outflow tract (review 13, MOT-5): LVOT_WALL of the
+    // diastolic wall plus the WHOLE systolic increment of the wall beside it
+    // (regional, and none where a segment is akinetic), so it thickens with the
+    // body. The muscular septum keeps that thickness over the lower LVOT_MUSC of
+    // the tract and thins to the root wall (the membranous septum) only below
+    // the aortic annulus: a fixed cursor 2.4-2.8 cm below the end-diastolic
+    // mitral centre, which the descending base carries into the outflow tract in
+    // systole, then still reads a thickening septum (it read 0 % and 20 % when
+    // the wall thinned linearly from the tract's lower end).
+    const wb = L.wall * 0.8 * ws, wo = w - (1 - LVOT_WALL) * L.wallDia * ws;
     const ym = y - mitralLift(x, y, z, A);
-    d = smin(d, sdFrustum(x, ym, z, M[0] * L.sS, M[1] - 1.3, (M[2] + 0.2) * L.sS, M[0], M[1] + 0.12, M[2], 1.8 * L.sS + wb, L.mvR + 0.3), 0.5);
-    d = smin(d, sdFrustum(x, y, z, lo[0], lo[1], lo[2], Av[0], Av[1], Av[2], L.lvotR + wb, AO.annR + 0.3), 0.5);
+    d = smin(d, sdFrustum(x, ym, z, M[0] * L.sR, M[1] - 1.3, (M[2] + 0.2) * L.sR, M[0], M[1] + 0.12, M[2], 1.8 * L.sR + wb, L.mvR + 0.3), 0.5);
+    const T = LVOT_MUSC, mx = lo[0] + (Av[0] - lo[0]) * T, my = lo[1] + (Av[1] - lo[1]) * T, mz = lo[2] + (Av[2] - lo[2]) * T;
+    const rm = L.lvotR + (AO.annR * 0.97 - L.lvotR) * T + wo;
+    d = smin(d, sdFrustum(x, y, z, lo[0], lo[1], lo[2], mx, my, mz, L.lvotR + wo, rm), 0.5);
+    d = smin(d, sdFrustum(x, y, z, mx, my, mz, Av[0], Av[1], Av[2], rm, AO.annR + 0.3), 0.5);
   }
   return d;
 }
