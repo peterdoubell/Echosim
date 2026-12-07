@@ -247,7 +247,64 @@ function aoRun(G, h) {
   const r = run(G, sub(c, mul(perpAo, 3)), perpAo, (t, p) => lumenDist(p[0], p[1], p[2], G.A, 'AOROOT') < 0, 6);
   return len(r);
 }
-check('Aorta', 'annulus', aoRun(GES, 0.05), REF.aoAnnulusNormal);
+// ---- review 13 (vessels): the root at the cusp hinge plane (ANA-3) ----
+// The annulus is measured between the cusp hinge points in mid-systole (guideline
+// convention), in the imaging plane: the hinge ring (VALVE_DEFS.aortic: radius
+// AO.annR about the live valve centre, normal to the root axis) cut by the plane.
+// At the hinge plane the lumen is that ring at every phase (the sinuses bulge only
+// above it); the old row was the end-systolic lumen chord 0.05 cm above the hinge
+// plane, 2.80 cm, where the swung sinus spheres overhung the right coronary hinge.
+let aoAnnulus = null;
+{
+  const rootFrame = (G, pr) => {
+    const N = pr.normal || unit(cross(pr.dir, pr.lat)), c = G.A.valves.aortic.c, R = LM.AO.annR;
+    const e1 = unit(cross(U, N)), e2 = cross(U, e1);              // e1 lies in both planes
+    const st = Math.max(-1, Math.min(1, -dot(N, sub(c, pr.pos)) / (R * dot(N, e2)))), ct = Math.sqrt(1 - st * st);
+    const P1 = add(c, add(mul(e1, R * ct), mul(e2, R * st))), P2 = add(c, add(mul(e1, -R * ct), mul(e2, R * st)));
+    const Up = inPlane(U, N), mid = mul(add(P1, P2), 0.5), e = unit(sub(P2, P1));
+    return { P1, P2, e, at: (h) => add(mid, mul(Up, h / dot(U, Up))), hinge: Math.hypot(...sub(P2, P1)) };
+  };
+  // lumen span [-a, b] along e through c (c inside the lumen), 0.005 cm steps
+  const span = (G, c, e) => {
+    const is = (p) => lumenDist(p[0], p[1], p[2], G.A, 'AOROOT') < 0;
+    if (!is(c)) return null;
+    let a = 0, b = 0;
+    while (a < 3 && is(add(c, mul(e, -(a + 0.005))))) a += 0.005;
+    while (b < 3 && is(add(c, mul(e, b + 0.005)))) b += 0.005;
+    return [-a, b];
+  };
+  const chord = (G, F, h) => { const r = span(G, F.at(h), F.e); return r ? r[1] - r[0] : 0; };
+  const PR = { PLAX: plax, MEAVLAX: TEE_VIEWS.MEAVLAX.probe() };
+  const Gmid = geometryAt(ES * 0.5, {});
+  aoAnnulus = rootFrame(Gmid, plax).hinge;
+  check('Aorta', 'annulus (hinge to hinge, mid-systole, PLAX)', aoAnnulus, [2.1, 2.5]);
+  for (const [nm, pr] of Object.entries(PR)) {
+    for (const ph of [0.99, 0.2, ES]) {
+      const G = geometryAt(ph, {}), F = rootFrame(G, pr);
+      check('Aorta', `${nm}: hinge-plane lumen chord minus hinge-to-hinge distance (phase ${ph.toFixed(2)})`, chord(G, F, 0.05) - F.hinge, [0, 0.1], 'cm', `hinges ${F.hinge.toFixed(2)} cm apart`);
+    }
+    const F0 = rootFrame(GED, pr), ann = rootFrame(Gmid, pr).hinge;
+    let sin = 0, stj = 9;
+    for (let h = 0.4; h <= 1.4; h += 0.05) sin = Math.max(sin, chord(GED, F0, h));
+    for (let h = 1.6; h <= 2.6; h += 0.05) stj = Math.min(stj, chord(GED, F0, h));
+    check('Aorta', `${nm}: sinus / annulus (inner edge, ED)`, sin / ann, [1.2, 1.45], '', `sinus ${sin.toFixed(2)} cm, annulus ${ann.toFixed(2)} cm`);
+    check('Aorta', `${nm}: STJ / annulus (inner edge, ED)`, stj / ann, [0.95, 1.2], '', `STJ ${stj.toFixed(2)} cm`);
+  }
+  {
+    // end-systole, PLAX: the anterior sinus wall bulges beyond the chord from the
+    // anterior cusp hinge to the anterior wall at the STJ waist (a bulb, not a tube)
+    const F = rootFrame(GES, plax);
+    const sgn = dot(sub(F.P1, plax.pos), plax.dir) < dot(sub(F.P2, plax.pos), plax.dir) ? -1 : 1;   // along e toward the anterior wall
+    const H = sgn < 0 ? F.P1 : F.P2;
+    let hmin = 0, cm = 9;
+    for (let h = 1.6; h <= 2.6; h += 0.05) { const c = chord(GES, F, h); if (c < cm) { cm = c; hmin = h; } }
+    const wallAt = (h) => { const r = span(GES, F.at(h), F.e); return r ? add(F.at(h), mul(F.e, sgn < 0 ? r[0] : r[1])) : null; };
+    const S = wallAt(hmin), cd = unit(sub(S, H)), out = unit(sub(mul(F.e, sgn), mul(cd, dot(mul(F.e, sgn), cd))));
+    let b = -9;
+    for (let h = 0.05; h < hmin; h += 0.05) { const w = wallAt(h); if (w) b = Math.max(b, dot(sub(w, H), out)); }
+    check('Aorta', 'PLAX ES: anterior sinus wall bulge beyond the hinge-to-STJ chord', b, [0.1, 1.5], 'cm', `STJ waist ${hmin.toFixed(2)} cm above the hinge plane`);
+  }
+}
 check('Aorta', 'sinus of Valsalva', Math.max(aoRun(GED, 0.7), aoRun(GED, 0.85), aoRun(GED, 1.0)), REF.aoRootNormal);
 check('Aorta', 'sino-tubular junction', aoRun(GED, 2.1), [2.4, 3.2]);
 {
@@ -268,6 +325,8 @@ check('Aorta', 'sino-tubular junction', aoRun(GED, 2.1), [2.4, 3.2]);
   const pd = inPlane(plax.dir, lvotAx);
   const r = run(mid, sub(c, mul(pd, 3)), pd, isT(TISSUE.LV), 6);
   check('Aorta', 'LVOT diameter (mid-systole)', len(r), REF.lvotNormal);
+  // (review 13, ANA-3: the LVOT just below the valve is within 2.5 mm of the annulus)
+  check('Aorta', '|LVOT - annulus| (mid-systole, PLAX)', r && aoAnnulus ? Math.abs(len(r) - aoAnnulus) : null, [0, 0.25]);
 }
 check('Aorta', 'descending thoracic aorta', 2 * LM.DTA_R, REF.dtaNormal);
 
@@ -1449,9 +1508,17 @@ function erodeSurvivors(S, k, r) {
     }
     // each visible pleural segment: its end beams (where the line stops inside the
     // sector) against the segment's median
+    // (review 13: a step of more than 1 cm in pleural depth between neighbouring
+    // beams ends a segment too. Since the lower lobes fill the chest behind the
+    // heart, a beam that passes the tip of a lung margin finds the posterior
+    // pleura beyond the displayed depth instead of nothing, so the margin's line
+    // no longer 'stops' by the first test alone: in the short axis at the mitral
+    // level it turns along the beam at 21 deg and leaves through the far arc.
+    // Every end the first test finds is still an end.)
+    const STEP = 1.0;
     for (let a = 0; a < NA; a++) {
-      if (L[a] > 1e8 || (a > 0 && L[a - 1] < 1e8)) continue;
-      let b = a; while (b + 1 < NA && L[b + 1] < 1e8) b++;
+      if (L[a] > 1e8 || (a > 0 && L[a - 1] < 1e8 && Math.abs(L[a] - L[a - 1]) <= STEP)) continue;
+      let b = a; while (b + 1 < NA && L[b + 1] < 1e8 && Math.abs(L[b + 1] - L[b]) <= STEP) b++;
       const seg = []; for (let k = a; k <= b; k++) if (pk[k] >= 0) seg.push(pk[k]);
       seg.sort((x, y) => x - y);
       const med = seg.length >= 8 ? seg[seg.length >> 1] : 0;
@@ -2077,14 +2144,16 @@ for (const vn of ['A2C', 'ME2C']) {
 }
 // PLAX M-mode through the aortic root: both root walls swing anteriorly in
 // systole as the LA fills behind them (~1 cm), in parallel; less with a low
-// stroke volume / poor LA function (DCM)
+// stroke volume / poor LA function (DCM). (Review 13: the walls are those of the
+// root's own lumen; a coronary lumen, which shares the arterial code, is skipped:
+// the conus branch crosses the line 0.25 cm in front of the root at ES.)
 {
   const pr = TTE_VIEWS.PLAX.probe(), c = add(LM.A, mul(LM.U_AO, 0.9)), d = unit(sub(c, pr.pos));
   const walls = (G, path) => {
     let a = null, b = null;
     for (let t = 0; t < 20; t += 0.01) {
       const q = add(pr.pos, mul(d, t)), k = classify(q[0], q[1], q[2], G, path).tissue;
-      if (k === TISSUE.AORTA) { if (a == null) a = t; b = t; } else if (a != null && t - b > 0.3) break;
+      if (k === TISSUE.AORTA && lumenDist(q[0], q[1], q[2], G.A, 'CORONARY') >= 0) { if (a == null) a = t; b = t; } else if (a != null && t - b > 0.3) break;
     }
     return [a, b];
   };
@@ -4203,6 +4272,187 @@ SECTION = 'Pathology';
     vein.length ? `${(vein[0].length * 0.0025).toFixed(2)} cm2` : 'absent');
 }
 
+// ---- review 13 (vessels): coronaries outside the chambers (ANA-5, TTE-10) ----
+// buildCoronaries pushes every centreline point out of the chamber lumens and the
+// myocardium (a clearance pass on the whole-heart myocardial field), so each main
+// vessel and branch runs in its epicardial fat at every phase; free-wall branches
+// carry a thin subepicardial sheath and the parietal layer follows a smooth
+// envelope over the sheaths instead of ringing each one.
+{
+  const { myoDist } = await import('../js/anatomy.js');
+  const CH = new Set([TISSUE.LV, TISSUE.RV, TISSUE.LA, TISSUE.RA]);
+  const PH16 = [0, 0.05, 0.1, 0.16, 0.24, 0.32, 0.42, 0.5, 0.55, 0.62, 0.7, 0.8, 0.85, 0.9, 0.95, 0.99];
+  const worst = {}; let corr = 1, corrAt = null;
+  for (const ph of PH16) {
+    const G = geometryAt(ph, {}), A = G.A, by = {};
+    for (const sg of A.cor) if (sg.name) (by[sg.name] = by[sg.name] || []).push(sg);
+    for (const [nm, ss] of Object.entries(by)) {
+      let blood = 0, myo = 0, pn = 0, pl = 0;
+      for (const sg of ss) {
+        const len = Math.hypot(...sub(sg.b, sg.a)), n = Math.max(1, Math.round(len / 0.05));
+        for (let i = 0; i < n; i++) {
+          const q = add(sg.a, mul(sub(sg.b, sg.a), (i + 0.5) / n)), tis = classify(q[0], q[1], q[2], G, {}).tissue;
+          if (CH.has(tis)) { blood += len / n; continue; }
+          if (sg.prox) { pn++; if (tis === TISSUE.AORTA) pl++; continue; }   // the proximal RCA corridor (own row)
+          if (lumenDist(q[0], q[1], q[2], A, 'AOROOT') < A.ao.wall + 0.06) continue;   // the root wall at the ostia
+          if (myoDist(q[0], q[1], q[2], A) < -0.1) myo += len / n;
+        }
+      }
+      const w = worst[nm] || (worst[nm] = { blood: 0, bp: 0, myo: 0, mp: 0 });
+      if (blood >= w.blood) { w.blood = blood; w.bp = ph; }
+      if (myo >= w.myo) { w.myo = myo; w.mp = ph; }
+      if (pn && pl / pn < corr) { corr = pl / pn; corrAt = ph; }
+    }
+  }
+  for (const nm of ['LM', 'LAD', 'D1', 'D2', 'LCx', 'OM1', 'OM2', 'RCA', 'conus', 'PDA']) {
+    const w = worst[nm];
+    check('Coronaries', `${nm}: centreline length in chamber blood (max over 16 phases)`, w ? w.blood : null, [0, 0.2], 'cm', w ? `phase ${w.bp}` : 'missing');
+    check('Coronaries', `${nm}: centreline length deeper than 0.1 cm in myocardium (max over 16 phases)`, w ? w.myo : null, [0, 0.3], 'cm', w ? `phase ${w.mp}; proximal RCA corridor counted separately` : 'missing');
+  }
+  check('Coronaries', 'proximal RCA (first 1 cm, through the infundibular wall): centreline drawn as arterial lumen (min over 16 phases)', corr, [0.8, 1], '', corrAt == null ? 'no corridor samples' : `phase ${corrAt}`);
+
+  // plane crossings of a named vessel's centreline: inside the drawn sector and drawn as arterial lumen
+  const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const crossings = (vn, ph, nm) => {
+    const view = ALL_V[vn], G = geo(ph), A = G.A; let p = view.probe(A);
+    if (view.track) { const o = view.track(A); p = { ...p, pos: add(p.pos, o) }; }
+    const nrm = cross3(p.dir, p.lat), half = sectorHalfOf(view), out = [];
+    for (const sg of A.cor) {
+      if (sg.name !== nm) continue;
+      const da = dot(sub(sg.a, p.pos), nrm), db = dot(sub(sg.b, p.pos), nrm);
+      if (da * db > 0 || da === db) continue;
+      const q = add(sg.a, mul(sub(sg.b, sg.a), da / (da - db))), lat = dot(sub(q, p.pos), p.lat), dep = dot(sub(q, p.pos), p.dir);
+      if (dep <= 0 || Math.abs(Math.atan2(lat, dep)) > half || Math.hypot(lat, dep) > view.depth) continue;
+      out.push({ q, lat, dep, lum: classify(q[0], q[1], q[2], G, {}).tissue === TISSUE.AORTA, A });
+    }
+    return out;
+  };
+  const fmt = (c) => c.map((x) => `lat ${x.lat.toFixed(1)} depth ${x.dep.toFixed(1)}`).join('; ') || 'no lumen crossing in the sector';
+  for (const [vn, nm, phs, where] of [
+    ['PSAX', 'PDA', [0, ES], 'at the inferior interventricular groove'], ['TGSAX', 'PDA', [0, ES], 'at the inferior interventricular groove'],
+    ['ME2C', 'LCx', [0], 'beside the LAA'], ['MELAA', 'LCx', [0], 'beside the LAA'], ['A2C', 'LCx', [0], 'beside the LAA'],
+    ['RVIT', 'RCA', [0, ES], 'in the posterior AV groove']]) {
+    for (const ph of phs) {
+      const c = crossings(vn, ph, nm).filter((x) => x.lum);
+      // beside the LAA: outside its lumen and within 2 cm of it; the inferior
+      // interventricular groove: within 0.8 cm of the LV epicardium and 1 cm of the
+      // RV lumen (its thin wall); the AV groove: within 1.5 cm of the RV and RA blood
+      const ok = c.some((x) => {
+        const [a, b, z] = x.q, A = x.A;
+        if (nm === 'LCx') { const d = lumenDist(a, b, z, A, 'LAA'); return d > 0 && d < 2; }
+        if (nm === 'PDA') return lumenDist(a, b, z, A, 'LV_EPI') < 0.8 && lumenDist(a, b, z, A, 'RV') < 1;
+        return lumenDist(a, b, z, A, 'RV') < 1.5 && lumenDist(a, b, z, A, 'RA') < 1.5;
+      });
+      assert('Coronaries', `${vn} (${ph ? 'ES' : 'ED'}): ${nm} section drawn as arterial lumen ${where}`, ok, fmt(c));
+    }
+  }
+
+  // parietal pericardial line over the lateral/inferior LV in PSAX and PSAX-MV: radius
+  // from the LV centroid every 2 deg; maximum convex bump (radius minus the mean of
+  // the radii 6-12 deg either side; window -30..115 deg, 0 = away from the probe,
+  // + = screen right). Rays that meet non-LV myocardium or end within 0.8 cm of the
+  // LA / LAA are skipped (the AV groove and the appendage).
+  const bump = (vn, ph) => {
+    const view = ALL_V[vn], G = geo(ph), A = G.A; let p = view.probe(A);
+    if (view.track) { const o = view.track(A); p = { ...p, pos: add(p.pos, o) }; }
+    const P3 = (lat, al) => add(p.pos, add(mul(p.dir, al), mul(p.lat, lat)));
+    const at = (lat, al) => { const q = P3(lat, al); return classify(q[0], q[1], q[2], G, {}).tissue; };
+    let sx = 0, sy = 0, n = 0;
+    for (let al = 2; al < 16; al += 0.1) for (let lat = -8; lat < 8; lat += 0.1) if (at(lat, al) === TISSUE.LV) { sx += lat; sy += al; n++; }
+    const c = [sx / n, sy / n], r = {};
+    for (let deg = -90; deg <= 160; deg += 2) {
+      const a = deg * Math.PI / 180, ux = Math.sin(a), uy = Math.cos(a);
+      let seen = false, rp = null;
+      for (let rr = 0.5; rr < 6.5; rr += 0.01) {
+        const t = at(c[0] + ux * rr, c[1] + uy * rr);
+        if (t === TISSUE.MYO) { if (lumenDist(...P3(c[0] + ux * rr, c[1] + uy * rr), A, 'LV_EPI') > 0.05) { rp = null; break; } seen = true; }
+        if (seen && t === TISSUE.PERI_LINE) { const q = P3(c[0] + ux * rr, c[1] + uy * rr); rp = Math.min(lumenDist(...q, A, 'LAA'), lumenDist(...q, A, 'LA_BODY')) < 0.8 ? null : rr; break; }
+        if (seen && t === TISSUE.RV) break;
+      }
+      r[deg] = rp;
+    }
+    let best = 0, bd = null, nr = 0;
+    for (let deg = -30; deg <= 115; deg += 2) {
+      if (r[deg] != null) nr++;
+      for (const k of [6, 8, 10, 12]) {
+        const a = r[deg], b = r[deg - k], d = r[deg + k];
+        if (a == null || b == null || d == null) continue;
+        if (a - (b + d) / 2 > best) { best = a - (b + d) / 2; bd = deg; }
+      }
+    }
+    return { best, bd, nr };
+  };
+  for (const vn of ['PSAX', 'PSAX_MV']) for (const ph of [0, ES]) {
+    const b = bump(vn, ph);
+    check('Pericardium', `${vn} (${ph ? 'ES' : 'ED'}): parietal line over the lateral/inferior LV, maximum convex bump`, b.nr >= 30 ? b.best : null, [0, 0.2], 'cm', `at ${b.bd} deg; ${b.nr} of 73 rays reach the line`);
+  }
+}
+
+// ---- review 13 (vessels): suprasternal arch branches (TTE-3) ----
+// Each head and neck branch is a proximal capsule rising in the arch plane from
+// the roof and a distal one climbing toward the neck out of the plane behind the
+// left brachiocephalic vein, which crosses above them in the near field with tissue
+// between (A.ao.archBranch; the classifier no longer paints vein over a branch).
+{
+  const NM = ['innominate', 'left common carotid', 'left subclavian'];
+  const brOf = (A) => [0, 1, 2].map((i) => [A.ao.archBranch[2 * i], A.ao.archBranch[2 * i + 1]]);
+  const sdc = (q, a, b, r) => { const ab = sub(b, a), t = Math.max(0, Math.min(1, dot(sub(q, a), ab) / dot(ab, ab))); return Math.hypot(...sub(q, add(a, mul(ab, t)))) - r; };
+  const tubeD = (A, q) => { let d = 1e9; for (const [a, b, r] of A.ao.arch.slice(0, -3)) d = Math.min(d, sdc(q, a, b, r)); return d; };
+  const cl = (segs) => { const o = []; for (const [a, b] of segs) { const L = Math.hypot(...sub(b, a)); for (let s = 0; s < L; s += 0.02) o.push(add(a, mul(sub(b, a), s / L))); } return o; };
+  let mn = 9, mnW = 9, at = '';
+  for (let i = 0; i < 16; i++) {
+    const A = geo(i / 16).A;
+    brOf(A).forEach((segs, bi) => { const r = segs[0][2]; for (const q of cl(segs)) { const d = lumenDist(q[0], q[1], q[2], A, 'BCV'); if (d < mn) { mn = d; at = `${NM[bi]} @${(i / 16).toFixed(2)}`; } mnW = Math.min(mnW, d - r); } });
+  }
+  check('SSN', '3D: innominate-vein SDF at every arch-branch centreline point (16 phases)', mn, [0.1, 9], 'cm', `min at ${at}; b262fd2 -0.32 (innominate), -0.18 (LCCA)`);
+  check('SSN', '3D: innominate vein to arch-branch wall-to-wall gap (16 phases)', mnW, [0.15, 9], 'cm', 'no shared lumen: the vein-over-branch override is gone');
+  // The branches climb toward the neck (they pass behind the vein rather than
+  // turning flat under it): cranial rise from origin to distal end, and the
+  // cranial share of the distal (out-of-plane) part's direction.
+  {
+    const A = geo(0).A;
+    brOf(A).forEach((segs, bi) => {
+      const o = segs[0][0], e = segs[1][0], f = segs[1][1], u = sub(f, e);
+      check('SSN', `3D: ${NM[bi]} cranial rise, origin to distal end (ED)`, dot(sub(f, o), BODY_AX.S), [2.5, 6], 'cm', 'b262fd2 3.01 / 3.40 / 2.89; 74b0d25 2.51 / 1.65 / 2.22');
+      check('SSN', `3D: ${NM[bi]} distal part, cranial share of its direction (ED)`, dot(u, BODY_AX.S) / Math.hypot(...u), [0.7, 1], '', '74b0d25 0.48 / 0.00 / 0.21 (near-horizontal above the arch)');
+    });
+  }
+  const V = EXTRA_VIEWS.SSN, half = sectorHalfOf(V);
+  for (const [ph, tag] of [[0, 'ED'], [ES, 'ES']]) {
+    const G = geo(ph), A = G.A, p = V.probe(A), n = cross(p.dir, p.lat);
+    const pc = (q) => [dot(sub(q, p.pos), n), dot(sub(q, p.pos), p.lat), dot(sub(q, p.pos), p.dir)];
+    brOf(A).forEach((segs, bi) => {
+      // contiguous arterial lumen along the centreline from the roof, within 0.6 r of the plane and inside the sector
+      const r = segs[0][2]; let run = 0, started = false;
+      for (const q of cl(segs)) {
+        if (tubeD(A, q) < 0) { if (started) break; continue; }
+        const [off, lat, dep] = pc(q);
+        if (!(Math.abs(off) < 0.6 * r && dep > 0 && Math.abs(Math.atan2(lat, dep)) <= half && classify(q[0], q[1], q[2], G, {}).tissue === TISSUE.AORTA)) break;
+        started = true; run += 0.02;
+      }
+      check('SSN', `${NM[bi]}: lumen run in the SSN plane from the arch roof (${tag})`, run, [1.0, 5], 'cm', 'b262fd2 0.08 / 0.50 / 0.34');
+    });
+    const [, l0, d0] = pc(brOf(A)[2][0][0]);
+    assert('SSN', `left subclavian origin inside the sector (${tag})`, d0 > 0 && Math.abs(Math.atan2(l0, d0)) < half, `${(Math.atan2(l0, d0) * 180 / Math.PI).toFixed(1)} of ${(half * 180 / Math.PI).toFixed(1)} deg`);
+    let g = 9; for (const s of A.bcv) for (let t = 0; t <= 1.0001; t += 0.01) { const q = add(s.a, mul(sub(s.b, s.a), t)); g = Math.min(g, tubeD(A, q) - s.r); }
+    check('SSN', `tissue between the innominate-vein lumen and the arch roof (${tag})`, g, [0.3, 9], 'cm', 'b262fd2 0.06 / 0.00');
+    // stride-1 B-mode: mean grey along each branch axis over its first 1 cm above the roof
+    // (a fixed frame number: the shared stride-1 renderer's frame count, and so the speckle of later rows, is left as it was)
+    const R = renderBmode('SSN', ph, {}, 1, 0), pr = R.probe, k = R.pxPerCm;
+    brOf(R.G.A).forEach((segs, bi) => {
+      let s = 0, sum = 0, nn = 0;
+      for (const q of cl(segs)) {
+        if (tubeD(R.G.A, q) < 0) continue;
+        const rr = sub(q, pr.pos), x = Math.round(R.cx + dot(rr, pr.lat) * k), y = Math.round(R.apexY + dot(rr, pr.dir) * k);
+        if (x < 0 || y < 0 || x >= R.SW || y >= R.SH) break;
+        sum += R.grey[y * R.SW + x]; nn++; s += 0.02; if (s >= 1.0) break;
+      }
+      check('SSN', `${NM[bi]}: B-mode mean grey along the axis, first 1 cm above the roof (stride 1, ${tag})`, nn >= 40 ? sum / nn : null, [0, 25], '', 'b262fd2 57 / 46 / 3 (ED)');
+    });
+  }
+}
+
 SECTION = 'Normal';
 // B-mode contrast and display (headless render): the heart border stands out
 // from the tissue around it, liver is no brighter than myocardium, the RV
@@ -4729,13 +4979,10 @@ SECTION = 'TEE';
       check('3D', 'PSAX-AV ED: left main in plane, clock hour', acc.L.n ? acc.L.sa / acc.L.n / 30 : NaN, [3.5, 4.5], "o'clock");
       check('3D', 'PSAX-AV ED: right coronary in plane, clock hour', acc.R.n ? (acc.R.sa / acc.R.n % 360) / 30 : NaN, [10, 12], "o'clock");
       check('3D', 'PSAX-AV ED: left main drawn as arterial lumen', acc.L.lum, [0.1, 0.5], 'cm2');
-      // KNOWN-FAIL: the first ~2 cm of the RCA leave the right sinus through the
-      // infundibular muscle and the RV lumen (anatomy.js buildCoronaries: no
-      // epicardial corridor exists between the re-based root, the RVOT and the
-      // right AV groove; root / RV groups), so only its tip is drawn in the plane
-      KNOWN = acc.R.lum < 0.1;
-      check('3D', 'PSAX-AV ED: right coronary drawn as arterial lumen', acc.R.lum, [0.1, 0.5], 'cm2', KNOWN ? 'pending root / RV: proximal RCA crosses the infundibulum' : '');
-      KNOWN = false;
+      // (review 13, ANA-5: the proximal RCA leaves the right sinus on a rightward
+      // course in a fat corridor through the infundibular wall, so it is drawn as
+      // lumen in the plane; KNOWN-FAIL at 0.025 cm2 on b262fd2)
+      check('3D', 'PSAX-AV ED: right coronary drawn as arterial lumen', acc.R.lum, [0.1, 0.5], 'cm2');
     }
     {
       // 3D coronaries against the myocardial shell: relative luminance (WCAG) of
@@ -6034,6 +6281,82 @@ SECTION = 'Pathology';
     const tri = m ? m.indices.length / 3 : 0;
     check(g3, `3D mesh '${key}': triangles`, tri, [100, 1e7], '');
   }
+  // ---- review 13 (vessels): closed arch and isthmus, occlusion-aware labels (ANA-7)
+  {
+    const { cappedField } = await import('../js/vessels3d.js');
+    const gC = '3D: closed static vessel meshes (ANA-7)';
+    const B = VESSEL_BOX, h = 0.1;
+    for (const key of ['arch', 'desc', 'SVC', 'IVC']) {
+      const v = VESSELS.find((q) => q.key === key);
+      const raw = (x, y, z) => v.fn(x, y, z, GED.A), cap = cappedField(raw);
+      // lumen (field < 0) on each box face: the raw field (only the inferior -z
+      // exits of the descending aorta and IVC may cross) and the capped field the
+      // app meshes (nothing may cross)
+      let side = 0, capped = 0;
+      for (let ax = 0; ax < 3; ax++) for (const hi of [0, 1]) {
+        const u = (ax + 1) % 3, w = (ax + 2) % 3;
+        for (let a = B.min[u]; a <= B.max[u]; a += h) for (let b = B.min[w]; b <= B.max[w]; b += h) {
+          const q = [0, 0, 0]; q[ax] = hi ? B.max[ax] : B.min[ax]; q[u] = a; q[w] = b;
+          if (!(ax === 2 && !hi) && raw(...q) < 0) side += h * h;
+          if (cap(...q) < 0) capped += h * h;
+        }
+      }
+      check(gC, `'${key}': lumen on the VESSEL_BOX faces other than the inferior exits (raw field)`, side, [0, 0.01], 'cm2', 'b262fd2: arch 3.57 (isthmus 2.69 + LSA end 0.84), desc 1.60, all on the +x face');
+      check(gC, `'${key}': lumen on any VESSEL_BOX face (capped field, as meshed)`, capped, [0, 0.01], 'cm2', 'b262fd2 (uncapped): desc -z 4.80, IVC -z 2.83');
+      const m = buildMesh(cap, B, VESSEL_CELL), E = new Map(), I = m.indices;
+      for (let t = 0; t < I.length; t += 3) for (let k = 0; k < 3; k++) { const a = I[t + k], b = I[t + (k + 1) % 3]; const kk = a < b ? a * 1e7 + b : b * 1e7 + a; E.set(kk, (E.get(kk) || 0) + 1); }
+      let open = 0; for (const n of E.values()) if (n === 1) open++;
+      check(gC, `'${key}': open (boundary) edges of the mesh`, open, [0, 0], '', 'b262fd2: arch 32, desc 40 (14 +x, 26 -z), IVC 18');
+    }
+    // labels: at the view-preset cameras (oblique to the imaging plane, as
+    // heart3d.setCameraForView; target and distance as the app frames the heart)
+    // the labels heart3d shows (thorax3d labelOccluders, then declutterLabels) are
+    // checked with an independent fine ray march (0.05 cm) for another structure
+    // more than LABEL_OCCLUDE_FRONT in front of the anchor (the owner's lumen and
+    // the wall within LABEL_OWN_WALL of it excepted)
+    const TH = await import('../js/thorax3d.js');
+    const AN = await import('../js/anatomy.js');
+    const gL = '3D: labels not printed over another structure (ANA-7)';
+    const A0 = geometryAt(0, {}).A, LB = TH.structureLabels(A0), labels = [...LB.heart, ...LB.context];
+    const parts = [['myocardium', (x, y, z) => AN.myoDist(x, y, z, A0)],
+      ...['LV', 'RV', 'LA', 'RA', 'LAA', 'PV', 'AOROOT', 'PA', 'ARCH', 'DESC', 'SVC', 'BCV', 'IVC'].map((k) => [k, (x, y, z) => AN.lumenDist(x, y, z, A0, k)]),
+      ['stomach', (x, y, z) => Math.max(AN.stomachDist(x, y, z) - 0.45, -AN.diaphragmBelow(x, y, z))]];
+    const T3 = [-0.66, -0.14, 0.72], D3 = 53.8;   // the app's framing (heart3d.setCameraForView, measured in the browser)
+    for (const [vn, tee] of [['PSAX', 0], ['ME4C', 1], ['PLAX', 0], ['A4C', 0]]) {
+      const pr = (tee ? TEE_VIEWS : TTE_VIEWS)[vn].probe(A0);
+      const d = TH.cameraDirForPlane(pr.normal, !!tee, pr.pos), C = T3.map((t, i) => t + d[i] * D3);
+      const occ = TH.labelOccluders(A0, labels, C);
+      const open = labels.map((l, i) => i).filter((i) => !occ[i]);
+      const shown = TH.declutterLabels(open.map((i) => labels[i]), d, TH.CAMERA_UP, 0.15, TH.labelPriority(!!tee)).map((k) => open[k]);
+      const bad = [];
+      for (const i of shown) {
+        const [text, p] = labels[i], own = TH.labelOwner(text);
+        const seg = sub(C, p), len = Math.hypot(...seg), u = mul(seg, 1 / len);
+        for (let s = TH.LABEL_OCCLUDE_FRONT; s < Math.min(len, 30); s += 0.05) {
+          const q = add(p, mul(u, s));
+          if (own.length && Math.min(...parts.filter(([k]) => own.includes(k)).map(([, f]) => f(...q))) < TH.LABEL_OWN_WALL) continue;
+          const hit = parts.find(([k, f]) => !own.includes(k) && f(...q) < 0);
+          if (hit) { bad.push(`${text}<${hit[0]}`); break; }
+        }
+      }
+      check(gL, `${vn} preset camera: shown labels whose ray hits another structure first`, bad.length, [0, 0], '', `${bad.join(' ') || 'none'}; shown ${shown.map((i) => labels[i][0]).join(' ')} (b262fd2 PSAX: Stomach, LSPV, LIPV over the heart/aorta; ME4C: IVC over the LA)`);
+      check(gL, `${vn} preset camera: labels shown`, shown.length, [5, 30], '', '(the occlusion test must not hide everything)');
+    }
+    {
+      // every preset: the labels left after the occlusion test and the
+      // de-collision (fewest), and the TEE presets' own landmark, the oesophagus
+      let fewest = 99, fw = '', oesoHid = [];
+      for (const [k, v] of Object.entries(ALL_V)) {
+        const tee = !!TEE_VIEWS[k], pr = v.probe(A0), d = TH.cameraDirForPlane(pr.normal, tee, pr.pos), C = T3.map((t, i) => t + d[i] * D3);
+        const occ = TH.labelOccluders(A0, labels, C), open = labels.map((l, i) => i).filter((i) => !occ[i]);
+        const shown = TH.declutterLabels(open.map((i) => labels[i]), d, TH.CAMERA_UP, 0.15, TH.labelPriority(tee)).map((q) => open[q]);
+        if (shown.length < fewest) { fewest = shown.length; fw = k; }
+        if (tee && !shown.some((i) => labels[i][0] === 'Oesophagus')) oesoHid.push(`${k}${occ[labels.findIndex((l) => l[0] === 'Oesophagus')] ? '<' + occ[labels.findIndex((l) => l[0] === 'Oesophagus')] : ''}`);
+      }
+      check(gL, 'labels shown after the occlusion test and de-collision, every preset (fewest)', fewest, [5, 30], '', fw);
+      check(gL, 'TEE presets: oesophagus label hidden (occlusion or de-collision)', oesoHid.length, [0, 0], '', oesoHid.join(', '));
+    }
+  }
   {
     const fs = await import('fs');
     const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
@@ -6740,6 +7063,129 @@ SECTION = 'Pathology';
     const s2 = -(k * sxy - sx * sy) / (k * sxx - sx * sx);
     check(g, 'severe MS: 220/PHT on the drawn CW envelope (E peak to the pre-A minimum)', 220 / pht(s1), [0.75, 0.98], 'cm2', `E ${E.toFixed(2)} m/s, PHT ${pht(s1).toFixed(0)} ms`);
     check(g, 'severe MS: 220/PHT on the drawn CW envelope (least squares, 20-80 % of the descent)', 220 / pht(s2), [0.75, 0.98], 'cm2', `PHT ${pht(s2).toFixed(0)} ms`);
+  }
+  SECTION = sec0;
+}
+
+// ---- review 13 (vessels): the thorax behind the heart and the TEE pleural line ----
+// Both lower lobes fill the paravertebral gutters behind the heart, the posterior
+// mediastinum (oesophagus to spine) holds no lung, the TEE near field is lung-free,
+// and the trachea is midline (ANA-8). The transgastric far-field pleura is one
+// smooth curve, not a garland of lung fingers (TEE-10, PHY-7). (Rendered last, as
+// the rows above, so the speckle sequence of the earlier rows is unchanged.)
+{
+  const sec0 = SECTION; SECTION = 'Normal';
+  const T3 = await import('../js/thorax3d.js');
+  const { teePathAt, teePathParam, teePathPolyline, TEE_PATH_TOP } = await import('../js/views.js');
+  const { SKEL, AIRWAY, spineDist, thoraxCavityDist, bodyToWorld: Wb, worldToBody: Bw } = T3;
+  const G0 = geometryAt(ED, {});
+  const clsB = (l, a, s) => { const p = Wb(l, a, s); return classify(p[0], p[1], p[2], G0, {}).tissue; };
+  // vertebral body centre (anterior coordinate) at each level, from the spine field
+  const spineA = (s) => { let best = [0, 1e9]; for (let a = -12; a <= -4; a += 0.02) { const d = spineDist(SKEL.l0, a, s); if (d < best[1]) best = [a, d]; } return best[0]; };
+  const oes = teePathPolyline(-6, TEE_PATH_TOP, 0.25).map((p) => Bw(...p));
+  const oesAt = (s) => { for (let i = 0; i + 1 < oes.length; i++) { const [p, q] = [oes[i], oes[i + 1]]; if ((p[2] - s) * (q[2] - s) <= 0 && p[2] !== q[2]) { const t = (s - p[2]) / (q[2] - p[2]); return [0, 1, 2].map((k) => p[k] + t * (q[k] - p[k])); } } return null; };
+  const gR = [], gL = []; let koN = 0, koLung = 0, koWhere = '';
+  for (let s = -6; s <= 8; s += 1) {
+    const sa = spineA(s);
+    // paravertebral gutter: 1.8-6.3 cm either side of the vertebral midline, from 1.5 cm
+    // behind to 2 cm in front of the vertebral body's centre, inside the thoracic
+    // cavity and clear of the bone
+    const gut = (side) => {
+      let tot = 0, lc = 0;
+      for (let l = 0; l <= 4.5; l += 0.25) for (let a = sa - 1.5; a <= sa + 2.0; a += 0.25) {
+        const ll = SKEL.l0 + side * (1.8 + l);
+        if (thoraxCavityDist(ll, a, s) > 0 || spineDist(ll, a, s) < 0.2) continue;
+        tot++; if (clsB(ll, a, s) === TISSUE.LUNG) lc++;
+      }
+      return tot ? lc / tot : 0;
+    };
+    gR.push(gut(-1)); gL.push(gut(+1));
+    // posterior-mediastinal keep-out: the vertebral body + 0.2 cm, and the band
+    // (+-1 cm across) from the oesophagus back to the front of the vertebral body
+    for (let l = -2.5; l <= 2.5; l += 0.25) for (let a = sa - 2; a <= sa + 2; a += 0.25) {
+      if (spineDist(SKEL.l0 + l, a, s) >= 0.2) continue;
+      koN++; if (clsB(SKEL.l0 + l, a, s) === TISSUE.LUNG) { koLung++; koWhere = `spine at s ${s}`; }
+    }
+    const o = oesAt(s);
+    if (o) {
+      const fa = sa + SKEL.spineR;
+      for (let t = 0; t <= 1; t += 0.05) for (let w = -1; w <= 1; w += 0.25) {
+        const l = o[0] + t * (SKEL.l0 - o[0]) + w, a = o[1] + t * (fa - o[1]);
+        koN++; if (clsB(l, a, s) === TISSUE.LUNG) { koLung++; koWhere = `oesophagus-spine band at s ${s}`; }
+      }
+    }
+  }
+  const mn = (v) => Math.min(...v), arg = (v) => v.indexOf(mn(v)) - 6;
+  check('Thorax', 'right paravertebral gutter lung share (min over s -6..8)', mn(gR), [0.7, 1], '', `worst at s ${arg(gR)}`);
+  check('Thorax', 'left paravertebral gutter lung share (min over s -6..8)', mn(gL), [0.7, 1], '', `worst at s ${arg(gL)}`);
+  check('Thorax', 'lung inside the posterior-mediastinal keep-out (spine + 0.2, oesophagus-spine band)', koLung, [0, 0], 'samples', `${koN} samples${koWhere ? ', ' + koWhere : ''}`);
+  // the TEE near field at the ME and UE stations: no lung within 1.5 cm of the probe path
+  const uME = Math.min(...['ME4C', 'ME2C', 'MELAX', 'MEAVSAX', 'MEBICAVAL', 'UEARCHLAX', 'UEARCHSAX'].map((v) => teePathParam(TEE_VIEWS[v].probe().pos)));
+  let nNear = 0, nTot = 0;
+  for (let u = uME - 1; u <= TEE_PATH_TOP; u += 0.25) {
+    const c = teePathAt(u);
+    for (let i = -6; i <= 6; i++) for (let j = -6; j <= 6; j++) for (let k = -6; k <= 6; k++) {
+      if (Math.hypot(i, j, k) * 0.25 > 1.5) continue;
+      nTot++; if (classify(c[0] + i * 0.25, c[1] + j * 0.25, c[2] + k * 0.25, G0, {}).tissue === TISSUE.LUNG) nNear++;
+    }
+  }
+  check('Thorax', 'lung within 1.5 cm of the TEE path at the ME/UE stations', nNear, [0, 0], 'samples', `${nTot} samples, path u ${(uME - 1).toFixed(1)}..${TEE_PATH_TOP}`);
+  let tw = 0;
+  for (let n = 0; n + 1 < AIRWAY.trachea.length; n++) for (let t = 0; t <= 1; t += 0.1) tw = Math.max(tw, Math.abs(AIRWAY.trachea[n][0] + t * (AIRWAY.trachea[n + 1][0] - AIRWAY.trachea[n][0]) - SKEL.l0));
+  check('Thorax', 'trachea centre to the vertebral midline (max along the trachea)', tw, [0, 1.0], 'cm');
+  // (not this round: the spine stays where it is, so the descending aorta is not
+  // yet against the vertebral body)
+  {
+    let gap = 1e9;
+    for (let s = -4; s <= 2; s += 1) {
+      const sa = spineA(s);
+      for (let l = 0; l <= 6; l += 0.1) for (let a = sa - 2; a <= sa + 4; a += 0.1) {
+        if (clsB(SKEL.l0 + l, a, s) !== TISSUE.AORTA) continue;
+        // the aortic lumen point's distance to the vertebral body, less the wall
+        gap = Math.min(gap, spineDist(SKEL.l0 + l, a, s) - 0.25);
+      }
+    }
+    KNOWN = true;
+    check('Thorax', 'descending aortic wall to the vertebral body (s -4..2)', gap < 1e8 ? gap : null, [0, 0.5], 'cm', 'KNOWN: deferred (ANA-8), the spine and DTA stay put this round (TEE descending-aorta views)');
+    KNOWN = false;
+  }
+  // (not this round, ANA-6: the ascending aorta stands well in front of the right
+  // pulmonary artery, and the SVC, which rests on that artery, lies behind the aorta
+  // rather than to its right. Restoring the relation moves the ascending aorta, the
+  // RPA and the upper SVC together.)
+  {
+    const A0 = G0.A, rpa = A0.pa.branch[1];
+    let gap = 1e9;
+    for (let t = 0; t <= 1.0001; t += 0.02) {
+      const p = [0, 1, 2].map((i) => rpa[0][i] + t * (rpa[1][i] - rpa[0][i]));
+      gap = Math.min(gap, lumenDist(p[0], p[1], p[2], A0, 'AOROOT') - rpa[2] - A0.ao.wall - A0.pa.wall);
+    }
+    let behind = -9, where = '';
+    for (let s = 3; s <= 5.001; s += 0.5) {
+      const c = { SVC: [0, 0, 0], AOROOT: [0, 0, 0] };
+      for (let l = -8; l <= 6; l += 0.1) for (let a = -8; a <= 8; a += 0.1) {
+        const p = Wb(l, a, s);
+        for (const nm of ['SVC', 'AOROOT']) if (lumenDist(p[0], p[1], p[2], A0, nm) < 0) { c[nm][0] += l; c[nm][1] += a; c[nm][2]++; }
+      }
+      if (!c.SVC[2] || !c.AOROOT[2]) continue;
+      const b = c.AOROOT[1] / c.AOROOT[2] - c.SVC[1] / c.SVC[2];
+      if (b > behind) { behind = b; where = `s ${s}: ${(c.AOROOT[0] / c.AOROOT[2] - c.SVC[0] / c.SVC[2]).toFixed(2)} cm to its right`; }
+    }
+    KNOWN = true;
+    check('Thorax', 'ascending aorta to right pulmonary artery gap (wall to wall, min along the RPA behind the aorta)', gap, [0, 0.5], 'cm', 'KNOWN: deferred (ANA-6)');
+    check('Thorax', 'SVC lumen centre behind the ascending-aorta centre at s 3-5 (max)', behind > -9 ? behind : null, [-1, 1.5], 'cm', `KNOWN: deferred (ANA-6); ${where}`);
+    KNOWN = false;
+  }
+  // transgastric far fields: the per-beam pleural depth (stride 1) has no cusps away
+  // from the line's ends (beams with 6 lung beams either side)
+  for (const [ph, tag] of [[ED, 'ED'], [ES, 'ES']]) for (const nm of ['TGSAX', 'TGRVIN', 'TG2C', 'TGLAX']) {
+    const R = renderBmode(nm, ph, {}, 1), L = R.lungD, NA = R.NA;
+    let d2 = 0, nb = 0;
+    for (let a = 6; a < NA - 6; a++) {
+      let ok = true; for (let k = -6; k <= 6; k++) if (!(L[a + k] < 1e8)) { ok = false; break; }
+      if (ok) { nb++; d2 = Math.max(d2, Math.abs(L[a - 1] - 2 * L[a] + L[a + 1])); }
+    }
+    check('Thorax', `${nm} pleural line: max |second difference| of per-beam depth away from the line ends (${tag})`, nb ? d2 : null, [0, 0.3], 'cm', `${nb} beams`);
   }
   SECTION = sec0;
 }

@@ -21,8 +21,23 @@ export const VENOUS_DEEP = 0x203f79;   // cavae and coronary sinus: the RA's dee
 // The heart box (heart3d BBOX) holds the moving structures; the arch, its
 // branches, the descending aorta and the cavae run beyond it, so the static
 // vessels are meshed once in a taller box (body superior is mostly heart +z).
-export const VESSEL_BOX = { min: [-8.4, -5.0, -10.5], max: [5.6, 9.6, 11.4] };
+// The box contains the whole arch, isthmus and left subclavian (world +x is
+// patient-left and posterior: max x 5.6 used to cut the isthmus open, review
+// 13) and the top of the SVC/BCV; only the descending aorta and the IVC leave
+// it, through the inferior (-z) face below the diaphragm.
+export const VESSEL_BOX = { min: [-8.8, -5.0, -10.5], max: [7.0, 9.6, 12.0] };
 export const VESSEL_CELL = 0.4;
+// Static meshes are intersected with the box inset by VESSEL_CAP, so a vessel
+// that leaves the box (the -z exits) ends in a flat closed cap instead of an
+// open rim: naive surface nets build no surface where the field is negative on
+// the grid boundary.
+export const VESSEL_CAP = 0.6;
+export function cappedField(fn, B = VESSEL_BOX, cap = VESSEL_CAP) {
+  return (x, y, z) => {
+    const inset = Math.max(B.min[0] + cap - x, x - B.max[0] + cap, B.min[1] + cap - y, y - B.max[1] + cap, B.min[2] + cap - z, z - B.max[2] + cap);
+    return Math.max(fn(x, y, z), inset);
+  };
+}
 
 // moving: re-meshed per cardiac-phase keyframe with the chambers (heart box);
 // static: meshed once from the end-diastolic anatomy (VESSEL_BOX). The small
