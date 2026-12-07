@@ -1461,7 +1461,7 @@ const meAscLaxProbe = cachedProbe(() => { const p = meAscSaxProbe(); return teeM
 // steeply from the isthmus to the summit here, so the plane tips a little toward
 // it); UE arch short axis: the same probe at +90 deg, the arch in cross-section.
 // (From the arch landmarks, so they follow the arch.)
-const UE_ARCH_DROP = 1.0, UE_ARCH_OMNI = [0, 20], UE_ARCH_DEPTH = 8;
+const UE_ARCH_DROP = 1.0, UE_ARCH_OMNI = [0, 10], UE_ARCH_DEPTH = 8;
 const ueArchLaxProbe = cachedProbe(() => {
   const s = vdot(vsub(LM.AO_ARCH_MID, ESO), _S) - UE_ARCH_DROP;
   const pos = teePathPoint(Math.min(TEE_PATH_TOP, s)), tgt = LM.AO_ARCH_MID;
@@ -1482,7 +1482,47 @@ const ueArchLaxProbe = cachedProbe(() => {
   }
   return best.p;
 });
-const ueArchSaxProbe = cachedProbe(() => { const p = ueArchLaxProbe(); return teeManipulate(p, { omni: teeOmni(p) + 90 }); });
+// UE arch short axis (Hahn 2013, ~70-90 deg; review 13, TEE-7 / WI14): from the UE
+// arch station, the omniplane in UE_SAX_OMNI, retroflexed (the beam level or a
+// little caudal rather than up at the arch summit), turned and advanced a little,
+// so the plane holds the arch round in the near field, the main pulmonary artery in
+// long axis on the screen-left and the pulmonic valve in the far field: the valve
+// within UE_SAX_PV cm of the plane (end-diastole and end-systole), within
+// UE_SAX_PVANG deg of the central beam and UE_SAX_PVD cm deep, >= UE_SAX_TRUNK cm
+// of the trunk centreline in plane -- the window for PV CW / PA PW Doppler.
+const UE_SAX_DEPTH = 12, UE_SAX_OMNI = [65, 95], UE_SAX_PV = 0.5, UE_SAX_PVANG = 35, UE_SAX_PVD = 10, UE_SAX_TRUNK = 3;
+function trunkInPlane(p, pv, h = 0.5) {
+  let n = 0; const L = Math.hypot(...vsub(LM.PA_BIF, pv)), st = 0.1;
+  for (let t = 0; t <= L; t += st) if (distToPlane(p, vadd(pv, vscale(norm(vsub(LM.PA_BIF, pv)), t))) <= h) n++;
+  return n * st;
+}
+const ueArchSaxProbe = cachedProbe(() => {
+  const lax = ueArchLaxProbe(), pvs = [A0.valves.pulmonic.c, A_ES.valves.pulmonic.c];
+  const archIn = (p) => {
+    // arch lumen within the first 4 cm (cm2, coarse)
+    let n = 0; const h = 0.25;
+    for (let d = h; d < 4; d += h) for (let x = -d; x <= d; x += h) if (lumenDist(...vadd(p.pos, vadd(vscale(p.dir, d), vscale(p.lat, x))), A0, 'AO') < 0) n++;
+    return n * h * h;
+  };
+  let best = null;
+  const tryIt = (k) => {
+    const [adv, f, rot, th] = k;
+    if (th < UE_SAX_OMNI[0] || th > UE_SAX_OMNI[1]) return;
+    const p = teeManipulate(lax, { advance: adv, flex: f, rotate: rot, omni: th });
+    let s = 0.01 * (Math.abs(adv) + Math.abs(f) / 5 + Math.abs(rot) / 5);
+    for (const pv of pvs) {
+      const off = distToPlane(p, pv), ang = Math.abs(inPlaneAng(p, pv)) * 180 / Math.PI, dep = vdot(vsub(pv, p.pos), p.dir), tr = trunkInPlane(p, pv);
+      s += 4 * Math.max(0, off - UE_SAX_PV + 0.1) + 0.3 * Math.max(0, ang - UE_SAX_PVANG + 3) + 2 * Math.max(0, dep - UE_SAX_PVD + 0.5) + 2 * Math.max(0, UE_SAX_TRUNK + 0.3 - tr) + 0.5 * off + 0.01 * ang;
+    }
+    const ai = archIn(p);
+    s += 0.5 * Math.max(0, 2.5 - ai) + 0.1 * Math.max(0, 72 - th);
+    if (!best || s < best.s) best = { s, p, k };
+  };
+  for (let adv = -1; adv <= 1; adv += 0.5) for (let f = -40; f <= 10; f += 5) for (let rot = -60; rot <= 60; rot += 10) for (let th = UE_SAX_OMNI[0]; th <= UE_SAX_OMNI[1]; th += 5) tryIt([adv, f, rot, th]);
+  const [a0, f0, r0, t0] = best.k;
+  for (let adv = a0 - 0.25; adv <= a0 + 0.25; adv += 0.25) for (let f = f0 - 4; f <= f0 + 4; f += 2) for (let rot = r0 - 5; rot <= r0 + 5; rot += 2.5) for (let th = t0 - 4; th <= t0 + 4; th += 2) tryIt([adv, f, rot, th]);
+  return best.p;
+});
 // Deep transgastric five-chamber (0-20 deg): the TG SAX probe advanced along the
 // gastric body to the deep transgastric lumen beneath the apex (review 13, TEE-4:
 // the probe rests there against the gastric wall, the diaphragm and the apical
@@ -1530,7 +1570,7 @@ export const TEE_EXTRA = {
   TGBSAX: { probe: tgBasalSaxProbe, depth: 12, track: (A) => { const n = tgBasalSaxProbe().normal; return vscale(n, vdot(vsub(A.valves.mitral.c, A0.valves.mitral.c), n)); } },
   TGRVIN: { probe: tgRvInProbe, depth: 14 },
   UEARCHLAX: { probe: ueArchLaxProbe, depth: UE_ARCH_DEPTH },
-  UEARCHSAX: { probe: ueArchSaxProbe, depth: UE_ARCH_DEPTH },
+  UEARCHSAX: { probe: ueArchSaxProbe, depth: UE_SAX_DEPTH },
 };
 Object.assign(TEE_VIEWS, TEE_EXTRA);
 // Every TEE view carries its half-angle, which the renderer, the Doppler site

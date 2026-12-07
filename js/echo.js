@@ -317,6 +317,13 @@ export const DOPPLER_SITES = {
     at: (A) => _pvAt(A), axis: (p, G) => _pvVein(G.A).ax, box: (A) => _pvAt(A) },
   laaPw: { name: 'LAA emptying PW', label: 'left atrial appendage, ~1 cm inside its ostium', mode: 'PW', ref: 'E', align: true,
     at: (A) => _laaAt(A), axis: (p, G) => _laaAxis(G.A), box: (A) => _laaAt(A) },
+  // (review 13, TEE-7 / WI14) the UE arch SAX window for pulmonic flow: CW through
+  // the pulmonic valve and PW in the main pulmonary artery 1 cm beyond it, the
+  // operator angling the beam down the trunk
+  pulmCw: { name: 'Pulmonic valve CW', label: 'CW through the pulmonic valve', mode: 'CW', ref: 'S', align: true,
+    at: (A) => A.valves.pulmonic.c, axis: () => DAX.rvot, box: (A) => A.valves.pulmonic.c },
+  paPw: { name: 'Main PA PW', label: 'main pulmonary artery, 1 cm beyond the pulmonic valve', mode: 'PW', ref: 'S', align: true,
+    at: (A) => _add(A.valves.pulmonic.c, DAX.rvot, 1.0), axis: () => DAX.rvot, box: (A) => _add(A.valves.pulmonic.c, DAX.rvot, 1.0) },
   // (the proximal descending aorta at the isthmus, 1.5 cm beyond the left subclavian origin)
   descAoPw: { name: 'Descending aorta PW', label: 'proximal descending aorta, beyond the left subclavian', mode: 'PW', ref: 'S',
     at: () => LM.DTA_PW.p, axis: () => LM.DTA_PW.u, box: () => LM.DTA_PW.p },
@@ -473,6 +480,9 @@ function siteCandidates(view, path) {
     case 'MEBICAVAL': if (path.asd) L.push('asd'); break;
     case 'MERVIO': if (tr) L.push('tvCw'); L.push('rvot'); break;
     case 'MELAA': L.push('laaPw', 'pvPw'); break;
+    // (review 13, TEE-7 / WI14) the UE arch SAX: the main PA in long axis, the
+    // pulmonic valve in the far field, flow roughly along the beam
+    case 'UEARCHSAX': L.push('pulmCw', 'paPw'); break;
     // the TEE windows for the continuity equation: AV CW and LVOT PW both aligned
     case 'TGLAX': case 'DTG5C': L.push('avCw', 'lvot'); break;
     default: break;                  // PLAX, PSAX_MV, SUBCOSTAL, TGSAX, DESCAO
@@ -521,7 +531,7 @@ export function dopplerDefault(view, path = {}) {
 // (dopplerAlign) where the site allows it, as the standard site is.
 const TEE_SITE_CHOICES = {
   ME4C: ['mvTips', 'mvCw', 'tvCw'], MECOMM: ['mvTips', 'mvCw'], ME2C: ['mvTips', 'mvCw'], MELAX: ['mvTips', 'mvCw'],
-  MERVIO: ['tvCw'], MELAA: ['laaPw', 'pvPw'], DTG5C: ['avCw', 'lvot'],
+  MERVIO: ['tvCw'], MELAA: ['laaPw', 'pvPw'], DTG5C: ['avCw', 'lvot'], UEARCHSAX: ['pulmCw', 'paPw'],
 };
 export function teeSiteChoices(view) {
   return (TEE_SITE_CHOICES[view] || []).map((key) => { const s = DOPPLER_SITES[key]; return { key, name: s.name, mode: typeof s.mode === 'string' ? s.mode : '' }; });
