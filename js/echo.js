@@ -53,6 +53,11 @@ function chestWall(f, n, nn) {
 const DB = {
   blood: -60, myo: -28, valve: -15, calc: -4, peri: -24, liver: -32, fat: -36,
   vwall: -26, vein: -52, soft: -46, lung: -48, medi: -38,
+  // the fossa ovalis: a thin, smooth fibrous membrane (the valve of the foramen
+  // ovale) scatters little of its own; it is seen by its interface echo, a
+  // specular lobe (Z_FOSSA), so it shows where it faces the beam (subcostal, TEE)
+  // and drops out where the beam runs along it (apical four-chamber)
+  fossa: -50,
   // the posterior mediastinum round the oesophagus and descending aorta through a
   // TEE sector (fat and loose connective tissue with fibrous septa, as the
   // transthoracic medi, 2 dB brighter): the 90 deg sector's edge beams cross 5-8 cm
@@ -97,7 +102,87 @@ function legacyAmp(e) {
 // speckle it produces after PSF convolution is carried by the tissue as it
 // moves (as on a real scanner) instead of the walls sliding through a fixed
 // screen texture. Returns an approximately unit-variance Gaussian sample.
+// (Blood, re-drawn every frame, and the colour estimator's noise use this
+// nearest-cell form; tissue uses the smooth field scatSmooth below.)
 const SCAT_CELL = 1 / 0.035;
+// Tissue scatterers (review 13): a SMOOTH field. Complex scatterer amplitudes sit
+// on a lattice (cells SCAT_CELL_CM in the scan plane, SCAT_CELL_EL_CM across it,
+// in the plane's own axes), hashed from the integer lattice coordinates, and are
+// trilinearly interpolated, then renormalised by the root sum of the squared
+// weights so the variance is the same everywhere. A sample point that moves by
+// a fraction of a cell (a fraction of a pixel) therefore changes its value only a
+// little: speckle carried by tissue that moves between frames stays correlated
+// (the premise of speckle tracking) instead of being re-drawn whenever the motion
+// is not a whole number of cells. The elevation cell (~1 mm, of the order of the
+// slice thickness) sets how fast the speckle decorrelates with through-plane
+// motion. scatSmooth(u, v, e, salt) takes lattice coordinates (position / cell)
+// and returns the in-phase part; the quadrature part is left in SCAT_Q[0].
+export const SCAT_CELL_CM = 0.042, SCAT_CELL_EL_CM = 0.25;
+export const SCAT_Q = new Float64Array(1);
+const HK1 = 0x8da6b343 | 0, HK2 = 0xd8163841 | 0, HK3 = 0xcb1ab31f | 0;
+export function scatSmooth(u, v, e, salt) {
+  const fu0 = Math.floor(u), fv0 = Math.floor(v), fe0 = Math.floor(e);
+  const fu = u - fu0, fv = v - fv0, fe = e - fe0;
+  const a0 = Math.imul(fu0, HK1), a1 = (a0 + HK1) | 0;
+  const bb = Math.imul(fv0, HK2), b0 = bb ^ salt, b1 = ((bb + HK2) | 0) ^ salt;
+  const c0 = Math.imul(fe0, HK3), c1 = (c0 + HK3) | 0;
+  const gu = 1 - fu, gv = 1 - fv, ge = 1 - fe;
+  let I = 0, Q = 0;
+  // the eight lattice corners: weight, then two triangular-distributed parts of one hash
+  for (let k = 0; k < 8; k++) {
+    let h = ((k & 1) ? a1 : a0) ^ ((k & 2) ? b1 : b0) ^ ((k & 4) ? c1 : c0);
+    h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+    h = Math.imul(h ^ (h >>> 12), 0x297a2d39);
+    h ^= h >>> 15;
+    const w = ((k & 1) ? fu : gu) * ((k & 2) ? fv : gv) * ((k & 4) ? fe : ge);
+    I += w * ((h & 255) + ((h >>> 8) & 255) - 255);
+    Q += w * (((h >>> 16) & 255) + ((h >>> 24) & 255) - 255);
+  }
+  // unit variance: the corner values have SD 104.5 (two bytes); divide by the
+  // root sum of the squared weights
+  const n = (gu * gu + fu * fu) * (gv * gv + fv * fv) * (ge * ge + fe * fe);
+  const s = 1 / (104.5 * Math.sqrt(n));
+  SCAT_Q[0] = Q * s;
+  return I * s;
+}
+// Autocorrelation of that field along one lattice axis at a lag of tau cells,
+// averaged over the sub-cell phase (the trilinear field is a tensor product, so its
+// correlation is the product over the axes). A smooth field is correlated between
+// neighbouring pixels, which raises the power of the PSF-convolved field above the
+// white-field value the speckle normalisation assumes: _psfBlur divides that
+// excess out (scatterer populations whose lattice pitch differs, the moving heart
+// in particular, would otherwise differ in brightness through the cycle).
+const SCAT_R = (() => {
+  const NT = 192, P = 512, out = new Float64Array(NT + 2);
+  for (let t = 0; t <= NT; t++) {
+    const tau = t / 64;
+    let acc = 0;
+    for (let k = 0; k < P; k++) {
+      const x = (k + 0.5) / P, y = x + tau, ny = Math.floor(y), fy = y - ny;
+      // x weights cells 0 (1 - x) and 1 (x); y weights cells ny (1 - fy) and ny + 1 (fy)
+      let dot = 0;
+      if (ny === 0) dot = (1 - x) * (1 - fy) + x * fy;
+      else if (ny === 1) dot = x * (1 - fy);
+      else if (ny === -1) dot = (1 - x) * fy;
+      acc += dot / Math.sqrt(((1 - x) * (1 - x) + x * x) * ((1 - fy) * (1 - fy) + fy * fy));
+    }
+    out[t] = acc / P;
+  }
+  return out;
+})();
+function scatR(tau) {
+  const t = Math.abs(tau) * 64;
+  if (t >= 192) return 0;
+  const i = t | 0, f = t - i;
+  return SCAT_R[i] * (1 - f) + SCAT_R[i + 1] * f;
+}
+// scatterer population by tissue kind: 0 blood (re-drawn every frame), 1 the heart
+// (material coordinates), 2 stationary (fixed relative to the probe), 3 decided by
+// position (the pericardium / liver capsule, fat, vessel walls: see render)
+const SCAT_CLASS = new Uint8Array(32).fill(2);
+for (const k of [TISSUE.LV, TISSUE.RV, TISSUE.LA, TISSUE.RA, TISSUE.AORTA, TISSUE.VEIN]) SCAT_CLASS[k] = 0;
+for (const k of [TISSUE.MYO, TISSUE.VALVE, TISSUE.PERICARDIUM]) SCAT_CLASS[k] = 1;
+for (const k of [TISSUE.PERI_LINE, TISSUE.FAT, TISSUE.VWALL]) SCAT_CLASS[k] = 3;
 function scatGauss(ix, iy, iz, salt) {
   let h = Math.imul(ix, 0x8da6b343) ^ Math.imul(iy, 0xd8163841) ^ Math.imul(iz, 0xcb1ab31f) ^ salt;
   h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
@@ -121,6 +206,12 @@ const ALPHA = {
 const ALPHA_TGC = 0.38;
 // how far past the displayed depth a beam is followed for the pleura alone (cm)
 const PLEURA_BEYOND = 2.0;
+// pleural-line shaping across beams (_marchArtifacts): a step between neighbouring
+// beams that ends a segment (cm), the lateral Gaussian of the local linear fit
+// (cm), and the largest second difference of the per-beam depth (cm per beam)
+const PLEURA_JUMP = 0.5, PLEURA_SMOOTH = 0.8, PLEURA_D2 = 0.06;
+// frame budget of the Auto sampler (ms): a 30 Hz live loop
+const AUTO_BUDGET_MS = 33;
 
 // Characteristic acoustic impedance of each tissue class (MRayl; blood 1.61,
 // myocardium ~1.68, fat ~1.38, dense fibrous tissue ~1.8), used for the specular
@@ -169,6 +260,10 @@ for (const f of Object.values(FLOW)) {
   const m = FLOW_POOLS[f] != null ? FLOW_POOLS[f] : ANY_POOL;
   for (let k = 0; k < 16; k++) if (m & (1 << k)) POOL_FLOWS[k] |= 1 << f;
 }
+// bodyClassify's echo value of the fossa ovalis membrane (VWALL with an echo
+// below this; every other vessel wall is 0.3-0.55), and the membrane's acoustic
+// impedance (dense collagen, as the parietal pericardium)
+const FOSSA_ECHO = 0.2, Z_FOSSA = 1.85, FOSSA_GAIN = 1.6, FOSSA_R = 0.07; // FOSSA_R: the membrane's interface reflection (the smoothed step's peak)
 const Z_OF = {
   [TISSUE.OUTSIDE]: 1.62, [TISSUE.MYO]: 1.68, [TISSUE.LV]: 1.61, [TISSUE.RV]: 1.61,
   [TISSUE.LA]: 1.61, [TISSUE.RA]: 1.61, [TISSUE.AORTA]: 1.61, [TISSUE.VALVE]: 1.72,
@@ -714,6 +809,9 @@ export class EchoView {
     this._depth = new Float32Array(SW * SH);  // cm depth per pixel (0 outside fan)
     this._abin = new Float32Array(SW * SH);   // artifact beam position per pixel (fractional bin)
     this._kind = new Uint8Array(SW * SH);     // tissue kind per pixel (TISSUE.*)
+    this._calcB = new Uint8Array(SW * SH);    // valve calcification per pixel (0, 1 calcified, 2 calcific-AS nodule; 3 the fossa ovalis membrane)
+    this._scls = new Uint8Array(SW * SH);     // scatterer population per pixel (see render: setScat)
+    this._w2 = new Float32Array(SW * SH);     // squared backscatter amplitude (the speckle's expected power)
     this._zimp = new Float32Array(SW * SH);   // acoustic impedance per pixel (MRayl), for specular echoes
     this._zsm = new Float32Array(SW * SH);    // its smoothed copy (interface orientation)
     this._ztmp = new Float32Array(SW * SH);
@@ -733,6 +831,8 @@ export class EchoView {
     this._lungSlope = new Float32Array(this._NA);            // its d(ln depth)/d(angle): incidence
     this._lungTaper = new Float32Array(this._NA);            // fade toward the ends of the line
     this._lungGrain = new Float32Array(this._NA);            // coarse lateral granularity
+    this._lungSpec = new Float32Array(this._NA);             // specular weight (incidence, neighbour-capped)
+    this._lungAir = new Float32Array(this._NA);              // share of an air hit (fades where the lung ends)
     this._spk = new Float32Array(SW * SH);                   // fully developed speckle (post-PSF)
     this._sI = new Float32Array(SW * SH);                    // scatterer field, in-phase
     this._sQ = new Float32Array(SW * SH);                    // ... and quadrature
@@ -857,8 +957,6 @@ export class EchoView {
     const pxPerCm = sectorPxPerCm(this.depthCm, this.sectorHalf);
     const half = this.sectorHalf;
     const P = probe.pos;
-    // subtle live speckle shimmer: rotate the noise lookup slowly over time
-    const shim = ((shimmer || 0) * 7) | 0;
     let peakSpeed = 0, peakFlow = FLOW.NONE;
     // world point + line-of-sight velocity of the peak-flow sample this frame,
     // used to steer the spectral (PW) gate onto the actual jet.
@@ -893,6 +991,7 @@ export class EchoView {
     const baseY = Av.lv.M[1], dMy = Av.lv.M[1] - LM.M[1];
     const rS = 2 / (1 + Av.lv.sS);
     const bloodSalt = (++this._frame) * 0x9e3779b1;
+    let anyCalc = false;       // (a calcified valve was sampled: the march checks valves in the plane)
     // Store the sampled scatterer/context of the st x st block anchored at (i,j)
     // into the reflectivity + context buffers. The B-mode grey is NOT formed here:
     // reflectivity is first PSF-convolved, then display-processed (TGC, artifacts,
@@ -900,67 +999,146 @@ export class EchoView {
     // (the fan runs 2 % past the displayed depth: SH x 0.94 px when the depth fills
     // 92 % of the height, proportionally less when a wide sector is fitted to the width)
     const rMax = this.depthCm * pxPerCm * (0.94 / 0.92);
-    const inFan = (x, y) => {
-      const dy = y - apexY;
-      if (dy <= 0) return false;
-      const dx = x - cx;
-      return Math.abs(Math.atan2(dx, dy)) <= half && dx * dx + dy * dy <= rMax * rMax;
+    // The sector mask, depth, beam angle and artefact-beam index of every pixel
+    // depend only on the depth, the sector width and the buffer: tabulated once
+    // per geometry (no per-pixel trigonometry in the sampling loop), and copied
+    // into the per-frame buffers here. Outside the fan nothing else is written.
+    const F = this._fanGeometry(cx, apexY, pxPerCm, half, rMax);
+    const fMask = F.mask, fDepth = F.depth, fTheta = F.theta;
+    const calcBuf = this._calcB;
+    maskBuf.set(fMask); depthBuf.set(fDepth); abin.set(F.abin);
+    refl.fill(0); kindBuf.fill(TISSUE.OUTSIDE); dalpha.fill(0); calcBuf.fill(0);
+    // The in-plane position of a pixel is linear in its buffer coordinates
+    // (depth x cos(theta) is the row offset, depth x sin(theta) the column offset):
+    // world = P + (y - apexY) x dir / pxPerCm + (x - cx) x lat / pxPerCm.
+    const pd = probe.dir, pl = probe.lat;
+    const rdx = pd[0] / pxPerCm, rdy = pd[1] / pxPerCm, rdz = pd[2] / pxPerCm;
+    const cdx = pl[0] / pxPerCm, cdy = pl[1] / pxPerCm, cdz = pl[2] / pxPerCm;
+    const bd = this._bd;
+    const tS0 = (typeof performance !== 'undefined' ? performance.now() : 0);
+
+    // --- scatterers (review 13) ---
+    // Three populations:
+    //  - blood (cardiac and venous): re-drawn every frame (flowing red cells
+    //    decorrelate), a nearest-cell white field;
+    //  - the heart and what moves with it (myocardium, valves, the pericardial
+    //    layers, epicardial fat, the walls of the great-artery roots and the atrial
+    //    septum): the smooth field at the tissue's MATERIAL coordinates (the
+    //    cardiac map), so its speckle is carried by the moving walls;
+    //  - everything else (chest wall, mediastinum, lung, liver and the abdominal
+    //    tissue, the descending aorta and the arch): stationary, the smooth field at
+    //    the point's position relative to the probe as the operator holds it, i.e.
+    //    world coordinates less the view's automatic landmark track. Its speckle is
+    //    a fixed pattern while the probe is held still (computed once and cached)
+    //    and moves with the anatomy when the probe is moved.
+    // The lattice is aligned with the scan plane, and the scatterer is read at the
+    // IN-PLANE point, not at the elevation-dithered classification sample: a
+    // screen-fixed dither would re-draw moving tissue's speckle at every pixel step.
+    const vwT = ALL_VIEWS[this.viewName];
+    const trk = vwT && vwT.track && G.A ? vwT.track(G.A) : null;
+    const tox = trk ? trk[0] : 0, toy = trk ? trk[1] : 0, toz = trk ? trk[2] : 0;
+    // (the in-plane cell is at most one pixel: where the pixels are finer than
+    // SCAT_CELL_CM, a shallow TEE sector, a coarser lattice would set the speckle
+    // grain instead of the PSF)
+    const cellCm = Math.min(SCAT_CELL_CM, 1 / pxPerCm);
+    const iC = 1 / cellCm, iE = 1 / SCAT_CELL_EL_CM;
+    const lux = pl[0] * iC, luy = pl[1] * iC, luz = pl[2] * iC;     // lattice axes: across the beam,
+    const lvx = pd[0] * iC, lvy = pd[1] * iC, lvz = pd[2] * iC;     // along it,
+    const lex = enx * iE, ley = eny * iE, lez = enz * iE;           // and across the plane
+    const r6 = (v) => Math.round(v * 1e6);
+    const statKey = [this._fanKey, r6(P[0] - tox), r6(P[1] - toy), r6(P[2] - toz), r6(pd[0]), r6(pd[1]), r6(pd[2]), r6(pl[0]), r6(pl[1]), r6(pl[2])].join('|');
+    if (!this._statI) { this._statI = new Float32Array(SW * SH); this._statQ = new Float32Array(SW * SH); this._statOk = new Uint8Array(SW * SH); }
+    if (this._statKey !== statKey) { this._statOk.fill(0); this._statKey = statKey; }
+    const statI = this._statI, statQ = this._statQ, statOk = this._statOk;
+    const avY = Av.valves.aortic.c[1];
+    // the scatterer population of a sample of kind k at (x, y, z): 0 blood, 1 heart, 2 stationary
+    const scatClass = (k, x, y, z) => {
+      const c = SCAT_CLASS[k];
+      if (c !== 3) return c;
+      // (the liver capsule and gastric wall below the diaphragm are not the heart's,
+      // nor the walls of the descending aorta, the arch and its branches)
+      if (diaphragmBelow(x, y, z) > 0.1) return 2;
+      if (k === TISSUE.VWALL && (y > avY + 3.5 || lumenDist(x, y, z, Av, 'DESC') < 0.6)) return 2;
+      return 1;
     };
-    const store = (i, j, e, depth, kind, mask, ab, dr, dg, db, da) => {
-      if (st === 1) {
-        const idx = j * SW + i;
-        refl[idx] = e; depthBuf[idx] = depth; kindBuf[idx] = kind;
-        maskBuf[idx] = mask; abin[idx] = ab;
-        dalpha[idx] = da;
-        if (da > 0) { const c3 = idx * 3; dcol[c3] = dr; dcol[c3 + 1] = dg; dcol[c3 + 2] = db; }
-        return;
-      }
-      // coarse sampling: the tissue label / reflectivity / colour are shared by the
-      // block, but the sector mask, depth and beam index are per pixel, so the fan
-      // keeps a smooth curved border and the TGC / PSF do not step block by block
-      for (let bj = j; bj < j + st && bj < SH; bj++) {
-        for (let bi = i; bi < i + st && bi < SW; bi++) {
-          const idx = bj * SW + bi;
-          const inside = mask && inFan(bi, bj);
-          refl[idx] = inside ? e : 0; kindBuf[idx] = inside ? kind : TISSUE.OUTSIDE;
-          maskBuf[idx] = inside ? 1 : 0;
-          if (inside) {
-            const ddx = bi - cx, ddy = bj - apexY;
-            depthBuf[idx] = Math.sqrt(ddx * ddx + ddy * ddy) / pxPerCm;
-            abin[idx] = clamp((Math.atan2(ddx, ddy) + half) * halfInv * NA - 0.5, 0, NA - 1);
-          } else { depthBuf[idx] = 0; abin[idx] = 0; }
-          dalpha[idx] = inside ? da : 0;
-          if (inside && da > 0) { const c3 = idx * 3; dcol[c3] = dr; dcol[c3 + 1] = dg; dcol[c3 + 2] = db; }
+    // The scatterer of pixel q at its in-plane position (x, y, z), weighted by the
+    // sample's backscatter amplitude e (each scatterer's echo is as strong as the
+    // tissue that holds it, so blood beside a wall adds almost nothing to the wall's
+    // speckle); (sx, sy, sz): the swinging heart's displacement at the block's
+    // sample. scls records the population for the speckle normalisation in
+    // _psfBlur: 0 blood, 1 ventricular (the map scales the lattice), 2 stationary,
+    // 3 the rest of the heart.
+    const scls = this._scls;
+    // (blood, re-drawn every frame, is read at the elevation-dithered sample, eo
+    // across the plane, as before: its cells are then independent between
+    // neighbouring pixels even where a pixel is smaller than a cell, as the white-
+    // field speckle normalisation assumes)
+    const setScat = (q, c, x, y, z, sx, sy, sz, e, eo) => {
+      if (c === 0) {
+        const ix = Math.floor((x + enx * eo) * SCAT_CELL), iy = Math.floor((y + eny * eo) * SCAT_CELL), iz = Math.floor((z + enz * eo) * SCAT_CELL);
+        sI[q] = e * scatGauss(ix, iy, iz, bloodSalt); sQ[q] = e * scatGauss(ix, iy, iz, bloodSalt ^ 0x5bd1e995);
+        scls[q] = 0;
+      } else if (c === 1) {
+        let mx = x + sx, my = y + sy, mz = z + sz;
+        if (my < baseY + 0.3) { my = apxY + (my - apxY) * lsyInv; mx *= rS; mz *= rS; scls[q] = 1; }
+        else { my -= dMy; scls[q] = 3; }
+        // (the seed is arbitrary, like every speckle seed: it picks one realisation.
+        // Image measures of thin structures read through the speckle are noisy, the
+        // MS AML body / tip thickness ratio on the image above all: 0.54-0.76 over
+        // the blood seeds on review 13's build, 0.58-0.89 over heart seeds here, with
+        // the same mean cross-profile)
+        sI[q] = e * scatSmooth(mx * lux + my * luy + mz * luz, mx * lvx + my * lvy + mz * lvz, mx * lex + my * ley + mz * lez, 0x9b05688c);
+        sQ[q] = e * SCAT_Q[0];
+      } else {
+        if (!statOk[q]) {
+          const mx = x - tox, my = y - toy, mz = z - toz;
+          statI[q] = scatSmooth(mx * lux + my * luy + mz * luz, mx * lvx + my * lvy + mz * lvz, mx * lex + my * ley + mz * lez, 0x1b873593);
+          statQ[q] = SCAT_Q[0]; statOk[q] = 1;
         }
+        sI[q] = e * statI[q]; sQ[q] = e * statQ[q];
+        scls[q] = 2;
       }
     };
+    // the lattice displacement (in cells: across, along and through the plane) of one
+    // pixel step across (dx) and down (dy) the image: the same for every population
+    // but the ventricles, whose map stretches the lattice
+    {
+      const p0 = 1 / (pxPerCm * cellCm);
+      const lat = (vx, vy, vz) => [(vx * pl[0] + vy * pl[1] + vz * pl[2]) * p0, (vx * pd[0] + vy * pd[1] + vz * pd[2]) * p0,
+        (vx * enx + vy * eny + vz * enz) * p0 * cellCm / SCAT_CELL_EL_CM];
+      this._scatStep = {
+        flat: { dx: [p0, 0, 0], dy: [0, p0, 0] },
+        vent: { dx: lat(rS * pl[0], lsyInv * pl[1], rS * pl[2]), dy: lat(rS * pd[0], lsyInv * pd[1], rS * pd[2]) },
+      };
+    }
 
     // bj/bi are SAMPLING-BLOCK indices, carried incrementally so the elevation
     // dither can be looked up without a per-sample division in the hot loop.
     for (let j = 0, bj = 0; j < SH; j += st, bj++) {
       for (let i = 0, bi = 0; i < SW; i += st, bi++) {
         // sample at the block anchor, or (coarse sampling, block straddling the
-        // fan border) at its centre-most pixel inside the fan
+        // fan border) at its first pixel inside the fan
         let sx = i, sy = j;
-        if (st > 1 && !inFan(sx, sy)) {
+        if (!fMask[j * SW + i]) {
+          if (st === 1) continue;
           let found = false;
           for (let bj2 = j; bj2 < j + st && bj2 < SH && !found; bj2++) {
-            for (let bi2 = i; bi2 < i + st && bi2 < SW; bi2++) if (inFan(bi2, bj2)) { sx = bi2; sy = bj2; found = true; break; }
+            for (let bi2 = i; bi2 < i + st && bi2 < SW; bi2++) if (fMask[bj2 * SW + bi2]) { sx = bi2; sy = bj2; found = true; break; }
           }
+          if (!found) continue;
         }
+        const sIdx = sy * SW + sx;
         const dx = sx - cx;
         const dy = sy - apexY;
-        const rpix = Math.hypot(dx, dy);
-        const theta = Math.atan2(dx, dy);
-        if (Math.abs(theta) > half || dy <= 0 || rpix > rMax) {
-          store(i, j, 0, 0, TISSUE.OUTSIDE, 0, 0, 0, 0, 0, 0);
-          continue;
-        }
-        const depth = rpix / pxPerCm; // cm along the beam
-        const bd = this.beamDir(probe, theta);
-        let wx = P[0] + depth * bd[0];
-        let wy = P[1] + depth * bd[1];
-        let wz = P[2] + depth * bd[2];
+        const theta = fTheta[sIdx];
+        const depth = fDepth[sIdx]; // cm along the beam
+        const rInv = 1 / (depth * pxPerCm);
+        bd[0] = (dy * pd[0] + dx * pl[0]) * rInv;
+        bd[1] = (dy * pd[1] + dx * pl[1]) * rInv;
+        bd[2] = (dy * pd[2] + dx * pl[2]) * rInv;
+        let wx = P[0] + dy * rdx + dx * cdx;
+        let wy = P[1] + dy * rdy + dx * cdy;
+        let wz = P[2] + dy * rdz + dx * cdz;
 
         // --- elevational slice thickness (partial-volume averaging) ------------
         // A scan plane is not a mathematical surface: the beam has a finite
@@ -998,33 +1176,29 @@ export class EchoView {
           const da = (wx - va[0]) ** 2 + (wy - va[1]) ** 2 + (wz - va[2]) ** 2;
           const dp = (wx - vp[0]) ** 2 + (wy - vp[1]) ** 2 + (wz - vp[2]) ** 2;
           if (da < THIN_GUARD_R2 || dp < THIN_GUARD_R2) {
-            const pd = probe.dir, pl = probe.lat;
             for (let q = 1; q < st; q++) {
+              if (sx + q >= SW || sy + q >= SH || !fMask[(sy + q) * SW + sx + q]) continue;
               const ddx = sx + q - cx, ddy = sy + q - apexY;
-              const th2 = Math.atan2(ddx, ddy), r2 = Math.sqrt(ddx * ddx + ddy * ddy);
-              if (Math.abs(th2) > half || r2 > rMax) continue;
-              const d2 = r2 / pxPerCm, c2 = Math.cos(th2), s2 = Math.sin(th2);
-              const v2 = valveAt(P[0] + d2 * (c2 * pd[0] + s2 * pl[0]) + enx * eOff, P[1] + d2 * (c2 * pd[1] + s2 * pl[1]) + eny * eOff,
-                P[2] + d2 * (c2 * pd[2] + s2 * pl[2]) + enz * eOff, G, path);
+              const v2 = valveAt(P[0] + ddy * rdx + ddx * cdx + enx * eOff, P[1] + ddy * rdy + ddx * cdy + eny * eOff,
+                P[2] + ddy * rdz + ddx * cdz + enz * eOff, G, path);
               if (v2) { t = v2; break; }
             }
           }
         }
         const tissue = t.echo; // capture before velocityAt reuses singletons
         const kind = t.tissue;
+        // (calcB also flags the fossa ovalis membrane, 3: see FOSSA_ECHO)
+        const tCalc = kind === TISSUE.VALVE ? (t.calc | 0) : kind === TISSUE.VWALL && tissue < FOSSA_ECHO ? 3 : 0;
+        if (tCalc && tCalc < 3) anyCalc = true;
 
-        // scatterers at this sample's material coordinates
-        let mx = wx, my = wy, mz = wz, salt = 0;
-        // (a swinging heart carries its scatterers: the point of the heart drawn
-        // here, classify's displacement)
-        if (G.swing) { mx += SWING_LAST.dx; my += SWING_LAST.dy; mz += SWING_LAST.dz; }
+        // the scatterer population of this sample (blood / heart / stationary), and
+        // (a swinging heart carries its scatterers) classify's displacement of the
+        // heart drawn here
         const isBloodK = kind === TISSUE.LV || kind === TISSUE.RV || kind === TISSUE.LA ||
                          kind === TISSUE.RA || kind === TISSUE.AORTA;
-        if (isBloodK) salt = bloodSalt;
-        else if (my < baseY + 0.3) { my = apxY + (my - apxY) * lsyInv; mx *= rS; mz *= rS; }
-        else my = my - dMy;
-        const ix = Math.floor(mx * SCAT_CELL), iy = Math.floor(my * SCAT_CELL), iz = Math.floor(mz * SCAT_CELL);
-        const gI = scatGauss(ix, iy, iz, salt), gQ = scatGauss(ix, iy, iz, salt ^ 0x5bd1e995);
+        const wx0 = wx - enx * eOff, wy0 = wy - eny * eOff, wz0 = wz - enz * eOff;   // (in the plane)
+        const sCls = scatClass(kind, wx0, wy0, wz0);
+        const swx = G.swing ? SWING_LAST.dx : 0, swy = G.swing ? SWING_LAST.dy : 0, swz = G.swing ? SWING_LAST.dz : 0;
 
         // --- B-mode grey from echogenicity, speckle & depth gain ---
         // Correlated speckle sampled at a depth-dependent scale so the grain
@@ -1037,12 +1211,13 @@ export class EchoView {
         const dOff = (depth * 11.0) | 0;
         const si = (((i / sc) | 0) + dOff) % SW;
         const sj = (((j / sc) | 0) + dOff * 3) % SH;
-        const n = this.noise[((sj * SW + si) + shim) % this.noise.length];
-        const nn = this.noise[((sj * SW + ((si + 37) % SW)) + shim) % this.noise.length];
+        // (screen-fixed: the body wall lies under the transducer and does not move)
+        const n = this.noise[(sj * SW + si) % this.noise.length];
+        const nn = this.noise[(sj * SW + ((si + 37) % SW)) % this.noise.length];
         // Mean backscatter AMPLITUDE of the sampled tissue (see DB). No speckle
         // here: fully developed speckle multiplies the field AFTER the PSF, as
         // the interference of sub-resolution scatterers does on a real scanner.
-        const calc = t.calc >= 1;
+        const calc = tCalc >= 1;
         let e;
         if (kind === TISSUE.MYO) {
           e = AMP.myo * Math.pow(10, 0.6 * (tissue - 0.55)); // papillaries/crista a touch brighter
@@ -1096,7 +1271,7 @@ export class EchoView {
         else if (kind === TISSUE.PERI_LINE) e = AMP.peri * Math.pow(10, 0.5 * (tissue - 0.3)); // pericardium / Glisson
         else if (kind === TISSUE.LIVER) e = AMP.liver;
         else if (kind === TISSUE.FAT) e = AMP.fat;
-        else if (kind === TISSUE.VWALL) e = AMP.vwall;
+        else if (kind === TISSUE.VWALL) e = tCalc === 3 ? AMP.fossa : AMP.vwall;
         else if (kind === TISSUE.VEIN) e = AMP.vein;
         else if (kind === TISSUE.LUNG) e = AMP.lung;
         else {
@@ -1188,17 +1363,21 @@ export class EchoView {
                   // per-cell variance estimate: noisy, as a scanner's is
                   vr = clamp(vr * (0.75 + 0.5 * hash01(cx0 * 73856093 ^ cy0 * 19349663, cz0 ^ bloodSalt)), 0, 1);
                 } else {
-                  // Laminar flow is not a flat fill either: each ~2 mm colour cell
-                  // holds an autocorrelation ESTIMATE of the mean velocity from a
-                  // few pulses, so it scatters about the true value, re-drawn every
-                  // frame: a mottled column whose mean is still the flow's velocity.
-                  // The estimator's spread has a part set by the ensemble length and
-                  // the signal-to-noise ratio (a fraction of the Nyquist limit,
-                  // LAMINAR_FLOOR, whatever the speed: slow venous and inflow columns
-                  // mottle as visibly as fast ones) and a part that grows with the
-                  // spectral width, i.e. with the velocity (LAMINAR_MOTTLE).
-                  const jc = 5, cx0 = Math.floor(wx * jc), cy0 = Math.floor(wy * jc), cz0 = Math.floor(wz * jc);
-                  const dv = clamp(scatGauss(cx0, cy0, cz0, bloodSalt ^ 0x51ed270b), -2, 2) * (LAMINAR_MOTTLE * alos + LAMINAR_FLOOR * nyqEff);
+                  // Laminar flow is not a perfectly flat fill either: each ~2 mm colour
+                  // cell holds an autocorrelation ESTIMATE of the mean velocity from a
+                  // few pulses, re-drawn every frame. After the scanner's spatial
+                  // filtering a laminar estimate scatters by only a few per cent of
+                  // the Nyquist limit: a part set by the ensemble length and the
+                  // signal-to-noise ratio (LAMINAR_FLOOR, a fraction of the Nyquist
+                  // limit) and a part that grows with the spectral width, i.e. with
+                  // the velocity (LAMINAR_MOTTLE). So a laminar stream that exceeds
+                  // the limit aliases as ONE coherent island bounded by a smooth
+                  // isovelocity contour (bright yellow straight to bright cyan), not
+                  // as a mosaic: a mosaic is the variance branch above (turbulence).
+                  // (The noise is a smooth field over ~2 mm cells, interpolated, so it
+                  // shows no square tiles, and it is read at the in-plane point: the
+                  // elevation dither would checkerboard it.)
+                  const dv = clamp(scatSmooth(wx0 * 5, wy0 * 5, wz0 * 5, bloodSalt ^ 0x51ed270b), -2, 2) * (LAMINAR_MOTTLE * alos + LAMINAR_FLOOR * nyqEff);
                   // (the estimate keeps the flow's sign: noise does not flip a cell,
                   // nor does it wrap a cell that the flow itself does not alias)
                   const lim = alos < 0.97 * nyqEff ? 0.97 * nyqEff : 1e9;
@@ -1213,31 +1392,26 @@ export class EchoView {
           }
         }
 
-        const ab = clamp((theta + half) * halfInv * NA - 0.5, 0, NA - 1);
-        store(i, j, e, depth, kind, 1, ab, dR, dG, dB, dA);
-        if (st === 1) { const q = j * SW + i; sI[q] = gI; sQ[q] = gQ; }
-        else {
-          // coarse sampling: the label is shared by the block, but every pixel
-          // draws its OWN scatterers at its own material position. A block-constant
-          // scatterer field would read as blotchy 3 px speckle and, being spatially
-          // correlated, would leave the speckle envelope several dB too bright after
-          // the PSF (whose normalisation assumes an uncorrelated field).
+        if (st === 1) {
+          refl[sIdx] = e; kindBuf[sIdx] = kind; calcBuf[sIdx] = tCalc; dalpha[sIdx] = dA;
+          if (dA > 0) { const c3 = sIdx * 3; dcol[c3] = dR; dcol[c3 + 1] = dG; dcol[c3 + 2] = dB; }
+          setScat(sIdx, sCls, wx0, wy0, wz0, swx, swy, swz, e, eOff);
+        } else {
+          // coarse sampling: the tissue label / reflectivity / colour are shared by
+          // the block (the sector mask, depth and beam index stay per pixel, so the
+          // fan keeps a smooth curved border and the TGC / PSF do not step block by
+          // block), but every pixel draws its OWN scatterers at its own position.
+          // A block-constant scatterer field would read as blotchy 3 px speckle and,
+          // being spatially correlated, would leave the speckle envelope several dB
+          // too bright after the PSF (whose normalisation assumes an uncorrelated field).
           for (let bj2 = j; bj2 < j + st && bj2 < SH; bj2++) {
             for (let bi2 = i; bi2 < i + st && bi2 < SW; bi2++) {
               const q = bj2 * SW + bi2;
-              if (!maskBuf[q]) continue;
+              if (!fMask[q]) continue;
+              refl[q] = e; kindBuf[q] = kind; calcBuf[q] = tCalc; dalpha[q] = dA;
+              if (dA > 0) { const c3 = q * 3; dcol[c3] = dR; dcol[c3 + 1] = dG; dcol[c3 + 2] = dB; }
               const pdx = bi2 - cx, pdy = bj2 - apexY;
-              const pd = Math.sqrt(pdx * pdx + pdy * pdy) / pxPerCm, pth = Math.atan2(pdx, pdy);
-              const pc = Math.cos(pth), ps = Math.sin(pth);
-              let px = P[0] + pd * (pc * probe.dir[0] + ps * probe.lat[0]) + enx * eOff;
-              let py = P[1] + pd * (pc * probe.dir[1] + ps * probe.lat[1]) + eny * eOff;
-              let pz = P[2] + pd * (pc * probe.dir[2] + ps * probe.lat[2]) + enz * eOff;
-              if (!isBloodK) {
-                if (py < baseY + 0.3) { py = apxY + (py - apxY) * lsyInv; px *= rS; pz *= rS; }
-                else py -= dMy;
-              }
-              const jx = Math.floor(px * SCAT_CELL), jy = Math.floor(py * SCAT_CELL), jz = Math.floor(pz * SCAT_CELL);
-              sI[q] = scatGauss(jx, jy, jz, salt); sQ[q] = scatGauss(jx, jy, jz, salt ^ 0x5bd1e995);
+              setScat(q, sCls, P[0] + pdy * rdx + pdx * cdx, P[1] + pdy * rdy + pdx * cdy, P[2] + pdy * rdz + pdx * cdz, swx, swy, swz, e, eOff);
             }
           }
         }
@@ -1261,11 +1435,24 @@ export class EchoView {
       jet: pkTurb || peakSpeed > 1.8 || cwPeak > 0, // genuine jet: turbulent core, or clearly above inflow velocities
     } : null;
 
+    this._anyCalc = anyCalc;
     // --- image formation: acoustic artifacts, PSF convolution, composite -------
+    // (per-stage wall time, for the Auto sampler and metrics.stageMs)
+    const now = () => (typeof performance !== 'undefined' ? performance.now() : 0);
+    const tS1 = now();
+    // the fossa ovalis membrane's normal in the image plane (lateral, axial): its
+    // interface echo takes the incidence from the anatomy, not from the pixel
+    // staircase of a 1-2 px membrane, whose local gradient is noise
+    const iasN = G.A && G.A.ias ? G.A.ias.n : null;
+    this._fossaN = iasN ? [iasN[0] * pl[0] + iasN[1] * pl[1] + iasN[2] * pl[2], iasN[0] * pd[0] + iasN[1] * pd[1] + iasN[2] * pd[2]] : null;
     if (this.specular) this._specular(cx, apexY);  // interface echoes: impedance steps facing the beam
+    const tS2 = now();
     this._marchArtifacts(G, path, probe, half);   // shadowing / enhancement (polar)
+    const tS3 = now();
     this._psfBlur();                               // depth/frequency separable PSF
+    const tS4 = now();
     this._composite(data, cx, apexY, pxPerCm, half); // TGC + artifacts + log-compress + Doppler + gCNR
+    const tS5 = now();
 
     this.bctx.putImageData(this.img, 0, 0);
 
@@ -1292,13 +1479,18 @@ export class EchoView {
     this._dopplerOverlay(ctx, geo);
     if (this.showLabels) this._labels(ctx, geo, G, path, probe);
     this._computeMetrics(G, path, peakSpeed, peakFlow);
+    const tS6 = now();
     this._spectral(G, path, probe);
 
     // Budget the whole image pipeline, including artifacts, PSF, compositing,
     // labels and metrics. Sampling alone understated latency substantially.
     const tNow = performance.now();
     const ms = tNow - t0;
-    this._emaMs = this._emaMs ? this._emaMs * 0.85 + ms * 0.15 : ms;
+    const r1 = (v) => Math.round(v * 10) / 10;
+    this.metrics.stageMs = {
+      sample: r1(tS1 - tS0), specular: r1(tS2 - tS1), march: r1(tS3 - tS2), psf: r1(tS4 - tS3),
+      composite: r1(tS5 - tS4), overlays: r1(tS6 - tS5), spectral: r1(tNow - tS6), total: r1(ms), stride: st,
+    };
     if (this._lastFrameT) {
       const iv = tNow - this._lastFrameT;
       if (iv > 0 && iv < 1000) this._emaFrameMs = this._emaFrameMs
@@ -1306,24 +1498,89 @@ export class EchoView {
     }
     this._lastFrameT = tNow;
     this.metrics.fps = this._emaFrameMs ? 1000 / this._emaFrameMs : null;
+    this._autoStride(ms, tS1 - tS0);
+  }
+
+  // Auto sampler. Only the sampling loop scales with the sampling density (about
+  // 1 / stride^2); the specular pass, artefact march, PSF, compositing, overlays
+  // and the spectral trace cost the same at every stride. Both parts are tracked
+  // (EMAs), and the cost of the next finer stride is PROJECTED from the measured
+  // split: fixed + sampling x (stride / (stride - 1))^2. The sampler steps coarser
+  // when the measured frame exceeds the budget, and finer only after 30 frames in
+  // which the projection fits under 85 % of it. A finer stride that had to be
+  // abandoned again soon after is retried only after twice as long each time, so
+  // a projection that is a little optimistic cannot make it oscillate.
+  _autoStride(ms, sampMs) {
+    const k = 0.15;
+    this._emaMs = this._emaMs ? this._emaMs * (1 - k) + ms * k : ms;
+    this._emaSampMs = this._emaSampMs ? this._emaSampMs * (1 - k) + sampMs * k : sampMs;
+    this._autoFrames = (this._autoFrames || 0) + 1;
     if (this._pinStride) {
       this._stride = this._pinStride;
       this._qualityHeadroom = 0;
-    } else if (this._emaMs > 26 && this._stride < 3) {
-      this._stride++;
-      this._emaMs = 0;
+      return;
+    }
+    const st = this._stride;
+    const reseed = (to) => {
+      // carry the measured split over to the new stride instead of restarting the EMAs
+      const fixed = Math.max(0, this._emaMs - this._emaSampMs);
+      this._emaSampMs *= (st / to) ** 2;
+      this._emaMs = fixed + this._emaSampMs;
+      this._stride = to;
       this._qualityHeadroom = 0;
-    } else {
-      // Finer sampling costs roughly the square of its density. Require stable
-      // headroom at the projected finer resolution, avoiding 1↔2 oscillation.
-      const finerCost = this._stride > 1 ? this._emaMs * (this._stride / (this._stride - 1)) ** 2 : Infinity;
-      this._qualityHeadroom = finerCost < 22 ? this._qualityHeadroom + 1 : 0;
-      if (this._qualityHeadroom >= 30) {
-        this._stride--;
-        this._emaMs = 0;
-        this._qualityHeadroom = 0;
+      this._autoFrames = 0;
+    };
+    if (this._emaMs > AUTO_BUDGET_MS && st < 3 && this._autoFrames >= 4) {
+      // abandoning a stride shortly after stepping down to it: back off longer next time
+      if (this._lastFinerAt != null && this._autoFrames < 60) this._finerWait = Math.min(960, (this._finerWait || 30) * 2);
+      this._lastFinerAt = null;
+      reseed(st + 1);
+    } else if (st > 1) {
+      const fixed = Math.max(0, this._emaMs - this._emaSampMs);
+      const finer = fixed + this._emaSampMs * (st / (st - 1)) ** 2;
+      this._qualityHeadroom = finer < 0.85 * AUTO_BUDGET_MS ? this._qualityHeadroom + 1 : 0;
+      if (this._qualityHeadroom >= (this._finerWait || 30)) {
+        this._lastFinerAt = st - 1;
+        reseed(st - 1);
       }
     }
+  }
+
+  // Per-pixel fan geometry (sector mask, depth in cm, beam angle, artefact-beam
+  // index), cached for the current depth / sector width; and for the artefact
+  // march the nearest buffer pixel of every (beam, depth) sample (-1 outside).
+  _fanGeometry(cx, apexY, pxPerCm, half, rMax) {
+    const NA = this._NA, NS = this._NS;
+    const key = `${pxPerCm}|${half}|${rMax}|${NA}|${NS}|${this.depthCm}`;
+    if (this._fanKey === key) return this._fan;
+    const n = SW * SH;
+    const F = this._fan || (this._fan = { mask: new Uint8Array(n), depth: new Float32Array(n), theta: new Float32Array(n), abin: new Float32Array(n), mIdx: new Int32Array(NA * NS) });
+    const halfInv = 1 / (2 * half), r2Max = rMax * rMax;
+    for (let j = 0; j < SH; j++) {
+      const dy = j - apexY;
+      for (let i = 0; i < SW; i++) {
+        const idx = j * SW + i, dx = i - cx;
+        const th = Math.atan2(dx, dy);
+        const inside = dy > 0 && Math.abs(th) <= half && dx * dx + dy * dy <= r2Max;
+        F.mask[idx] = inside ? 1 : 0;
+        F.depth[idx] = inside ? Math.sqrt(dx * dx + dy * dy) / pxPerCm : 0;
+        F.theta[idx] = inside ? th : 0;
+        F.abin[idx] = inside ? clamp((th + half) * halfInv * NA - 0.5, 0, NA - 1) : 0;
+      }
+    }
+    if (F.mIdx.length !== NA * NS) F.mIdx = new Int32Array(NA * NS);
+    const dStep = this.depthCm / NS;
+    for (let a = 0; a < NA; a++) {
+      const th = -half + (a + 0.5) / NA * 2 * half, sn = Math.sin(th), cs = Math.cos(th);
+      for (let s = 0; s < NS; s++) {
+        const r = (s + 0.5) * dStep * pxPerCm;
+        const x = Math.round(cx + sn * r), y = Math.round(apexY + cs * r);
+        const q = y * SW + x;
+        F.mIdx[a * NS + s] = x >= 0 && x < SW && y >= 0 && y < SH && F.mask[q] ? q : -1;
+      }
+    }
+    this._fanKey = key;
+    return F;
   }
 
   // Specular (interface) reflection. Tissue scatters DIFFUSELY (speckle, set per
@@ -1349,7 +1606,8 @@ export class EchoView {
     // fluid beside it at coarse sampling
     if (!this._specAdd) this._specAdd = new Float32Array(n);
     const refl = this._specAdd; refl.fill(0); this._specPending = true;
-    for (let i = 0; i < n; i++) Z[i] = Z_OF[kind[i]] || 1.45;
+    const calcB = this._calcB;
+    for (let i = 0; i < n; i++) Z[i] = kind[i] === TISSUE.VWALL && calcB[i] === 3 ? Z_FOSSA : Z_OF[kind[i]] || 1.45;
     const h = Math.max(1, this._stride);
     const Zs = this._zsm, T = this._ztmp;
     for (let j = 0; j < SH; j++) {                       // [1,2,1]/4 at spacing h, x then y
@@ -1364,6 +1622,8 @@ export class EchoView {
       for (let i = 0; i < SW; i++) Zs[o + i] = 0.25 * (T[u + i] + 2 * T[o + i] + T[d + i]);
     }
     const GAIN = 0.6, K = 4 / 3;                         // K: peak of the smoothed step
+    let fN = this._fossaN;
+    if (fN) { const l = Math.hypot(fN[0], fN[1]); fN = l > 1e-6 ? [fN[0] / l, fN[1] / l] : null; }
     for (let j = h; j < SH - h; j++) {
       const dy = j - apexY;
       if (dy <= 0) continue;
@@ -1390,7 +1650,18 @@ export class EchoView {
         const peri = kind[idx] === pk || kind[idx - h] === pk || kind[idx + h] === pk ||
           kind[idx - h * SW] === pk || kind[idx + h * SW] === pk;
         const c8 = c4 * c4;
-        let lobe = peri ? PERI_GAIN * c8 * c8 : GAIN * c8;
+        // the fossa ovalis membrane is thin and smooth on both faces: a broader
+        // lobe (cos^4) on the anatomical septal normal (_fossaN), so it still
+        // shows at the 30-40 deg the subcostal and bicaval beams meet it, while
+        // the apical beam, running along it (~78 deg), gets nothing - the apical
+        // 'drop-out' of the fossa
+        const fos = fN && calcB[idx] === 3 && kind[idx] === TISSUE.VWALL;
+        let lobe;
+        if (fos) {
+          const cf = Math.abs(fN[0] * dx + fN[1] * dy) / r, cf2 = cf * cf;
+          // (and a membrane's reflection coefficient, not the local staircase's)
+          lobe = FOSSA_GAIN * cf2 * cf2 * FOSSA_R / (R + 1e-6);
+        } else lobe = peri ? PERI_GAIN * c8 * c8 : GAIN * c8;
         // the interface echo belongs to the boundary, not the lumen: the smoothed
         // step spans +-2h px, so (at coarse sampling especially) it would otherwise
         // spill a grey haze several px into a blood pool or effusion. Keep it on
@@ -1422,6 +1693,14 @@ export class EchoView {
     // on the way back, so its far field is softer: the penetration trade-off.
     const f = this.freqMHz, fAtt = this.harmonic ? f * 1.5 : f;
     const kAtt = 2 * fAtt * dStep, kTgc = 2 * f * ALPHA_TGC;
+    // The tissue kind (and valve calcification) of each march sample is read from
+    // what the sampling loop has just classified at the nearest buffer pixel
+    // (this._fan.mIdx); classify() runs only where the buffer cannot answer: a
+    // sample outside the sampled fan, the in-plane pleural surface (whose depth is
+    // refined by bisection, and must not inherit the elevation dither of the
+    // buffer's labels) and the pleura followed past the displayed depth.
+    const mIdx = this._fan.mIdx, kindB = this._kind, calcB = this._calcB, anyCalcF = this._anyCalc;
+    const inPlane = (d, bx, by, bz) => classify(P[0] + d * bx, P[1] + d * by, P[2] + d * bz, G, path).tissue;
     for (let a = 0; a < NA; a++) {
       const theta = -half + (a + 0.5) / NA * 2 * half;
       const bd = this.beamDir(probe, theta);
@@ -1434,34 +1713,53 @@ export class EchoView {
       let runStart = -1e9, runLen = 0, runPeri = false;   // that fluid run: start, length, effusion?
       lungD[a] = 1e9;
       vEnd[a] = -1;
+      let lungScan = 0;      // (samples already searched in the plane for the pleura)
       const base = a * NS;
       for (let s = 0; s < NS; s++) {
         const depth = (s + 0.5) * dStep;
-        const t = classify(P[0] + depth * bx, P[1] + depth * by, P[2] + depth * bz, G, path);
-        const kind = t.tissue;
+        const q = mIdx[base + s];
+        let kind, tc;
+        if (q >= 0) {
+          kind = kindB[q]; tc = calcB[q];
+          // a calcified valve's shadow is cast beam by beam: near a valve the
+          // dithered label is replaced by the in-plane one, as the march always took
+          if (anyCalcF && (kind === TISSUE.VALVE || kindB[q - 1] === TISSUE.VALVE || kindB[q + 1] === TISSUE.VALVE ||
+              kindB[q - SW] === TISSUE.VALVE || kindB[q + SW] === TISSUE.VALVE || kindB[q - SW - 1] === TISSUE.VALVE ||
+              kindB[q - SW + 1] === TISSUE.VALVE || kindB[q + SW - 1] === TISSUE.VALVE || kindB[q + SW + 1] === TISSUE.VALVE)) {
+            const t = classify(P[0] + depth * bx, P[1] + depth * by, P[2] + depth * bz, G, path);
+            kind = t.tissue; tc = kind === TISSUE.VALVE ? (t.calc | 0) : 0;
+          }
+        } else { const t = classify(P[0] + depth * bx, P[1] + depth * by, P[2] + depth * bz, G, path); kind = t.tissue; tc = kind === TISSUE.VALVE ? (t.calc | 0) : 0; }
         // strong reflector: calcified valve (AS/MS) casts a distal shadow
         // (calc 2: a dense calcium nodule of calcific AS — its leading echo stays
         // bright, and everything beyond it lies in a deeper shadow)
         if (kind === TISSUE.VALVE) vEnd[a] = s;
-        if (kind === TISSUE.VALVE && t.calc === 2) { shN *= Math.exp(-CALC_NODULE_ATT * dStep); anyNod = true; }
+        if (kind === TISSUE.VALVE && tc === 2) { shN *= Math.exp(-CALC_NODULE_ATT * dStep); anyNod = true; }
         else {
           shNod *= shN; shN = 1;
-          if (kind === TISSUE.VALVE && t.calc === 1) sh *= Math.exp(-2.4 * dStep);
+          if (kind === TISSUE.VALVE && tc === 1) sh *= Math.exp(-2.4 * dStep);
         }
         if (sh < 0.16) sh = 0.16; // shadow, not pure black
         // (the chest wall's near field is not lung, and a pleural surface must be a
-        // real air interface: the lung continues at least 0.4 cm deeper)
-        if (kind === TISSUE.LUNG && lungD[a] > 1e8 && depth > this.nearFieldCm &&
-            classify(P[0] + (depth + 0.4) * bx, P[1] + (depth + 0.4) * by, P[2] + (depth + 0.4) * bz, G, path).tissue === TISSUE.LUNG) {
-          // refine the pleural depth by bisection so the pleural line and its
-          // A-line reverberations stay smooth across beams (no depth staircase)
-          let lo = depth - dStep, hi = depth;
-          for (let it = 0; it < 5; it++) {
-            const mid = 0.5 * (lo + hi);
-            const tm = classify(P[0] + mid * bx, P[1] + mid * by, P[2] + mid * bz, G, path);
-            if (tm.tissue === TISSUE.LUNG) hi = mid; else lo = mid;
+        // real air interface: the lung continues at least 0.4 cm deeper). The
+        // buffer's label is only a hint (its elevation dither can find the surface
+        // a little early or late): the surface is searched for in the plane itself,
+        // from four samples shallower.
+        if (kind === TISSUE.LUNG && lungD[a] > 1e8 && depth > this.nearFieldCm && s >= lungScan) {
+          for (let s2 = Math.max(0, s - 4), s3 = Math.min(NS - 1, s + 4); s2 <= s3; s2++) {
+            const d2 = (s2 + 0.5) * dStep;
+            if (d2 <= this.nearFieldCm || inPlane(d2, bx, by, bz) !== TISSUE.LUNG || inPlane(d2 + 0.4, bx, by, bz) !== TISSUE.LUNG) continue;
+            // refine the pleural depth by bisection so the pleural line and its
+            // A-line reverberations stay smooth across beams (no depth staircase)
+            let lo = d2 - dStep, hi = d2;
+            for (let it = 0; it < 5; it++) {
+              const mid = 0.5 * (lo + hi);
+              if (inPlane(mid, bx, by, bz) === TISSUE.LUNG) hi = mid; else lo = mid;
+            }
+            lungD[a] = hi;
+            break;
           }
-          lungD[a] = hi;
+          lungScan = s + 5;
         }
         const al = ALPHA[kind];
         att += 0.5 * (al === undefined ? 0.5 : al) * kAtt;   // to the sample centre
@@ -1490,14 +1788,15 @@ export class EchoView {
       // its end taper are taken from where the pleura really goes. (Without it a
       // pleural line leaving through the far arc was faded out over its last beams
       // as if the lung stopped there — the far corner of the suprasternal sector.)
+      // (Steps of two samples, bisected over both: a pleural surface must have
+      // 0.4 cm of lung behind it, which a 2-sample step cannot step over.)
       if (lungD[a] > 1e8) {
-        for (let depth = (NS + 0.5) * dStep; depth < this.depthCm + PLEURA_BEYOND; depth += dStep) {
-          if (classify(P[0] + depth * bx, P[1] + depth * by, P[2] + depth * bz, G, path).tissue !== TISSUE.LUNG ||
-              classify(P[0] + (depth + 0.4) * bx, P[1] + (depth + 0.4) * by, P[2] + (depth + 0.4) * bz, G, path).tissue !== TISSUE.LUNG) continue;
-          let lo = depth - dStep, hi = depth;
-          for (let it = 0; it < 5; it++) {
+        for (let depth = (NS + 1.5) * dStep; depth < this.depthCm + PLEURA_BEYOND + dStep; depth += 2 * dStep) {
+          if (inPlane(depth, bx, by, bz) !== TISSUE.LUNG || inPlane(depth + 0.4, bx, by, bz) !== TISSUE.LUNG) continue;
+          let lo = depth - 2 * dStep, hi = depth;
+          for (let it = 0; it < 6; it++) {
             const mid = 0.5 * (lo + hi);
-            if (classify(P[0] + mid * bx, P[1] + mid * by, P[2] + mid * bz, G, path).tissue === TISSUE.LUNG) hi = mid; else lo = mid;
+            if (inPlane(mid, bx, by, bz) === TISSUE.LUNG) hi = mid; else lo = mid;
           }
           lungD[a] = hi;
           break;
@@ -1536,40 +1835,94 @@ export class EchoView {
         }
       }
     }
-    // smooth the pleural depth across neighbouring beams (a steep pleura otherwise
-    // steps from beam to beam as a saw-tooth); beams without lung are left alone
-    const tmpL = lungD.slice(0, NA);
-    for (let a = 0; a < NA; a++) {
-      if (tmpL[a] > 1e8) continue;
-      let sw = 0, sd = 0;
-      for (let k = -2; k <= 2; k++) {
-        const b = a + k; if (b < 0 || b >= NA || tmpL[b] > 1e8) continue;
-        const w = 3 - Math.abs(k); sw += w; sd += w * tmpL[b];
-      }
-      lungD[a] = sd / sw;
-    }
-    // per-beam pleural incidence (one-sided at the ends of the line, so an end
-    // beam is not taken as normal incidence), a taper that fades the line over
-    // its last ~3 beams wherever it stops inside the sector (no square-cut ends),
-    // and a coarse lateral grain (a real pleural line is granular, not a wire)
-    const slope = this._lungSlope, taper = this._lungTaper, grain = this._lungGrain;
+    // The pleural line is drawn from the first lung hit on each beam. A lung margin
+    // cut obliquely is ragged at the scale of a few beams, and drawn as it is it
+    // reads as garlands with cusps, each cusp's apex beam taken as met squarely
+    // (bright, ringing) between flanks met at a graze: radial streaks. So:
+    // (1) the line is split into segments wherever neighbouring beams jump by more
+    //     than PLEURA_JUMP (the margin runs along the beam there): each segment ends
+    //     with the usual taper instead of being joined across the step into a cusp;
+    // (2) within a segment the depth is a median of 5 beams, then a local linear fit
+    //     over a Gaussian of PLEURA_SMOOTH cm across the beams (a line, not a
+    //     moving average, so a sloping line keeps its slope up to its ends), then
+    //     its second difference is limited to PLEURA_D2 cm per beam;
+    // (3) the incidence is the slope of that fit (least squares), not the central
+    //     difference of two neighbours;
+    // (4) each beam's specular weight (its incidence lobe, which also scales the
+    //     comet tail and the haze beyond the line) is capped at 1.5 x the median of
+    //     its neighbours' (+-4 beams), so no lone beam - a short piece between two
+    //     steps has no slope of its own - rings brighter than the beams beside it.
+    const slope = this._lungSlope, taper = this._lungTaper, grain = this._lungGrain, lspec = this._lungSpec, lAir = this._lungAir;
     const dTh = 2 * half / NA;
-    for (let a = 0; a < NA; a++) {
-      slope[a] = 0; taper[a] = 0;
-      const d0 = lungD[a];
-      if (d0 > 1e8) continue;
-      const l = a > 0 && lungD[a - 1] < 1e8, r = a < NA - 1 && lungD[a + 1] < 1e8;
-      if (l && r) slope[a] = (lungD[a + 1] - lungD[a - 1]) / (2 * dTh * d0);
-      else if (r) slope[a] = (lungD[a + 1] - d0) / (dTh * d0);
-      else if (l) slope[a] = (d0 - lungD[a - 1]) / (dTh * d0);
-      let n = 1;
-      while (n <= 6) {
-        const lo = a - n, hi = a + n;
-        if ((lo >= 0 && lungD[lo] > 1e8) || (hi < NA && lungD[hi] > 1e8)) break;
-        n++;
+    const raw = lungD.slice(0, NA), med = new Float32Array(NA), segOf = new Int16Array(NA).fill(-1);
+    const segs = [], win = [0, 0, 0, 0, 0];
+    for (let a0 = 0; a0 < NA; a0++) {
+      if (raw[a0] > 1e8) continue;
+      let a1 = a0; while (a1 + 1 < NA && raw[a1 + 1] < 1e8) a1++;
+      // median of 5 along the run of lung beams (a lone outlying beam is not a step)
+      for (let a = a0; a <= a1; a++) {
+        let n = 0;
+        for (let k = -2; k <= 2; k++) { const b = a + k; if (b >= a0 && b <= a1) win[n++] = raw[b]; }
+        for (let i = 1; i < n; i++) { const v = win[i]; let j = i - 1; while (j >= 0 && win[j] > v) { win[j + 1] = win[j]; j--; } win[j + 1] = v; }
+        med[a] = n & 1 ? win[n >> 1] : 0.5 * (win[(n >> 1) - 1] + win[n >> 1]);
+        if (a === a0 || Math.abs(med[a] - med[a - 1]) > PLEURA_JUMP) segs.push([a, a]);
+        segs[segs.length - 1][1] = a; segOf[a] = segs.length - 1;
       }
-      const t = Math.min(1, (n - 0.5) / 6), sm = t * t * (3 - 2 * t);
-      taper[a] = sm * sm;
+      a0 = a1;
+    }
+    for (const [s0, s1] of segs) {
+      for (let a = s0; a <= s1; a++) {
+        const sb = PLEURA_SMOOTH / (dTh * med[a]), r = Math.min(Math.ceil(2.5 * sb), 40);
+        let sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+        for (let b = Math.max(s0, a - r), e = Math.min(s1, a + r); b <= e; b++) {
+          const x = b - a, w = Math.exp(-0.5 * x * x / (sb * sb));
+          sw += w; sx += w * x; sy += w * med[b]; sxx += w * x * x; sxy += w * x * med[b];
+        }
+        const den = sw * sxx - sx * sx;
+        const k1 = den > 1e-9 ? (sw * sxy - sx * sy) / den : 0;
+        lungD[a] = (sy - k1 * sx) / sw;
+        slope[a] = k1 / (dTh * lungD[a]);
+      }
+      for (let it = 0; it < 40; it++) {
+        let moved = false;
+        for (let a = s0 + 1; a < s1; a++) {
+          const dd = lungD[a - 1] - 2 * lungD[a] + lungD[a + 1];
+          if (Math.abs(dd) > PLEURA_D2) { lungD[a] += 0.5 * (dd - Math.sign(dd) * PLEURA_D2); moved = true; }
+        }
+        if (!moved) break;
+      }
+    }
+    // a taper that fades the line over its last ~3 beams wherever it stops inside
+    // the sector or at a step (no square-cut ends), and a coarse lateral grain (a
+    // real pleural line is granular, not a wire)
+    // (At a step the beam still meets air on both sides: only the line fades there,
+    // the shadow beyond it does not - `lAir`, the share of an air hit, fades only
+    // where the lung itself stops.)
+    const sStep = (t) => { const u = Math.min(1, (t - 0.5) / 6), sm = u * u * (3 - 2 * u); return sm * sm; };
+    for (let a = 0; a < NA; a++) {
+      taper[a] = 0; lAir[a] = 0;
+      if (segOf[a] < 0) { slope[a] = 0; continue; }
+      const [s0, s1] = segs[segOf[a]];
+      const l0 = s0 > 0 ? a - s0 + 1 : 7, r0 = s1 < NA - 1 ? s1 - a + 1 : 7;
+      taper[a] = sStep(Math.min(7, l0, r0));
+      lAir[a] = sStep(Math.min(7, s0 > 0 && raw[s0 - 1] > 1e8 ? l0 : 7, s1 < NA - 1 && raw[s1 + 1] > 1e8 ? r0 : 7));
+    }
+    {
+      const sv = new Float32Array(NA), nb = [];
+      for (let a = 0; a < NA; a++) {
+        if (segOf[a] < 0) { sv[a] = -1; continue; }
+        const ci = 1 / (1 + slope[a] * slope[a]);
+        sv[a] = 0.02 + 0.98 * ci * ci * ci;
+      }
+      for (let a = 0; a < NA; a++) {
+        lspec[a] = 0;
+        if (sv[a] < 0) continue;
+        nb.length = 0;
+        for (let k = -4; k <= 4; k++) if (k && a + k >= 0 && a + k < NA && sv[a + k] >= 0) nb.push(sv[a + k]);
+        let v = sv[a];
+        if (nb.length >= 2) { nb.sort((x, y) => x - y); v = Math.min(v, 1.5 * nb[nb.length >> 1]); }
+        lspec[a] = v;
+      }
     }
     for (let a = 0; a < NA; a++) {
       let sw = 0, sv = 0;
@@ -1591,6 +1944,10 @@ export class EchoView {
     const w = SW, h = SH, refl = this._refl, tmp = this._tmp, depthBuf = this._depth;
     const mask = this._mask, kern = this._kern;
     const pxPerCm = sectorPxPerCm(this.depthCm, this.sectorHalf);
+    // the speckle's expected power is set by each sample's own amplitude (before
+    // the elevation-dither average below)
+    const w2 = this._w2;
+    if (this.elevation === false) for (let i = 0; i < w * h; i++) w2[i] = refl[i] * refl[i];
     // Resolve the stochastic slice-thickness estimate locally first: a
     // [1,2,1] x [1,2,1] average exactly cancels the 2x2 elevation dither, so no
     // periodic hatch survives even where the PSF is narrow (the TEE near field).
@@ -1601,19 +1958,23 @@ export class EchoView {
         for (let x = 0; x < w; x++) {
           const idx = row + x;
           if (!mask[idx]) { tmp[idx] = 0; continue; }
+          w2[idx] = refl[idx] * refl[idx];
           const l = x - hs >= 0 && mask[idx - hs] ? refl[idx - hs] : refl[idx];
           const r = x + hs < w && mask[idx + hs] ? refl[idx + hs] : refl[idx];
           tmp[idx] = 0.25 * (l + 2 * refl[idx] + r);
         }
       }
+      // (the interface echoes from _specular are added in the same sweep)
+      const sa = this._specPending ? this._specAdd : null;
+      this._specPending = false;
       for (let y = 0; y < h; y++) {
         const row = y * w;
         for (let x = 0; x < w; x++) {
           const idx = row + x;
-          if (!mask[idx]) continue;
+          if (!mask[idx]) { if (sa) refl[idx] += sa[idx]; continue; }
           const u = y - hs >= 0 && mask[idx - hs * w] ? tmp[idx - hs * w] : tmp[idx];
           const d = y + hs < h && mask[idx + hs * w] ? tmp[idx + hs * w] : tmp[idx];
-          refl[idx] = 0.25 * (u + 2 * tmp[idx] + d);
+          refl[idx] = 0.25 * (u + 2 * tmp[idx] + d) + (sa ? sa[idx] : 0);
         }
       }
     }
@@ -1639,20 +2000,113 @@ export class EchoView {
       axLut[i] = this._axRadius(d, axScale, pxPerCm);
     }
     const lutK = LN / dMax;
-    this._sepBlur(refl, tmp, latLut, axLut, lutK, LN);
+    // (each pixel's row of the radius tables: fixed for a fan geometry)
+    if (this._liKey !== this._fanKey || !this._liBuf) {
+      if (!this._liBuf) this._liBuf = new Uint8Array(w * h);
+      for (let i = 0; i < w * h; i++) { const li = (depthBuf[i] * lutK) | 0; this._liBuf[i] = li >= LN ? LN - 1 : li; }
+      this._liKey = this._fanKey;
+    }
+    const liBuf = this._liBuf;
+    let rLatMax = 0, rAxMax = 0;
+    for (let i = 0; i < LN; i++) { if (latLut[i] > rLatMax) rLatMax = latLut[i]; if (axLut[i] > rAxMax) rAxMax = axLut[i]; }
     // Speckle: the complex scatterer field convolved with the SAME PSF, then
     // envelope-detected — fully developed (Rayleigh) speckle whose grain is the
     // resolution cell (wider laterally, growing with depth) and which moves with
-    // the tissue that carries the scatterers.
-    const sI = this._sI, sQ = this._sQ, spk = this._spk, kn = this._kernPow;
-    this._sepBlur(sI, tmp, latLut, axLut, lutK, LN);
-    this._sepBlur(sQ, tmp, latLut, axLut, lutK, LN);
+    // the tissue that carries the scatterers. (The reflectivity, the two scatterer
+    // components and their expected power share each pass's taps: one sweep blurs
+    // all four.) The scatterers are amplitude-weighted (render: setScat), so the
+    // expected power is the amplitude squared blurred with the squared kernel.
+    // A tissue field is smooth (correlated between neighbouring pixels), which
+    // would raise its convolved power above that: each tissue sample is first
+    // scaled by the excess the PSF passes through it would give it (_scatExcess).
+    const sI = this._sI, sQ = this._sQ, spk = this._spk;
+    this._sepBlur(null, null, null, null, 0, 0);     // (builds the tap tables)
+    {
+      const st = this._scatStep, RM1 = this._RMAX + 1, bin = this._bBin, scls = this._scls;
+      const key = JSON.stringify(st.flat);
+      if (this._exFlatKey !== key) {
+        this._exFlat = [this._scatExcess(st.flat, this._offLx, this._offLy), this._scatExcess(st.flat, this._offAx, this._offAy)];
+        this._exFlatKey = key;
+      }
+      // (the ventricular lattice step changes every frame: only the radii in use)
+      const exV = [this._scatExcess(st.vent, this._offLx, this._offLy, rLatMax), this._scatExcess(st.vent, this._offAx, this._offAy, rAxMax)];
+      const exF = this._exFlat;
+      // The excess assumes the pass's neighbours hold the same field at the same
+      // amplitude. Where they do not (a thin bright layer between dark ones, the
+      // border between two populations, whose fields are independent), the
+      // correlated cross terms are missing and the full correction would leave the
+      // layer too dark: it is scaled by eta, the mean over the two adjacent taps of
+      // min(1, neighbour amplitude / own amplitude), 0 for another population.
+      const L = 2 * this._RMAX + 1, RMx = this._RMAX, N = w * h;
+      const oLx = this._offLx, oLy = this._offLy, oAx = this._offAx, oAy = this._offAy;
+      if (!this._offL) {
+        const NL = 181 * L;
+        this._offL = new Int32Array(NL); this._offA = new Int32Array(NL);
+        for (let o = 0; o < NL; o++) { this._offL[o] = oLy[o] * w + oLx[o]; this._offA[o] = oAy[o] * w + oAx[o]; }
+      }
+      const offL = this._offL, offA = this._offA;
+      const eta = (idx, c, e2, off, b) => {
+        const o = b * L + RMx;
+        let s = 0, q = idx + off[o - 1];
+        if (q >= 0 && q < N && mask[q] && scls[q] === c) { const r = w2[q]; s += r >= e2 ? 1 : Math.sqrt(r / e2); }
+        q = idx + off[o + 1];
+        if (q >= 0 && q < N && mask[q] && scls[q] === c) { const r = w2[q]; s += r >= e2 ? 1 : Math.sqrt(r / e2); }
+        return 0.5 * s;
+      };
+      for (let idx = 0; idx < N; idx++) {
+        const c = scls[idx];
+        if (c === 0 || !mask[idx]) continue;
+        const e2 = w2[idx]; if (!(e2 > 0)) continue;
+        const li = liBuf[idx];
+        const ex = c === 1 ? exV : exF, b = bin[idx], o = b * RM1;
+        const rl = latLut[li], ra = axLut[li];
+        const xl = rl === 0 ? 1 : 1 + (ex[0][o + rl] - 1) * eta(idx, c, e2, offL, b);
+        const xa = ra === 0 ? 1 : 1 + (ex[1][o + ra] - 1) * eta(idx, c, e2, offA, b);
+        const s = 1 / Math.sqrt(xl * xa);
+        sI[idx] *= s; sQ[idx] *= s;
+      }
+    }
+    if (!this._tmp2) { this._tmp2 = new Float32Array(w * h); this._tmp3 = new Float32Array(w * h); this._tmp4 = new Float32Array(w * h); }
+    this._sepBlur3(refl, sI, sQ, w2, tmp, this._tmp2, this._tmp3, this._tmp4, latLut, axLut, lutK, LN);
     for (let idx = 0; idx < w * h; idx++) {
       if (!mask[idx]) { spk[idx] = 1; continue; }
-      let li = (depthBuf[idx] * lutK) | 0; if (li >= LN) li = LN - 1;
-      const pw = 2 * kn[latLut[li]] * kn[axLut[li]];      // expected I^2 + Q^2
-      spk[idx] = Math.sqrt((sI[idx] * sI[idx] + sQ[idx] * sQ[idx]) / pw);
+      const pw = 2 * w2[idx];                              // expected I^2 + Q^2
+      spk[idx] = pw > 1e-30 ? Math.sqrt((sI[idx] * sI[idx] + sQ[idx] * sQ[idx]) / pw) : 1;
     }
+  }
+
+  // The power of the PSF-convolved smooth scatterer field relative to that of a
+  // white field, for one pass (taps at the offsets ox / oy of each beam-direction
+  // bin, kernel radius r), per [bin x (RMAX + 1) + r]: sum over tap pairs of
+  // k_i k_j R(lag) / the white field's sum (the same pairs at lag zero: taps that
+  // round onto one pixel). R: the field's autocorrelation at the lattice
+  // displacement of the pair (st: the lattice step of one pixel across, dx, and
+  // down, dy, the image). Pairs more than three taps apart are beyond its reach.
+  _scatExcess(st, ox, oy, rTop = this._RMAX) {
+    const NB = 181, RM = this._RMAX, L = 2 * RM + 1, out = new Float32Array(NB * (RM + 1));
+    const Rt = new Float64Array(49);                     // R at pixel lags -3..3 x -3..3
+    for (let a = -3; a <= 3; a++) for (let b = -3; b <= 3; b++)
+      Rt[(a + 3) * 7 + b + 3] = scatR(a * st.dx[0] + b * st.dy[0]) * scatR(a * st.dx[1] + b * st.dy[1]) * scatR(a * st.dx[2] + b * st.dy[2]);
+    for (let bn = 0; bn < NB; bn++) {
+      out[bn * (RM + 1)] = 1;
+      for (let r = 1; r <= rTop; r++) {
+        const k = this._kern[r];
+        let white = 0, smooth = 0;
+        for (let t = -r; t <= r; t++) {
+          const kt = k[t + r], o0 = bn * L + t + RM;
+          white += kt * kt; smooth += kt * kt;
+          for (let m = 1; m <= 3 && t + m <= r; m++) {
+            const ddx = ox[o0 + m] - ox[o0], ddy = oy[o0 + m] - oy[o0];
+            if (ddx < -3 || ddx > 3 || ddy < -3 || ddy > 3) continue;
+            const kk = 2 * kt * k[t + m + r];
+            smooth += kk * Rt[(ddx + 3) * 7 + ddy + 3];
+            if (ddx === 0 && ddy === 0) white += kk;
+          }
+        }
+        out[bn * (RM + 1) + r] = smooth / white;
+      }
+    }
+    return out;
   }
 
   // In-place separable Gaussian convolution of `f` (lateral, then axial), with
@@ -1662,6 +2116,57 @@ export class EchoView {
   // axial pass along the beam, so the resolution cell, and the speckle grain it
   // sets, tilts with the beam and follows the arcs at the edges of the fan.
   // (Nearest-pixel taps along the rotated axes; the directions are cached.)
+  // Four fields at once (reflectivity, scatterer I and Q with the kernel; the
+  // speckle's expected power with the squared kernel): every pixel's taps, kernel
+  // and mask tests are shared. Where the whole tap line lies inside the fan (both
+  // end taps inside the mask: the fan is convex) the taps are summed with no
+  // per-tap mask test or renormalisation (the kernels sum to one).
+  _sepBlur3(f0, f1, f2, f3, t0, t1, t2, t3, latLut, axLut, lutK, LN) {
+    const w = SW, h = SH, depthBuf = this._depth, mask = this._mask, kern = this._kern;
+    this._sepBlur(null, null, null, null, 0, 0);     // (builds the tap tables)
+    const NB = 181, RM = kern.length - 1, L = 2 * RM + 1, bin = this._bBin, liBuf = this._liBuf;
+    if (!this._offL) {
+      this._offL = new Int32Array(NB * L); this._offA = new Int32Array(NB * L);
+      for (let o = 0; o < NB * L; o++) { this._offL[o] = this._offLy[o] * w + this._offLx[o]; this._offA[o] = this._offAy[o] * w + this._offAx[o]; }
+    }
+    // (scatterers outside the fan are never written: zero them, so a tap that
+    // rounds onto the rim outside the mask reads nothing)
+    for (let idx = 0; idx < w * h; idx++) if (!mask[idx]) { f1[idx] = 0; f2[idx] = 0; f3[idx] = 0; }
+    const pass = (a0, a1, a2, a3, d0, d1, d2, d3, lut, off, ox, oy) => {
+      for (let y = 0; y < h; y++) {
+        const row = y * w;
+        for (let x = 0; x < w; x++) {
+          const idx = row + x;
+          if (!mask[idx]) { d0[idx] = 0; d1[idx] = 0; d2[idx] = 0; d3[idx] = 0; continue; }
+          const r = lut[liBuf[idx]];
+          if (r === 0) { d0[idx] = a0[idx]; d1[idx] = a1[idx]; d2[idx] = a2[idx]; d3[idx] = a3[idx]; continue; }
+          const k = kern[r], base = bin[idx] * L + RM;
+          let s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+          if (x >= r && x < w - r && y >= r && y < h - r && mask[idx + off[base - r]] && mask[idx + off[base + r]]) {
+            for (let t = -r; t <= r; t++) {
+              const j2 = idx + off[base + t], wv = k[t + r];
+              s0 += a0[j2] * wv; s1 += a1[j2] * wv; s2 += a2[j2] * wv; s3 += a3[j2] * wv * wv;
+            }
+            d0[idx] = s0; d1[idx] = s1; d2[idx] = s2; d3[idx] = s3;
+            continue;
+          }
+          let wsum = 0;
+          for (let t = -r; t <= r; t++) {
+            const xx = x + ox[base + t], yy = y + oy[base + t];
+            if (xx < 0 || xx >= w || yy < 0 || yy >= h) continue;
+            const j2 = yy * w + xx;
+            if (!mask[j2]) continue;
+            const wv = k[t + r]; s0 += a0[j2] * wv; s1 += a1[j2] * wv; s2 += a2[j2] * wv; s3 += a3[j2] * wv * wv; wsum += wv;
+          }
+          if (wsum > 0) { const iw = 1 / wsum; d0[idx] = s0 * iw; d1[idx] = s1 * iw; d2[idx] = s2 * iw; d3[idx] = s3 * iw * iw; }
+          else { d0[idx] = a0[idx]; d1[idx] = a1[idx]; d2[idx] = a2[idx]; d3[idx] = a3[idx]; }
+        }
+      }
+    };
+    pass(f0, f1, f2, f3, t0, t1, t2, t3, latLut, this._offL, this._offLx, this._offLy);
+    pass(t0, t1, t2, t3, f0, f1, f2, f3, axLut, this._offA, this._offAx, this._offAy);
+  }
+
   _sepBlur(f, tmp, latLut, axLut, lutK, LN) {
     const w = SW, h = SH, depthBuf = this._depth, mask = this._mask, kern = this._kern;
     // per-pixel beam direction, quantised to NB bins over +-90 deg, and for each
@@ -1686,6 +2191,7 @@ export class EchoView {
         }
       }
     }
+    if (!f) return;
     const bin = this._bBin, L = 2 * RM + 1;
     const pass = (src, dst, lut, ox, oy) => {
       for (let y = 0; y < h; y++) {
@@ -1745,13 +2251,50 @@ export class EchoView {
     // near-field reverberation arises in the chest wall between the transducer and
     // the first strong interface: it scales with that wall (≈ nothing for TEE)
     const revbGain = (harm ? 0.16 : 1.0) * Math.min(1, (this.nearFieldCm || 0) / 1.4);
+    // clutter beyond the chest wall (transthoracic windows only; below): wall
+    // thickness, strength by window (apical strongest) and the bands' lateral phase
+    const nfW = this.nearFieldCm || 0;
+    const cltK = nfW < 0.5 ? 0 : (harm ? 0.16 : 1.0) * (nfW < 1.5 ? 1 : 0.6);
+    const cltPh = 2 * Math.PI * 1.6 / Math.max(1, this._NA);
     const dTh = 2 * half / this._NA;                 // beam spacing (rad) of the artifact grid
+    // Per-pixel constants of a fan geometry (cached with it): the attenuation-
+    // table cell, and the clutter envelope (below) with the wall pixel it reads
+    // its speckle from. None of them changes from frame to frame.
+    const cKey = `${this._fanKey}|${nfW}|${cx}|${apexY}`;
+    if (this._cltKey !== cKey) {
+      const n = SW * SH;
+      if (!this._cltEnv) { this._cltEnv = new Float32Array(n); this._cltSrc = new Int32Array(n); this._aBase = new Int32Array(n); }
+      const env = this._cltEnv, src = this._cltSrc, aB = this._aBase;
+      for (let j = 0; j < SH; j++) for (let i = 0; i < SW; i++) {
+        const idx = j * SW + i;
+        env[idx] = 0; src[idx] = idx; aB[idx] = 0;
+        if (!mask[idx]) continue;
+        const depth = depthBuf[idx];
+        let s = (depth * dInv) | 0; if (s >= NS) s = NS - 1;
+        aB[idx] = Math.round(abin[idx]) * NS + s;
+        if (!(nfW >= 0.5 && depth > nfW)) continue;
+        const u = depth - nfW;
+        const b2 = (depth - 2 * nfW) / 0.17, b3 = (depth - 3 * nfW) / 0.17;
+        const ph = abin[idx] * cltPh;
+        const cl = CLT_HAZE * Math.min(1, u / 0.4) * Math.exp(-u / 2.5) +
+          CLT_BAND * ((b2 < 4 && b2 > -4 ? Math.exp(-0.5 * b2 * b2) * (0.6 + 0.4 * Math.sin(ph + 0.7)) : 0) +
+            (b3 < 4 && b3 > -4 ? 0.5 * Math.exp(-0.5 * b3 * b3) * (0.6 + 0.4 * Math.sin(1.3 * ph + 2.4)) : 0));
+        if (!(cl > 1e-5)) continue;
+        env[idx] = cl;
+        // the wall pixel at the same phase within the wall, on this beam
+        const dW = depth - nfW * Math.floor(depth / nfW), f = dW / depth;
+        const si = Math.round(cx + (i - cx) * f), sj = Math.round(apexY + (j - apexY) * f), sq = sj * SW + si;
+        if (si >= 0 && si < SW && sj >= 0 && mask[sq]) src[idx] = sq;
+      }
+      this._cltKey = cKey;
+    }
+    const cltEnv = this._cltEnv, cltSrc = this._cltSrc, aBase = this._aBase;
     const spk = this._spk, lungD = this._lungDepth;
     // pleural echo at normal incidence: about level with the parietal pericardium
     // on a transthoracic image (which stays the brightest line of a parasternal
     // view); brighter through the thin oesophageal wall
     const pleuraAmp = (this.nearFieldCm || 0) < 0.5 ? 0.45 : 0.1;
-    const lSlope = this._lungSlope, lTaper = this._lungTaper, lGrain = this._lungGrain;
+    const lSlope = this._lungSlope, lTaper = this._lungTaper, lGrain = this._lungGrain, lSpec = this._lungSpec, lAir = this._lungAir;
     // Mirror-image artefact: the aerated lung behind a TEE view is a near-perfect
     // specular mirror, so echoes from the tissue in front of it (classically the
     // descending aorta) return a second time and appear mirrored about the pleural
@@ -1800,8 +2343,7 @@ export class EchoView {
         // is the honest reason harmonics are not simply "better" everywhere.
         let b = refl[idx] * spk[idx] * gain * gainComp;
         // attenuation x TGC (incl. posterior enhancement) and calcific shadowing
-        let s = (depth * dInv) | 0; if (s >= NS) s = NS - 1;
-        const abase = Math.round(abin[idx]) * NS + s;
+        const abase = aBase[idx];
         b *= shadow[abase] * enh[abase];
         lin[idx] = b;
         // aerated lung: a bright pleural line then reverberation A-lines at
@@ -1824,7 +2366,7 @@ export class EchoView {
             // (cos^6 with a near-zero floor: a pleura turned toward the beam axis
             // fades out; it ends by tapering over a few beams, never square-cut)
             const slope = lSlope[ab0] * (1 - fr) + lSlope[ab1] * fr;
-            const ci = 1 / (1 + slope * slope), spec = 0.02 + 0.98 * ci * ci * ci;
+            const ci = 1 / (1 + slope * slope), spec = lSpec[ab0] * (1 - fr) + lSpec[ab1] * fr;
             const tp = lTaper[ab0] * (1 - fr) + lTaper[ab1] * fr;
             const gr = 0.6 + 0.8 * (lGrain[ab0] * (1 - fr) + lGrain[ab1] * fr);
             const sig = 0.06 + 0.004 * depth;
@@ -1901,7 +2443,7 @@ export class EchoView {
                 }
               }
             }
-            const wa = w * (0.3 + 0.7 * tp);                              // a partial air hit at the ends
+            const wa = w * (0.3 + 0.7 * (lAir[ab0] * (1 - fr) + lAir[ab1] * fr)); // a partial air hit where the lung ends
             b = b * (1 - wa) + wa * (0.02 * b + (pl * (0.55 + 0.9 * spk[idx]) + al * sN + haze) * gain + mir);
           }
         }
@@ -1910,6 +2452,20 @@ export class EchoView {
         if (depth < 2.4 && revbGain > 0) {
           b += revbGain * 0.012 * Math.exp(-depth / 0.8) * spk[idx];   // speckled, no fixed banding
         }
+        // ... and beyond the chest wall (fundamental imaging): echoes that bounced
+        // between the transducer face and the wall's layers return one wall
+        // thickness W later per extra round trip, so the wall's echo pattern is
+        // repeated beyond it: a speckled clutter haze over the first centimetres
+        // past the wall, fading over ~2.5 cm (the apical third of the LV in the
+        // apical views, the RV in the parasternal ones: the classic mimic of an
+        // apical thrombus), and faint, laterally coherent bands at 2W and 3W (the
+        // deep fascia / intercostal membrane repeated), varying slowly across the
+        // beams. About -50 dB on this scale (20-25 dB below myocardium), strongest
+        // through the apical window; harmonic imaging (revbGain) removes ~85% of it.
+        // It carries the wall's own stationary speckle, read back at the matching
+        // depth within the wall on the same beam, so it stays put while the probe
+        // is held still.
+        if (cltK > 0) { const cl = cltEnv[idx]; if (cl > 0) b += cltK * cl * spk[cltSrc[idx]] * gain; }
         // receiver noise floor: blood and echo-free regions are never digital zero —
         // a faint speckled floor (~-52 dB) that rises slightly with depth (TGC gain)
         b += 0.00012 * (0.5 + spk[idx]) * (1 + depth * 0.06) * gain;
@@ -1964,18 +2520,13 @@ export class EchoView {
     ctx.fillStyle = 'rgba(150,220,190,0.65)';
     ctx.font = '10px monospace';
     ctx.lineWidth = 1;
-    // depth rings across the fan, and a depth ruler down the right-hand side of
-    // the image (as on a scanner) with a tick every centimetre and a label every
-    // 2 cm, so every depth to the bottom of the field can be read
+    // a depth ruler down the right-hand side of the image (as on a scanner) with a
+    // tick every centimetre and a label every 2 cm, so every depth to the bottom of
+    // the field can be read. (No depth arcs across the sector: a scanner marks depth
+    // only at the edge of the image, never with lines over the blood pools.)
     const W = this.canvas.width;
     const rx = Math.min(W - 4, ox + SW * scale + 18);         // ruler x (canvas px)
     const yOf = (d) => oy + (apexY + d * pxPerCm) * scale;
-    for (let d = 2; d <= this.depthCm; d += 2) {
-      const rp = d * pxPerCm;
-      ctx.beginPath();
-      ctx.arc(ox + cx * scale, oy + apexY * scale, rp * scale, Math.PI / 2 - half, Math.PI / 2 + half);
-      ctx.stroke();
-    }
     ctx.strokeStyle = 'rgba(150,220,190,0.55)';
     ctx.beginPath();
     ctx.moveTo(rx, yOf(0)); ctx.lineTo(rx, yOf(this.depthCm));
@@ -2885,10 +3436,16 @@ function specBeats(path) {
 // high-variance cell the mean of the broad spectrum still leans the flow's way,
 // so the hue follows the true direction (with a random magnitude), and only an
 // occasional cell wraps.
-// cell-to-cell scatter of the colour velocity estimate in laminar flow (fraction of the velocity, 1 SD)
-export const LAMINAR_MOTTLE = 0.22;
+// near-field clutter beyond the chest wall (_composite, fundamental imaging):
+// amplitude of the haze where it starts and of the band at twice the wall depth
+const CLT_HAZE = 0.006, CLT_BAND = 0.004;
+// cell-to-cell scatter of the colour velocity estimate in laminar flow (fraction of
+// the velocity, 1 SD; clipped at 2 SD): a few per cent, as a spatially filtered
+// autocorrelation estimate of laminar flow scatters (review 13: 0.22 / 0.07 broke a
+// laminar alias into a red / blue mosaic)
+export const LAMINAR_MOTTLE = 0.02;
 // ... and its velocity-independent part (fraction of the Nyquist limit, 1 SD)
-export const LAMINAR_FLOOR = 0.07;
+export const LAMINAR_FLOOR = 0.02;
 export function dopplerColor(los, nyq, variance, jitter) {
   const raw = Number.isFinite(los) ? los : 0;
   const jit = Number.isFinite(jitter) ? jitter : 0;
