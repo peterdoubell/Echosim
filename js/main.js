@@ -14,7 +14,7 @@ import { EchoView, colourDefault, dopplerColor, teeSiteChoices, MMODE_LINES, TDI
 import { setIvcBreath } from './anatomy.js';
 import { MeasureTool } from './measure.js';
 import { vadd, vsub, vscale, vdot, vcross, norm, vrot } from './mathutils.js';
-import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, makeProbe, teeManipulate, teeOmni, sectorHalfOf, nearestTeePreset } from './views.js';
+import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, makeProbe, teeManipulate, teeOmni, sectorHalfOf, nearestTeePreset, caseDepth } from './views.js';
 import { Heartbeat, vcgToLeads, LEAD_NAMES, PH_AVO, PH_AVC, PH_MVO, PH_ATR } from './electrophysiology.js';
 import { RWMA_SCENARIOS, DCM_SEVERITIES } from './scenarios.js';
 import { PlaybackClock } from './playback-clock.js';
@@ -29,7 +29,9 @@ import { colourPreset } from './echo.js';
 // apex with the RV on the left) at real clinical imaging depths.
 // ---------------------------------------------------------------------------
 const VIEWS = Object.fromEntries(Object.entries(TTE_VIEWS).map(([k, v]) => [k, v.probe]));
-const viewDepth = (name) => (TTE_VIEWS[name] || EXTRA_VIEWS[name] || {}).depth || 16;
+// per-view preset depth, deepened in the apical views when the case's atria need
+// it (views.js caseDepth: the whole LA/RA in the sector)
+const viewDepth = (name) => caseDepth(name, state.path) || 16;
 // friendly labels for the on-image view tag (raw keys may contain underscores)
 const VIEW_LABEL = {
   PSAX_AV: 'PSAX-AV', MELAA: 'ME LAA', PSAX_MV: 'PSAX-MV', RVIT: 'RV inflow', SC_IVC: 'Subcostal IVC',
@@ -598,7 +600,7 @@ function publishHemo(G) {
   // (regurgitation or a shunt: MR, DCM, VSD)
   const tot = s.forwardSV != null && Math.abs(s.SV - s.forwardSV) >= 1;
   const tRow = document.getElementById('hSvTotRow');
-  if (tRow && tRow.hidden === tot) tRow.hidden = !tot;
+  if (tRow && (tRow.style.display !== 'none') !== tot) tRow.style.display = tot ? '' : 'none';
   setText('hSvTot', tot ? n(s.SV, 0, ' mL') : '—');
   setText('hEf', n(s.EF, 0, ' %'));
   setText('hPlv', n(s.PlvSys, 0, ' mmHg'));
@@ -912,6 +914,11 @@ function syncCaseModel() {
   const caseHr = state.path.hr || (heartRate(state.path) !== 72 ? heartRate(state.path) : null);
   if (caseHr || state.caseHr) setHeartRate(caseHr || 72);
   state.caseHr = caseHr;
+  // an apical view's depth follows the case (an enlarged atrium stays in sector)
+  if (['A4C', 'A2C', 'A3C'].includes(state.viewName)) {
+    const d = viewDepth(state.viewName);
+    state.depthCm = d; echo.depthCm = d; setRange('depth', d, 'depthOut', String(d), d + ' cm');
+  }
   // Repaint the retained beat history with the new morphology, including when
   // paused, without moving the shared clock or mixing two different regions.
   vcgHead = vcgFilled = 0;

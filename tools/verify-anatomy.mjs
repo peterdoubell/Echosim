@@ -5926,6 +5926,35 @@ SECTION = 'Pathology';
   SECTION = sec0;
 }
 
+// ---- review 13 (report WI36): apical depth follows the case ------------------
+// For every case and apical view, the sector the app opens (views.js caseDepth)
+// holds the whole LA body (and the RA in the A4C) with >= 0.5 cm to spare at
+// end-diastole and end-systole; the normal A3C keeps its 15 cm preset.
+{
+  const { caseDepth } = await import('../js/views.js');
+  const { lumenDist: ld } = await import('../js/anatomy.js');
+  const CD_CASES = { normal: {}, as: { aorticStenosis: true, lvh: true, grade: 'severe' }, mr: { mr: true, grade: 'severe' }, ms: { mitralStenosis: true, grade: 'severe' },
+    dcm: { dilated: true }, rwma: { rwma: 'septal' }, effusion: { effusion: true }, tamponade: { effusion: true, tamponade: true }, vsd: { vsd: true }, asd: { asd: true },
+    tr: { tr: true, grade: 'severe' }, phtn: { rvpo: true, tr: true } };
+  const g = 'Case depth';
+  check(g, 'normal A3C keeps the 15 cm preset', caseDepth('A3C', {}), [15, 15], 'cm');
+  for (const [cn, cp] of Object.entries(CD_CASES)) for (const vn of ['A4C', 'A2C', 'A3C']) {
+    const view = ALL_V[vn], dep = caseDepth(vn, cp);
+    for (const [tag, ph] of [['ED', 0], ['ES', hemoSummary(cp).tMinVol]]) {
+      const G = geometryAt(ph, cp), S = planeSample(view, G, cp, 0.15, 23);
+      let deep = 0;
+      for (let k = 0; k < S.lab.length; k++) {
+        const l = S.lab[k];
+        if (l !== TISSUE.LA && !(vn === 'A4C' && l === TISSUE.RA)) continue;
+        const q = ptK(S, k);
+        if (l === TISSUE.LA && ld(q[0], q[1], q[2], G.A, 'LA_BODY') > 0) continue;   // veins / appendage
+        deep = Math.max(deep, Math.hypot(...xd(S, k)));
+      }
+      check(g, `${cn} ${vn}: sector depth minus the deepest ${vn === 'A4C' ? 'LA body / RA' : 'LA body'} lumen (${tag})`, dep - deep, [0.5, 4], 'cm', `depth ${dep} cm, atrium to ${deep.toFixed(2)} cm`);
+    }
+  }
+}
+
 // ---- report ------------------------------------------------------------------
 const fmt = (v) => (typeof v === 'number' ? v.toFixed(2) : String(v));
 const SECTIONS = [...new Set(rows.map((r) => r.section))];

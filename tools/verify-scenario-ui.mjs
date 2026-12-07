@@ -230,7 +230,7 @@ try {
         const m = measureModel(window.echosim.state.path);
         return { lvidd: parseFloat(t('mLvidd')), lvids: parseFloat(t('mLvids')), eff: t('mEff'), effWord: t('mEffBadge'),
           rLvidd: m.lvidd, rLvids: m.lvids, rEff: m.effusion, rEffWord: m.effusion != null ? effusionSize(m.effusion).word : '',
-          sv: t('hSv'), svTot: t('hSvTot'), svTotShown: !document.getElementById('hSvTotRow').hidden };
+          sv: t('hSv'), svTot: t('hSvTot'), svTotShown: getComputedStyle(document.getElementById('hSvTotRow')).display !== 'none' };
       });
       panel[key] = r;
       pv[key] = await pvBox();

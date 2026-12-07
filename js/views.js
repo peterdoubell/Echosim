@@ -1282,3 +1282,39 @@ export function nearestTeePreset(p) {
   return best;
 }
 export const ALL_VIEWS = { ...TTE_VIEWS, ...EXTRA_VIEWS, ...TEE_VIEWS };
+
+// Apical depth that follows the case: the view's preset depth, deepened when an
+// enlarged atrium would run off the bottom of the sector. For A4C / A2C / A3C the
+// deepest LA body lumen (veins and appendage excluded; RA lumen in the A4C) in the tracked plane at end-diastole
+// and late systole (atria largest): when it ends less than 0.5 cm above the preset
+// arc, that depth + 1 cm, rounded up to 0.5 cm, at most 21 cm; otherwise the
+// preset (the normal A3C stays 15 cm, its LA body ending 0.5 cm above the arc).
+// Other views keep their preset. Shared by the UI (main.js) and the audit.
+const CASE_DEPTH_VIEWS = { A4C: ['LA_BODY', 'RA'], A2C: ['LA_BODY'], A3C: ['LA_BODY'] };
+const _caseDepth = new Map();
+export function caseDepth(viewName, path = {}) {
+  const view = TTE_VIEWS[viewName] || EXTRA_VIEWS[viewName];
+  if (!view) return null;
+  const base = view.depth || 16, chambers = CASE_DEPTH_VIEWS[viewName];
+  if (!chambers) return base;
+  const key = viewName + JSON.stringify(path);
+  if (_caseDepth.has(key)) return _caseDepth.get(key);
+  let deep = 0;
+  for (const ph of [0, 0.4, 0.46]) {
+    const G = geometryAt(ph, path), p = view.probe(), o = view.track ? view.track(G.A) : [0, 0, 0];
+    const pos = vadd(p.pos, o), half = sectorHalfOf(view);
+    for (let k = -24; k <= 24; k++) {
+      const th = (k / 24) * half, d = vadd(vscale(p.dir, Math.cos(th)), vscale(p.lat, Math.sin(th)));
+      for (let r = base - 4; r <= 22; r += 0.05) {
+        const q = vadd(pos, vscale(d, r));
+        if (chambers.some((c) => lumenDist(q[0], q[1], q[2], G.A, c) < 0)) deep = Math.max(deep, r);
+      }
+    }
+  }
+  if (globalThis.__cdDeep) globalThis.__cdDeep[key] = deep;
+  // the preset holds an atrium that ends >= 0.5 cm above the arc; otherwise give
+  // it a 1 cm margin
+  const d = deep + 0.5 <= base + 0.01 ? base : Math.min(21, Math.max(base, Math.ceil((deep + 1) * 2) / 2));
+  _caseDepth.set(key, d);
+  return d;
+}
