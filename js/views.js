@@ -1227,7 +1227,7 @@ const inPlaneAng = (p, q) => { const w = vsub(q, p.pos); return Math.atan2(vdot(
 // settles at 0.37 / 0.38 cm with about half the chordae in plane at end-diastole.)
 // (From the TG mid station, ~3 cm from the apex,
 // the LV spans more than the 90 deg sector: the apex lies off its left edge.)
-const TG2C_ADV = [-2, 3], TG2C_W = [0.5, 3.0, 0.1, 1.0, 8.0], TG2C_HEAD = 0.3, TG2C_DEPTH = 13;
+const TG2C_OMNI = [90, 110], TG2C_ADV = [-2, 3], TG2C_W = [0.5, 3.0, 0.1, 1.0, 8.0], TG2C_HEAD = 0.3, TG2C_DEPTH = 13;
 let _tg2cG = null;
 const tg2cGeo = () => _tg2cG || (_tg2cG = [geometryAt(0, {}), geometryAt(0.42, {})]);   // end-diastole, end-systole (as A0, A_ES)
 const tg2cProbe = cachedProbe(() => {
@@ -1236,21 +1236,22 @@ const tg2cProbe = cachedProbe(() => {
   const mids = Gs.flatMap((G) => G.A.pap.map((pp) => vscale(vadd(pp.a, pp.b), 0.5)));
   const chords = Gs.flatMap((G) => G.chordae.filter((c) => !c.tv).flatMap((c) => [0, 0.25, 0.5, 0.75, 1].map((t) => vadd(c.a, vscale(vsub(c.b, c.a), t)))));
   let best = null;
-  const tryIt = (adv, th, f, rot) => {
+  const tryIt = (adv, th, f, rot, lf = 0) => {
     if (adv < TG2C_ADV[0] || adv > TG2C_ADV[1]) return;
-    const p = teeManipulate(tg, { omni: th, flex: f, advance: adv, rotate: rot });
+    const p = teeManipulate(tg, { omni: th, flex: f, advance: adv, rotate: rot, lateral: lf });
     const m = Math.max(...heads.map((h) => distToPlane(p, h))), mm = Math.max(...mids.map((h) => distToPlane(p, h)));
     const off = chords.reduce((n, q) => n + (distToPlane(p, q) > 0.3 ? 1 : 0), 0) / chords.length;
     const outside = (q) => { const a = Math.abs(inPlaneAng(p, q)) * 180 / Math.PI, z = vdot(vsub(q, p.pos), p.dir); return Math.max(0, a - 38) / 10 + Math.max(0, 1 - z) + Math.max(0, z - (TG2C_DEPTH - 1)); };
     const s = m + TG2C_W[4] * Math.max(0, m - TG2C_HEAD) + TG2C_W[0] * mm + TG2C_W[1] * off + TG2C_W[2] * Math.max(0, distToPlane(p, APEX) - 0.5)
       + TG2C_W[3] * [...heads, M].reduce((a, q) => a + outside(q), 0)
-      + 0.01 * (Math.abs(adv) + Math.abs(f) / 10 + Math.abs(rot) / 5);
-    if (!best || s < best.s) best = { s, p, k: [adv, th, f, rot] };
+      + 0.01 * (Math.abs(adv) + Math.abs(f) / 10 + Math.abs(rot) / 5 + Math.abs(lf) / 5)
+      + 200 * Math.max(0, gastricPathDist(p.pos) - 0.45) + 0.5 * Math.max(0, TG2C_OMNI[0] + 1 - teeOmni(p)) + 0.5 * Math.max(0, teeOmni(p) - TG2C_OMNI[1] + 1);
+    if (!best || s < best.s) best = { s, p, k: [adv, th, f, rot, lf] };
   };
-  // coarse grid, then a fine one about the best
-  for (let adv = TG2C_ADV[0]; adv <= TG2C_ADV[1]; adv += 0.5) for (let th = 40; th <= 140; th += 4) for (let f = -30; f <= 30; f += 6) for (const rot of [-30, -20, -10, 0, 10, 20, 30]) tryIt(adv, th, f, rot);
-  const [a0, t0, f0, r0] = best.k;
-  for (let adv = a0 - 1; adv <= a0 + 1; adv += 0.5) for (let th = t0 - 4; th <= t0 + 4; th += 1) for (let f = f0 - 6; f <= f0 + 6; f += 2) for (let rot = r0 - 5; rot <= r0 + 5; rot += 2.5) tryIt(adv, th, f, rot);
+  // coarse grid, then a fine one about the best (with lateral flex)
+  for (let adv = TG2C_ADV[0]; adv <= TG2C_ADV[1]; adv += 0.5) for (let th = TG2C_OMNI[0] - 10; th <= TG2C_OMNI[1] + 10; th += 4) for (let f = -30; f <= 30; f += 6) for (const rot of [-30, -20, -10, 0, 10, 20, 30]) for (const lf of [-20, 0, 20]) tryIt(adv, th, f, rot, lf);
+  const [a0, t0, f0, r0, l0] = best.k;
+  for (let adv = a0 - 1; adv <= a0 + 1; adv += 0.5) for (let th = t0 - 4; th <= t0 + 4; th += 1) for (let f = f0 - 6; f <= f0 + 6; f += 2) for (let rot = r0 - 5; rot <= r0 + 5; rot += 2.5) for (let lf = l0 - 10; lf <= l0 + 10; lf += 5) tryIt(adv, th, f, rot, lf);
   return best.p;
 });
 // TG long axis (~120-140 deg): from the TG mid station (the TG SAX contact, the
@@ -1261,23 +1262,40 @@ const tg2cProbe = cachedProbe(() => {
 // field to the screen-right. From this station the beam meets the LVOT flow at
 // ~40 deg (the model's root / LVOT geometry); the deep TG 5C, advanced to the
 // apex, is the window aligned with ejection for the AV CW / LVOT PW pair.
-const TGLAX_ADV = [0, 1.5], TGLAX_OMNI = [90, 160], TGLAX_OMNI_REF = 125;   // (the readout kept near the textbook 120-140 deg)
+// (review 13, TEE-1 / WI13) The plane also holds the LV along its length: the LV
+// axis (endocardial apex -> mitral centre) within TGLAX_LV deg of the plane, the
+// mitral centre within TGLAX_MV cm and the aortic valve within TGLAX_AV cm, the AV
+// inside the sector on the screen-right, the papillary heads off the plane (no free
+// head islands), the transducer on the gastric path; omniplane in the tip frame.
+// (The station lies ~3.5 cm off the apex-MV-AV plane: a compromise plane, the apex
+// near the left sector edge, the MV mid-right, the LVOT and AV far right.)
+const TGLAX_ADV = [0, 3], TGLAX_OMNI = [110, 145], TGLAX_LV = 10, TGLAX_MV = 1.0, TGLAX_AV = 0.8, TGLAX_HEAD = 0.5;
 const tgLaxProbe = cachedProbe(() => {
-  const tg = tgsaxProbe(), ax = norm(vsub(A, LM.LVOT0));
+  const tg = tgsaxProbe(), ax = norm(vsub(A, LM.LVOT0)), lvax = norm(vsub(M, APEX));
+  const heads = tg2cGeo().flatMap((G) => G.A.pap.map((pp) => pp.b));
   let best = null;
-  for (let adv = TGLAX_ADV[0]; adv <= TGLAX_ADV[1]; adv += 0.5) for (let f = -30; f <= 30; f += 3) for (let rot = -30; rot <= 30; rot += 5) {
-    const b = teeManipulate(tg, { advance: adv, flex: f, rotate: rot });
-    for (let th = 0; th < 180; th += 2) {
-      const p = teeManipulate(b, { omni: th }), om = teeOmni(p);
-      if (om < TGLAX_OMNI[0] || om > TGLAX_OMNI[1]) continue;
-      const avOff = distToPlane(p, A), avAng = inPlaneAng(p, A) * 180 / Math.PI;
-      if (avOff > 0.3 || avAng < 3 || avAng > 38) continue;
-      const rootOut = Math.asin(Math.min(1, Math.abs(vdot(LM.U_AO, p.normal)))) * 180 / Math.PI;
-      const beam = Math.acos(Math.min(1, Math.abs(vdot(norm(vsub(A, p.pos)), ax)))) * 180 / Math.PI;
-      const s = Math.max(0, rootOut - 3) + 0.15 * beam + avOff + 0.02 * (Math.abs(f) + Math.abs(rot)) + 0.03 * Math.max(0, Math.abs(om - TGLAX_OMNI_REF) - 10);
-      if (!best || s < best.s) best = { s, p };
-    }
-  }
+  const score = (p, adv, f, rot) => {
+    const om = teeOmni(p);
+    const lvOut = Math.asin(Math.min(1, Math.abs(vdot(lvax, p.normal)))) * 180 / Math.PI;
+    const mv = distToPlane(p, M), av = distToPlane(p, A), avAng = inPlaneAng(p, A) * 180 / Math.PI, mvAng = inPlaneAng(p, M) * 180 / Math.PI;
+    const beam = Math.acos(Math.min(1, Math.abs(vdot(norm(vsub(A, p.pos)), ax)))) * 180 / Math.PI;
+    const hd = Math.min(...heads.map((h) => distToPlane(p, h)));
+    return Math.max(0, lvOut - TGLAX_LV + 2) + 4 * Math.max(0, mv - TGLAX_MV + 0.25) + 4 * Math.max(0, av - TGLAX_AV + 0.1)
+      + 0.5 * Math.max(0, 5 - avAng) + 0.5 * Math.max(0, avAng - 38) + 0.3 * Math.max(0, Math.abs(mvAng) - 32) + 3 * Math.max(0, TGLAX_HEAD + 0.05 - hd)
+      + 0.5 * Math.max(0, TGLAX_OMNI[0] + 2 - om) + 0.5 * Math.max(0, om - TGLAX_OMNI[1] + 2)
+      + 200 * Math.max(0, gastricPathDist(p.pos) - 0.45)
+      + 0.1 * lvOut + 0.5 * (mv + av) + 0.02 * beam + 0.01 * (Math.abs(f) + Math.abs(rot) + 5 * adv);
+  };
+  const tryIt = (adv, f, rot, th) => {
+    if (adv < TGLAX_ADV[0] || adv > TGLAX_ADV[1]) return;
+    const p = teeManipulate(tg, { advance: adv, flex: f, rotate: rot, omni: th }), s = score(p, adv, f, rot);
+    if (!best || s < best.s) best = { s, p, k: [adv, f, rot, th] };
+  };
+  for (let adv = TGLAX_ADV[0]; adv <= TGLAX_ADV[1]; adv += 0.5) for (let f = -30; f <= 60; f += 6) for (let rot = -60; rot <= 60; rot += 10)
+    for (let th = TGLAX_OMNI[0]; th <= TGLAX_OMNI[1]; th += 5) tryIt(adv, f, rot, th);
+  const [a0, f0, r0, t0] = best.k;
+  for (let adv = a0 - 0.5; adv <= a0 + 0.5; adv += 0.25) for (let f = f0 - 6; f <= f0 + 6; f += 2) for (let rot = r0 - 10; rot <= r0 + 10; rot += 2.5)
+    for (let th = t0 - 5; th <= t0 + 5; th += 1) tryIt(adv, f, rot, th);
   return best.p;
 });
 // body-classifier areas (cm2) of a probe's sector at a coarse step (preset searches)
@@ -1309,22 +1327,33 @@ const tgBasalSaxProbe = cachedProbe(() => {
   }
   return best.p;
 });
-// TG RV inflow (~100-160 deg): the probe at the TG mid station (the TG SAX
+// TG RV inflow (~90-125 deg): the probe at the TG mid station (the TG SAX
 // contact) at the two-chamber angle, turned to the patient's right onto the
-// tricuspid valve (within 0.8 cm of the plane), the omniplane and flex adjusted
-// for the most RV (end-diastole and end-systole) and RA: the RA, the tricuspid
-// leaflets and their chordae, the RV inflow and apex.
+// tricuspid valve, the omniplane and flex adjusted for the RV (end-diastole and
+// end-systole) and the RA at both phases: the RV apex on the screen-left, the
+// tricuspid leaflets and chordae near the centre, the RA on the right throughout
+// the cycle. (Review 13, TEE-9 / WI13: the RA is scored at both phases with a weight
+// comparable to the RV, and the tricuspid centre is held within TGRVIN_TV cm of the
+// plane and TGRVIN_ANG deg of the beam at both phases, so the search cannot push the
+// valve to the sector edge for RV area; the transducer stays on the gastric path.)
+const TGRVIN_OMNI = [90, 125], TGRVIN_TV = 0.5, TGRVIN_ANG = 25;
 const tgRvInProbe = cachedProbe(() => {
-  const b = teeManipulate(tgsaxProbe(), { omni: 90 }), om0 = teeOmni(b);
+  const tg = tgsaxProbe(), Ts = [A0.valves.tricuspid.c, A_ES.valves.tricuspid.c];
   let best = null;
-  for (let rot = 20; rot <= 80; rot += 10) for (let d = 0; d <= 90; d += 15) for (const f of [-25, -10, 5]) {
-    const p = teeManipulate(b, { rotate: rot, omni: om0 + d, flex: f });
-    const tv = distToPlane(p, T);
-    if (tv > 0.8) continue;
-    const c0 = sectorAreas(p, A0, 14, 0.5), c1 = sectorAreas(p, A_ES, 14, 0.5);
-    const s = -Math.min(c0(BODY.RV), 2.5 * c1(BODY.RV)) - 0.5 * Math.min(c0(BODY.RA), 6) + 0.3 * (c0(BODY.LV) + 0.3 * c0(BODY.LUNG)) + 2 * tv;
-    if (!best || s < best.s) best = { s, p };
-  }
+  const tryIt = (rot, th, f, fine) => {
+    const p = teeManipulate(tg, { rotate: rot, omni: th, flex: f });
+    const tv = Math.max(...Ts.map((q) => distToPlane(p, q))), ta = Math.max(...Ts.map((q) => Math.abs(inPlaneAng(p, q)))) * 180 / Math.PI;
+    const om = teeOmni(p), pd = gastricPathDist(p.pos);
+    const pen = 10 * Math.max(0, tv - TGRVIN_TV + 0.05) + Math.max(0, ta - TGRVIN_ANG + 2) + Math.max(0, TGRVIN_OMNI[0] + 2 - om) + Math.max(0, om - TGRVIN_OMNI[1] + 2) + 200 * Math.max(0, pd - 0.45);
+    if (!fine && pen > 3) return;
+    const h = fine ? 0.3 : 0.5, c0 = sectorAreas(p, A0, 14, h), c1 = sectorAreas(p, A_ES, 14, h);
+    const s = -Math.min(c0(BODY.RV), 2.5 * c1(BODY.RV)) - 3 * Math.min(c0(BODY.RA), 8) - 3 * Math.min(c1(BODY.RA), 8)
+      + 0.3 * (c0(BODY.LV) + 0.3 * c0(BODY.LUNG)) + 2 * tv + 5 * pen;
+    if (!best || s < best.s) best = { s, p, k: [rot, th, f] };
+  };
+  for (let rot = 0; rot <= 90; rot += 10) for (let th = TGRVIN_OMNI[0]; th <= TGRVIN_OMNI[1]; th += 5) for (let f = -30; f <= 30; f += 10) tryIt(rot, th, f, false);
+  const [r0, t0, f0] = best.k; best = null;
+  for (let rot = r0 - 5; rot <= r0 + 5; rot += 2.5) for (let th = t0 - 4; th <= t0 + 4; th += 2) for (let f = f0 - 5; f <= f0 + 5; f += 2.5) tryIt(rot, th, f, true);
   return best.p;
 });
 // ME ascending-aortic short axis (~0-40 deg): the probe withdrawn up the

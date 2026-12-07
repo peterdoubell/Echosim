@@ -6438,7 +6438,8 @@ SECTION = 'Pathology';
     KNOWN = false;
   }
   for (const vn of ['TG2C', 'TGLAX']) {
-    const p = TEE_VIEWS[vn].probe(), o0 = teeOmni(p);
+    // (both readouts from the path tip axis: the rotated probe carries no tip of its own)
+    const p = TEE_VIEWS[vn].probe(), o0 = teeOmni({ pos: p.pos, dir: p.dir, lat: p.lat, normal: p.normal });
     let worst = 0, flexWorst = 0;
     for (const ax of [p.lat, p.normal]) for (const sg of [-1, 1]) {
       const k = unit(ax), an = sg * 3 * Math.PI / 180;
@@ -6452,6 +6453,39 @@ SECTION = 'Pathology';
     }
     check(g12, `${vn}: readout change for a 3 deg beam change (probe rotated, path tip axis)`, worst, [0, 5], 'deg');
     check(g12, `${vn}: plane rotation for 3 deg of flex with the omniplane held`, flexWorst, [0, 5], 'deg');
+  }
+  SECTION = sec0;
+}
+// ---- review 13, tee WI13: transgastric presets (TEE-1, TEE-9, TEE-3) ----------
+// TG LAX holds the LV along its length (LV axis in plane, MV and AV through their
+// leaflets, AV on the screen-right, no free papillary-head islands); TG RV inflow
+// keeps the RA in the sector and the tricuspid valve near the beam at both phases.
+{
+  const sec0 = SECTION; SECTION = 'TEE';
+  const g13 = 'TEE transgastric presets (review 13)';
+  const apex = [0, LM.LV.apexY - LM.LV.wall * LM.LV.apexWallFrac, 0];
+  const off = (p, q) => Math.abs(dot(sub(q, p.pos), p.normal));
+  const angIn = (p, q) => { const w = sub(q, p.pos); return Math.atan2(dot(w, p.lat), dot(w, p.dir)) * 180 / Math.PI; };
+  {
+    const p = TEE_VIEWS.TGLAX.probe();
+    for (const [G, ph] of [[GED, 'ED'], [GES, 'ES']]) {
+      const A = G.A, mv = A.valves.mitral.c, av = A.valves.aortic.c;
+      check(g13, `TGLAX: LV axis (apex -> mitral centre) out of the plane (${ph})`, Math.asin(Math.min(1, Math.abs(dot(unit(sub(mv, apex)), p.normal)))) * 180 / Math.PI, [0, 10], 'deg');
+      check(g13, `TGLAX: mitral centre from the plane (${ph})`, off(p, mv), [0, 1.0], 'cm');
+      check(g13, `TGLAX: aortic valve from the plane (${ph})`, off(p, av), [0, 0.8], 'cm');
+      check(g13, `TGLAX: aortic valve in the sector on the screen-right (in-plane angle, ${ph})`, angIn(p, av), [3, 42], 'deg');
+      check(g13, `TGLAX: papillary heads off the plane (no free head islands, nearest, ${ph})`, Math.min(...A.pap.map((pp) => off(p, pp.b))), [0.5, 10], 'cm');
+    }
+  }
+  {
+    const p = TEE_VIEWS.TGRVIN.probe();
+    for (const [G, ph] of [[GED, 'ED'], [GES, 'ES']]) {
+      const A = G.A, tv = A.valves.tricuspid.c, S = planeSample(TEE_VIEWS.TGRVIN, G, {}, 0.1);
+      check(g13, `TGRVIN: RA lumen in the sector (${ph})`, areaOf(S, cellsWhere(S, (l) => l === TISSUE.RA)), [6, 40], 'cm2');
+      check(g13, `TGRVIN: tricuspid centre from the plane (${ph})`, off(p, tv), [0, 0.5], 'cm');
+      check(g13, `TGRVIN: tricuspid centre off the beam axis (${ph})`, Math.abs(angIn(p, tv)), [0, 25], 'deg');
+    }
+    check(g13, 'TGRVIN: apical region on the screen-left (in-plane angle of the LV apex)', angIn(p, apex), [-90, 0], 'deg');
   }
   SECTION = sec0;
 }
