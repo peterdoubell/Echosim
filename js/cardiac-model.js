@@ -248,7 +248,7 @@ const OPEN_TAU_OPEN = 0.008, OPEN_TAU_CLOSE = 0.008, OPEN_LEAD_O = 0.007, OPEN_L
 // had stopped. Floating toward closure a little earlier in the deceleration,
 // as the sinus vortices push them, they shut over ~27 ms as the flow ends.)
 const OPEN_Q_AV = 0.2, OPEN_Q_SL = 0.12, OPEN_Q_AO = 0.2;   // flow (x peak) for a fully open valve
-const OPEN_Q_MV = 0.65;   // mitral: flow (x peak) for a fully open valve past the ~45% float-open (see build)
+const OPEN_Q_MV = 0.65;   // mitral in diastasis: flow (x peak) for a fully open valve past the ~45% float-open (see build)
 const _openCache = new WeakMap();
 function openTrace(path) {
   const sum = hemoSummary(path);
@@ -265,14 +265,16 @@ function openTrace(path) {
   const L = Math.round(OPEN_LEAD / T * OPEN_N), Lo = Math.round(OPEN_LEAD_O / T * OPEN_N), dt = T / OPEN_N;
   // (review 13, PHY-6: the mitral opening saturated at 20% of peak flow, so the
   // leaflets stayed wide open through diastasis, an MS-like plateau on M-mode.
-  // `qSemi`: a valve is ~45% open at small flows and fully open only near
-  // qSemi, so it floats to semi-closure in diastasis (the E-F slope) and
-  // reopens with the A wave; its 10%-open events move by a few ms at most)
-  const build = (q, qFull, qSemi) => {
+  // Between the E peak and the A peak (`win`) the mitral target follows the
+  // flow (~45% open at small flows, fully open only near qSemi), so the
+  // leaflets float to semi-closure in diastasis (the E-F slope) and reopen with
+  // the A wave. Outside that window (opening, A-wave closure) the curve is the
+  // plain one, so the valve events and the closure time are unchanged.)
+  const build = (q, qFull, qSemi, win) => {
     const tgt = new Float32Array(OPEN_N), out = new Float32Array(OPEN_N);
     for (let i = 0; i < OPEN_N; i++) {
       const qi = Math.min(q[(i + Lo) % OPEN_N], q[(i + L) % OPEN_N]);
-      tgt[i] = 0.02 + 0.98 * (qSemi ? 0.45 * smoothstep(0, qFull, qi) + 0.55 * smoothstep(0.5 * qFull, qSemi, qi) : smoothstep(0, qFull, qi));
+      tgt[i] = 0.02 + 0.98 * (win && win[i] ? 0.45 * smoothstep(0, qFull, qi) + 0.55 * smoothstep(0.5 * qFull, qSemi, qi) : smoothstep(0, qFull, qi));
     }
     let o = tgt[OPEN_N - 1];
     for (let pass = 0; pass < 2; pass++) for (let i = 0; i < OPEN_N; i++) {   // (2nd pass: periodic steady state)
@@ -281,8 +283,27 @@ function openTrace(path) {
     }
     return out;
   };
-  tr = { av: build(qmv, OPEN_Q_AV * sum.QmvMax, OPEN_Q_MV * sum.QmvMax), sl: build(qao, OPEN_Q_AO * sum.QaoMax),
+  // the diastasis window: from the E peak (the largest inflow) to the A peak
+  // (the largest inflow 0.15-0.6 of a cycle later, at least 20% of the E peak);
+  // none when E and A fuse or there is no A (atrial fibrillation)
+  const mvWin = (() => {
+    let iE = 0;
+    for (let i = 1; i < OPEN_N; i++) if (qmv[i] > qmv[iE]) iE = i;
+    let iA = -1, qA = 0.2 * qmv[iE];
+    for (let k = Math.round(0.15 * OPEN_N); k <= Math.round(0.6 * OPEN_N); k++) {
+      const i = (iE + k) % OPEN_N;
+      if (qmv[i] > qA && qmv[i] >= qmv[(i + OPEN_N - 1) % OPEN_N] && qmv[i] >= qmv[(i + 1) % OPEN_N]) { qA = qmv[i]; iA = i; }
+    }
+    if (iA < 0) return null;
+    const w = new Uint8Array(OPEN_N);
+    for (let i = iE; i !== iA; i = (i + 1) % OPEN_N) w[(i + OPEN_N - L) % OPEN_N] = 1;   // (in the build's lead-shifted index)
+    return w;
+  })();
+  tr = { av: build(qmv, OPEN_Q_AV * sum.QmvMax), sl: build(qao, OPEN_Q_AO * sum.QaoMax),
     tv: build(qtv, OPEN_Q_AV * qtvMax), pv: build(qpa, OPEN_Q_SL * qpaMax) };
+  // the displayed mitral opening (semi-closure in diastasis); the valve events
+  // below and the stenotic opening read the plain curve
+  tr.mv = mvWin ? build(qmv, OPEN_Q_AV * sum.QmvMax, OPEN_Q_MV * sum.QmvMax, mvWin) : tr.av;
   // AV-valve events (10 % open): closure nearest the QRS, opening nearest
   // mid-cycle, for the mitral (left) and tricuspid (right) — rvPhase's anchors
   const cross = (arr, closing, near) => {
@@ -301,7 +322,8 @@ function openTrace(path) {
   return tr;
 }
 function valveOpening(name, phase, tr, path) {
-  const arr = name === 'tricuspid' ? tr.tv : name === 'pulmonic' ? tr.pv : VALVES[name].opensInDiastole ? tr.av : tr.sl;
+  const arr = name === 'tricuspid' ? tr.tv : name === 'pulmonic' ? tr.pv : name === 'mitral' ? (path && path.mitralStenosis ? tr.av : tr.mv)
+    : VALVES[name].opensInDiastole ? tr.av : tr.sl;
   const x = (((phase % 1) + 1) % 1) * OPEN_N, i0 = Math.floor(x) % OPEN_N, f = x - Math.floor(x);
   let o = arr[i0] + (arr[(i0 + 1) % OPEN_N] - arr[i0]) * f;
   // pathology tweaks
@@ -2107,16 +2129,25 @@ function aortaPath(A) {
   return c;
 }
 // AS plume helpers (review 13, PHY-4): a slow smooth 3D noise in [-1, 1] that
-// drifts through the cycle (the plume's border wanders, ~1-2 cm features), and
+// drifts through the cycle (the plume's border wanders, ~1-2 cm features with
+// a finer ~0.8 cm ripple), and
 // the colour variance across the plume: highest in the core and the shear
-// layer, falling toward the edge (q = distance / width) and the head (d, cm).
+// layer, falling toward the edge (q = distance / width), the head (d, cm) and
+// where the plume runs slowly (sp, m/s: the fading ends of its two parts).
 function asNoise(x, y, z, ph) {
   const t = 6.2832 * ph;
-  return 0.6 * Math.sin(3.1 * x + 1.3 * y - 0.7 * z + t) * Math.sin(1.1 * x - 2.9 * y + 1.7 * z - 2 * t)
-    + 0.4 * Math.sin(4.7 * x - 3.9 * z + 1.9 * y - 3 * t);
+  return 0.5 * Math.sin(3.1 * x + 1.3 * y - 0.7 * z + t) * Math.sin(1.1 * x - 2.9 * y + 1.7 * z - 2 * t)
+    + 0.3 * Math.sin(4.7 * x - 3.9 * z + 1.9 * y - 3 * t) + 0.2 * Math.sin(5.3 * y - 6.1 * x + 4.4 * z + 4 * t);
 }
-function asVariance(q, d) {
-  return (0.95 - 0.8 * smoothstep(0.45, 1.1, q)) * (1 - 0.4 * smoothstep(3, 5, d));
+function asVariance(q, d, sp) {
+  return (0.95 - 0.8 * smoothstep(0.65, 0.9, q)) * (1 - 0.4 * smoothstep(3, 5, d)) * (0.2 + 0.8 * smoothstep(0.4, 1.5, sp));
+}
+// the plume's speed profile across it (q = distance / width): it falls from
+// the core outward before the variance does (asVariance), to a slow fringe
+// (< ~0.7 m/s) past q 0.85, so no sample runs laminar above twice the Nyquist
+// limit (barcode stripes) and the plume's border is graded, not mosaic
+function asProfile(q) {
+  return 0.85 * (1 - smoothstep(0.2, 0.85, q)) + 0.15 * (1 - smoothstep(0.85, 1.4, q));
 }
 function aorticFlow(px, py, pz, G, H, phase) {
   if (!G.A || !G.A.ao) return;
@@ -2149,11 +2180,10 @@ function aorticFlow(px, py, pz, G, H, phase) {
         // (review 13, PHY-4: this part fades in over 1.8-3.3 cm from the valve as
         // velocityAt's LVOT-axis cone fades out: one plume, soft noisy edge)
         const kV = smoothstep(1.8, 3.3, dV);
-        const rr = q * r, w = (Math.sqrt(H.AVA / Math.PI) + 0.18 * dV) * (1 + 0.15 * asNoise(px, py, pz, phase)), qj = rr / w;
-        if (H.vAS > 0.05 && kV > 0 && qj < 1.35 && dV < 5) {
-          const prof = (1 - smoothstep(0.6, 1.35, qj)) * (dV > 4 ? 5 - dV : 1) * kV;
-          considerFlow(true, g.u[0], g.u[1], g.u[2], H.vAS * prof / (1 + Math.max(0, dV - 0.8) / 3.5), FLOW.AS_JET,
-            clamp((H.vAS - 1.0) / 1.0, 0, 1) * asVariance(qj, dV));
+        const rr = q * r, w = (Math.sqrt(H.AVA / Math.PI) + 0.18 * dV) * (1 + 0.2 * asNoise(px, py, pz, phase)), qj = rr / w;
+        if (H.vAS > 0.05 && kV > 0 && qj < 1.4 && dV < 5) {
+          const prof = asProfile(qj) * (dV > 4 ? 5 - dV : 1) * kV, sp = H.vAS * prof / (1 + Math.max(0, dV - 0.8) / 3.5);
+          considerFlow(true, g.u[0], g.u[1], g.u[2], sp, FLOW.AS_JET, clamp((H.vAS - 1.0) / 1.0, 0, 1) * asVariance(qj, dV, sp));
         }
         const k = smoothstep(4, 5.5, dV), fw = v * (1 - q * q * q) * k;
         const e = Math.sin(2.3 * px + 1.7 * pz + 12.57 * phase) * Math.sin(1.9 * py - 2.6 * pz + 6.28 * phase);
@@ -2323,18 +2353,19 @@ export function velocityAt(px, py, pz, G, path = {}, flowMask = 0) {
       const turb = clamp((H.vAS - 1.0) / 1.0, 0, 1);
       if (lAlong >= 0) {
         // (review 13, PHY-4: one graded plume. The cone along the LVOT axis, in
-        // line with the CW cursor, carries the jet over its first ~2 cm and
-        // fades out over 1.8-3.3 cm while aorticFlow's vessel-following part
-        // fades in, so there is no notch; a soft edge whose width wanders
-        // +/-15% with a slow 3D noise instead of a hard q = 1.25 cut, and the
+        // line with the CW cursor, carries the jet over its first ~3 cm and
+        // fades out over 3-4.5 cm, overlapping aorticFlow's vessel-following
+        // part (fading in over 1.8-3.3 cm), so there is no notch and no gap
+        // with plug flow; a soft edge whose width wanders +/-30% with a slow
+        // 3D noise instead of a hard q = 1.25 cut, a slow fringe, and the
         // variance highest in the core and shear layer, falling to the edge)
-        const kL = 1 - smoothstep(1.8, 3.3, lAlong);
-        if (kL > 0 && inAo) {
-          const w = (r0 + 0.15 * lAlong) * (1 + 0.15 * asNoise(px, py, pz, phase)), q = lPerp / w;
-          const prof = 1 - smoothstep(0.6, 1.35, q);
-          if (prof > 0) considerFlow(true, AX_LVOT[0], AX_LVOT[1], AX_LVOT[2],
-            H.vAS * prof * kL / (1 + Math.max(0, lAlong - 0.8) / 3.5), FLOW.AS_JET,
-            turb * asVariance(q, lAlong) * (0.6 + 0.4 * smoothstep(0, 0.6, lAlong)));
+        const kL = 1 - smoothstep(3, 4.5, lAlong);
+        // (past the root the cone runs on into the ascending aorta's lumen)
+        const w = kL > 0 ? (r0 + 0.22 * lAlong) * (1 + 0.3 * asNoise(px, py, pz, phase)) : 0, q = lPerp / w;
+        if (kL > 0 && q < 1.4 && (inAo || (lAlong > 1 && lumenDist(px, py, pz, G.A, 'AO') < 0))) {
+          const prof = asProfile(q);
+          const sp = H.vAS * prof * kL / (1 + Math.max(0, lAlong - 0.8) / 3.5);
+          if (prof > 0) considerFlow(true, AX_LVOT[0], AX_LVOT[1], AX_LVOT[2], sp, FLOW.AS_JET, turb * asVariance(q, lAlong, sp));
         }
       } else if (lAlong > -1.5 && ((inLV && py > G.lv.c[1]) || inAo || lPerp < 0.9)) {
         // flow acceleration below the valve: hemispheric shells converging on the
