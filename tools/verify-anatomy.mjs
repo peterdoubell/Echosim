@@ -6618,7 +6618,7 @@ SECTION = 'Pathology';
       const A = G.A, pp = applyTrack(p, TEE_VIEWS.MEBICAVAL, A);
       const s1 = scr(pp, add(A.svc.a, mul(unit(sub(A.svc.b, A.svc.a)), 1.5))), s2 = scr(pp, add(A.ivc.a, mul(unit(sub(A.ivc.b, A.ivc.a)), 1.5)));
       check(g14, `MEBICAVAL: caval line (1.5 cm into each cava) tilt from horizontal (${ph})`, Math.atan2(Math.abs(s2[1] - s1[1]), Math.abs(s2[0] - s1[0])) * 180 / Math.PI, [0, 20], 'deg',
-        'above 15 deg: the caval line runs obliquely to the oesophagus (TEE-2, caval re-seating not this round)');
+        'TEE-2: the cavae lie level across the screen (b262fd2 33.5 deg)');
       check(g14, `MEBICAVAL: IVC point depth minus SVC point depth (${ph})`, s2[1] - s1[1], [-2.5, 2.5], 'cm');
     }
   }
