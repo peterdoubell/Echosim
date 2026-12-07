@@ -181,6 +181,66 @@ if (want('pv')) {
   check(g, 'normal ME LAA pvPw: D peak / b262fd2', Dp / PVPW_B262.D, [0.95, 1.05], '', `${Dp.toFixed(3)} / ${PVPW_B262.D} m/s`);
 }
 
+// ---- AS: one graded plume aligned with the CW beam (WI22) -----------------------
+// The model's AS_JET field sampled on the view plane on a 0.05 cm grid (an
+// unclipped colour box): AS_JET at >= 0.3 m/s counts as colour.
+function asScan(view, phase) {
+  const path = { aorticStenosis: true, lvh: true };
+  const R = renderDoppler(view, phase, path, { color: false });
+  const G = R.G, pr = R.probe, O = G.A.valves.aortic.c, h = 0.05;
+  const Os = [dot(sub(O, pr.pos), pr.lat), dot(sub(O, pr.pos), pr.dir)];
+  const pts = [];
+  for (let y = Os[1] - 6; y <= Os[1] + 6; y += h) for (let x = Os[0] - 6; x <= Os[0] + 6; x += h) {
+    const q = [0, 1, 2].map((a) => pr.pos[a] + pr.dir[a] * y + pr.lat[a] * x);
+    const v = velocityAt(q[0], q[1], q[2], G, path);
+    if (!v || v.flow !== FLOW.AS_JET || v.speed < 0.3) continue;
+    pts.push({ x: x - Os[0], y: y - Os[1], v: [dot([v.vx, v.vy, v.vz], pr.lat), dot([v.vx, v.vy, v.vz], pr.dir)], sp: v.speed, vr: v.variance || 0 });
+  }
+  // CW beam: transducer -> valve, in plane
+  const bl = Math.hypot(Os[0], Os[1]), beam = [Os[0] / bl, Os[1] / bl];
+  // jet direction: mean in-plane velocity of the fast core within 1 cm
+  let jd = [0, 0]; for (const p of pts) if (Math.hypot(p.x, p.y) < 1 && p.sp > 2) { jd[0] += p.v[0]; jd[1] += p.v[1]; }
+  let l = Math.hypot(jd[0], jd[1]) || 1; jd = [jd[0] / l, jd[1] / l];
+  const S = (p) => p.x * jd[0] + p.y * jd[1], T = (p) => -p.x * jd[1] + p.y * jd[0];
+  // near-valve colour (first 2 cm downstream): principal axis vs the beam
+  const nv = pts.filter((p) => S(p) > 0 && Math.hypot(p.x, p.y) <= 2);
+  let mx = 0, my = 0; for (const p of nv) { mx += p.x; my += p.y; } mx /= nv.length || 1; my /= nv.length || 1;
+  let sxx = 0, syy = 0, sxy = 0; for (const p of nv) { sxx += (p.x - mx) ** 2; syy += (p.y - my) ** 2; sxy += (p.x - mx) * (p.y - my); }
+  const th = 0.5 * Math.atan2(2 * sxy, sxx - syy), ax = [Math.cos(th), Math.sin(th)];
+  const angBeam = Math.acos(Math.min(1, Math.abs(ax[0] * beam[0] + ax[1] * beam[1]))) * 180 / Math.PI;
+  const angJet = Math.acos(Math.min(1, Math.abs(ax[0] * jd[0] + ax[1] * jd[1]))) * 180 / Math.PI;
+  // per 0.1 cm slice along the jet over its first 3 cm: edges and the outer quarter of the width
+  const bins = [];
+  for (const p of pts) { const s = S(p); if (s < 0 || s >= 3) continue; const b = Math.floor(s / 0.1); (bins[b] = bins[b] || []).push(p); }
+  let nOut = 0, nOutHi = 0, nHi = 0, n3 = 0;
+  const e0 = [], e1 = [];
+  for (let b = 0; b < 30; b++) {
+    const B = bins[b]; if (!B || B.length < 2) { e0.push(null); e1.push(null); continue; }
+    let t0 = Infinity, t1 = -Infinity; for (const p of B) { const t = T(p); t0 = Math.min(t0, t); t1 = Math.max(t1, t); }
+    e0.push(t0); e1.push(t1);
+    const W = t1 - t0;
+    for (const p of B) { const t = T(p); n3++; if (p.vr >= 0.5) nHi++; if (t - t0 < 0.125 * W || t1 - t < 0.125 * W) { nOut++; if (p.vr >= 0.5) nOutHi++; } }
+  }
+  // straight edges: in every 1.5 cm window, the largest departure of each edge from its chord
+  let straight = Infinity;
+  for (const E of [e0, e1]) for (let a = 0; a + 15 < 30; a++) {
+    let ok = true; for (let k = a; k <= a + 15; k++) if (E[k] == null) ok = false;
+    if (!ok) continue;
+    let dev = 0; for (let k = a; k <= a + 15; k++) dev = Math.max(dev, Math.abs(E[k] - (E[a] + (E[a + 15] - E[a]) * (k - a) / 15)));
+    straight = Math.min(straight, dev);
+  }
+  return { area: pts.length * h * h, nvArea: nv.length * h * h, angBeam, angJet, outHi: nOut ? nOutHi / nOut : null, hi: n3 ? nHi / n3 : null, straight: straight === Infinity ? null : straight, spec: R };
+}
+if (want('as')) {
+  const g = 'AS plume (WI22)';
+  for (const vw of ['A5C', 'DTG5C']) {
+    const m = asScan(vw, 0.2);
+    check(g, `severe AS ${vw} (0.2): near-valve colour (first 2 cm) long axis to the CW beam`, m.angBeam, [0, 20], 'deg', `to the jet velocity ${m.angJet.toFixed(0)} deg; near-valve ${m.nvArea.toFixed(2)} of ${m.area.toFixed(2)} cm2`);
+    check(g, `severe AS ${vw} (0.2): high-variance share in the outer 25% of the plume width (first 3 cm)`, m.outHi, [0, 0.5], '', `all ${m.hi != null ? m.hi.toFixed(2) : '-'}`);
+    check(g, `severe AS ${vw} (0.2): smallest edge departure from its chord over 1.5 cm (no straight edge)`, m.straight, [0.1, 9], 'cm');
+  }
+}
+
 // ---- report -------------------------------------------------------------------
 const fmt = (v) => (typeof v === 'number' ? v.toFixed(2) : String(v));
 let pass = 0, known = 0, fail = 0, lastGroup = '';

@@ -2097,6 +2097,18 @@ function aortaPath(A) {
   _aoCache.set(A, c);
   return c;
 }
+// AS plume helpers (review 13, PHY-4): a slow smooth 3D noise in [-1, 1] that
+// drifts through the cycle (the plume's border wanders, ~1-2 cm features), and
+// the colour variance across the plume: highest in the core and the shear
+// layer, falling toward the edge (q = distance / width) and the head (d, cm).
+function asNoise(x, y, z, ph) {
+  const t = 6.2832 * ph;
+  return 0.6 * Math.sin(3.1 * x + 1.3 * y - 0.7 * z + t) * Math.sin(1.1 * x - 2.9 * y + 1.7 * z - 2 * t)
+    + 0.4 * Math.sin(4.7 * x - 3.9 * z + 1.9 * y - 3 * t);
+}
+function asVariance(q, d) {
+  return (0.95 - 0.8 * smoothstep(0.45, 1.1, q)) * (1 - 0.4 * smoothstep(3, 5, d));
+}
 function aorticFlow(px, py, pz, G, H, phase) {
   if (!G.A || !G.A.ao) return;
   let v = 0;
@@ -2125,11 +2137,14 @@ function aorticFlow(px, py, pz, G, H, phase) {
       // <= 0.3 m/s (forward and back), blending into the reattached stream by 5.5 cm.
       const dV = Math.hypot(px - asV[0], py - asV[1], pz - asV[2]);
       if (dV < 5.5) {
-        const rr = q * r, w = Math.sqrt(H.AVA / Math.PI) + 0.25 * dV, qj = rr / w;
-        if (H.vAS > 0.05 && qj < 1.25 && dV < 5) {
-          const prof = (qj < 0.8 ? 1 : (1.25 - qj) / 0.45) * (dV > 4 ? 5 - dV : 1);
+        // (review 13, PHY-4: this part fades in over 1.8-3.3 cm from the valve as
+        // velocityAt's LVOT-axis cone fades out: one plume, soft noisy edge)
+        const kV = smoothstep(1.8, 3.3, dV);
+        const rr = q * r, w = (Math.sqrt(H.AVA / Math.PI) + 0.18 * dV) * (1 + 0.15 * asNoise(px, py, pz, phase)), qj = rr / w;
+        if (H.vAS > 0.05 && kV > 0 && qj < 1.35 && dV < 5) {
+          const prof = (1 - smoothstep(0.6, 1.35, qj)) * (dV > 4 ? 5 - dV : 1) * kV;
           considerFlow(true, g.u[0], g.u[1], g.u[2], H.vAS * prof / (1 + Math.max(0, dV - 0.8) / 3.5), FLOW.AS_JET,
-            clamp((H.vAS - 1.0) / 1.0, 0, 1) * 0.9);
+            clamp((H.vAS - 1.0) / 1.0, 0, 1) * asVariance(qj, dV));
         }
         const k = smoothstep(4, 5.5, dV), fw = v * (1 - q * q * q) * k;
         const e = Math.sin(2.3 * px + 1.7 * pz + 12.57 * phase) * Math.sin(1.9 * py - 2.6 * pz + 6.28 * phase);
@@ -2298,12 +2313,19 @@ export function velocityAt(px, py, pz, G, path = {}, flowMask = 0) {
       const r0 = Math.sqrt(H.AVA / Math.PI);
       const turb = clamp((H.vAS - 1.0) / 1.0, 0, 1);
       if (lAlong >= 0) {
-        const w = r0 + 0.25 * lAlong, q = lPerp / w;
-        if (q < 1.25 && inAo) {
-          const prof = q < 0.8 ? 1 : (1.25 - q) / 0.45;
-          considerFlow(true, AX_LVOT[0], AX_LVOT[1], AX_LVOT[2],
-            H.vAS * prof / (1 + Math.max(0, lAlong - 0.8) / 3.5), FLOW.AS_JET,
-            turb * (0.6 + 0.3 * smoothstep(0, 0.6, lAlong)));
+        // (review 13, PHY-4: one graded plume. The cone along the LVOT axis, in
+        // line with the CW cursor, carries the jet over its first ~2 cm and
+        // fades out over 1.8-3.3 cm while aorticFlow's vessel-following part
+        // fades in, so there is no notch; a soft edge whose width wanders
+        // +/-15% with a slow 3D noise instead of a hard q = 1.25 cut, and the
+        // variance highest in the core and shear layer, falling to the edge)
+        const kL = 1 - smoothstep(1.8, 3.3, lAlong);
+        if (kL > 0 && inAo) {
+          const w = (r0 + 0.15 * lAlong) * (1 + 0.15 * asNoise(px, py, pz, phase)), q = lPerp / w;
+          const prof = 1 - smoothstep(0.6, 1.35, q);
+          if (prof > 0) considerFlow(true, AX_LVOT[0], AX_LVOT[1], AX_LVOT[2],
+            H.vAS * prof * kL / (1 + Math.max(0, lAlong - 0.8) / 3.5), FLOW.AS_JET,
+            turb * asVariance(q, lAlong) * (0.6 + 0.4 * smoothstep(0, 0.6, lAlong)));
         }
       } else if (lAlong > -1.5 && ((inLV && py > G.lv.c[1]) || inAo || lPerp < 0.9)) {
         // flow acceleration below the valve: hemispheric shells converging on the
