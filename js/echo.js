@@ -53,6 +53,11 @@ function chestWall(f, n, nn) {
 const DB = {
   blood: -60, myo: -28, valve: -15, calc: -4, peri: -24, liver: -32, fat: -36,
   vwall: -26, vein: -52, soft: -46, lung: -48, medi: -38,
+  // the fossa ovalis: a thin, smooth fibrous membrane (the valve of the foramen
+  // ovale) scatters little of its own; it is seen by its interface echo, a
+  // specular lobe (Z_FOSSA), so it shows where it faces the beam (subcostal, TEE)
+  // and drops out where the beam runs along it (apical four-chamber)
+  fossa: -44,
   // the posterior mediastinum round the oesophagus and descending aorta through a
   // TEE sector (fat and loose connective tissue with fibrous septa, as the
   // transthoracic medi, 2 dB brighter): the 90 deg sector's edge beams cross 5-8 cm
@@ -255,6 +260,10 @@ for (const f of Object.values(FLOW)) {
   const m = FLOW_POOLS[f] != null ? FLOW_POOLS[f] : ANY_POOL;
   for (let k = 0; k < 16; k++) if (m & (1 << k)) POOL_FLOWS[k] |= 1 << f;
 }
+// bodyClassify's echo value of the fossa ovalis membrane (VWALL with an echo
+// below this; every other vessel wall is 0.3-0.55), and the membrane's acoustic
+// impedance (dense collagen, as the parietal pericardium)
+const FOSSA_ECHO = 0.2, Z_FOSSA = 1.85, FOSSA_GAIN = 0.6;
 const Z_OF = {
   [TISSUE.OUTSIDE]: 1.62, [TISSUE.MYO]: 1.68, [TISSUE.LV]: 1.61, [TISSUE.RV]: 1.61,
   [TISSUE.LA]: 1.61, [TISSUE.RA]: 1.61, [TISSUE.AORTA]: 1.61, [TISSUE.VALVE]: 1.72,
@@ -800,7 +809,7 @@ export class EchoView {
     this._depth = new Float32Array(SW * SH);  // cm depth per pixel (0 outside fan)
     this._abin = new Float32Array(SW * SH);   // artifact beam position per pixel (fractional bin)
     this._kind = new Uint8Array(SW * SH);     // tissue kind per pixel (TISSUE.*)
-    this._calcB = new Uint8Array(SW * SH);    // valve calcification per pixel (0, 1 calcified, 2 calcific-AS nodule)
+    this._calcB = new Uint8Array(SW * SH);    // valve calcification per pixel (0, 1 calcified, 2 calcific-AS nodule; 3 the fossa ovalis membrane)
     this._scls = new Uint8Array(SW * SH);     // scatterer population per pixel (see render: setScat)
     this._w2 = new Float32Array(SW * SH);     // squared backscatter amplitude (the speckle's expected power)
     this._zimp = new Float32Array(SW * SH);   // acoustic impedance per pixel (MRayl), for specular echoes
@@ -1178,8 +1187,9 @@ export class EchoView {
         }
         const tissue = t.echo; // capture before velocityAt reuses singletons
         const kind = t.tissue;
-        const tCalc = kind === TISSUE.VALVE ? (t.calc | 0) : 0;
-        if (tCalc) anyCalc = true;
+        // (calcB also flags the fossa ovalis membrane, 3: see FOSSA_ECHO)
+        const tCalc = kind === TISSUE.VALVE ? (t.calc | 0) : kind === TISSUE.VWALL && tissue < FOSSA_ECHO ? 3 : 0;
+        if (tCalc && tCalc < 3) anyCalc = true;
 
         // the scatterer population of this sample (blood / heart / stationary), and
         // (a swinging heart carries its scatterers) classify's displacement of the
@@ -1261,7 +1271,7 @@ export class EchoView {
         else if (kind === TISSUE.PERI_LINE) e = AMP.peri * Math.pow(10, 0.5 * (tissue - 0.3)); // pericardium / Glisson
         else if (kind === TISSUE.LIVER) e = AMP.liver;
         else if (kind === TISSUE.FAT) e = AMP.fat;
-        else if (kind === TISSUE.VWALL) e = AMP.vwall;
+        else if (kind === TISSUE.VWALL) e = tCalc === 3 ? AMP.fossa : AMP.vwall;
         else if (kind === TISSUE.VEIN) e = AMP.vein;
         else if (kind === TISSUE.LUNG) e = AMP.lung;
         else {
@@ -1591,7 +1601,8 @@ export class EchoView {
     // fluid beside it at coarse sampling
     if (!this._specAdd) this._specAdd = new Float32Array(n);
     const refl = this._specAdd; refl.fill(0); this._specPending = true;
-    for (let i = 0; i < n; i++) Z[i] = Z_OF[kind[i]] || 1.45;
+    const calcB = this._calcB;
+    for (let i = 0; i < n; i++) Z[i] = kind[i] === TISSUE.VWALL && calcB[i] === 3 ? Z_FOSSA : Z_OF[kind[i]] || 1.45;
     const h = Math.max(1, this._stride);
     const Zs = this._zsm, T = this._ztmp;
     for (let j = 0; j < SH; j++) {                       // [1,2,1]/4 at spacing h, x then y
@@ -1632,7 +1643,12 @@ export class EchoView {
         const peri = kind[idx] === pk || kind[idx - h] === pk || kind[idx + h] === pk ||
           kind[idx - h * SW] === pk || kind[idx + h * SW] === pk;
         const c8 = c4 * c4;
-        let lobe = peri ? PERI_GAIN * c8 * c8 : GAIN * c8;
+        // the fossa ovalis membrane is thin and smooth on both faces: a broader
+        // lobe (cos^4), so it still shows at the 25-35 deg the subcostal and
+        // bicaval beams meet it, while the apical beam, running along it (> 75
+        // deg), gets nothing - the apical 'drop-out' of the fossa
+        const fos = calcB[idx] === 3 && kind[idx] === TISSUE.VWALL;
+        let lobe = peri ? PERI_GAIN * c8 * c8 : fos ? FOSSA_GAIN * c8 : GAIN * c8;
         // the interface echo belongs to the boundary, not the lumen: the smoothed
         // step spans +-2h px, so (at coarse sampling especially) it would otherwise
         // spill a grey haze several px into a blood pool or effusion. Keep it on

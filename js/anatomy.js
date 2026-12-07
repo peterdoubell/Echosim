@@ -2865,7 +2865,10 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
       // stands out between the thick superior and inferior limbus
       if (dla < 0.4 && dra < 0.4) {
         const s = iasAt(x, y, z, A);
-        if (s.f < 0.35 && Math.abs(s.s) < s.t + 0.15) return bc(BODY.VESSELWALL, 0.35);
+        // (echo 0.1: the renderer's own value for the fossa membrane, FOSSA_ECHO in
+        // echo.js - a weak diffuse echo; its interface echo carries it, so it drops
+        // out where the apical beam runs along it)
+        if (s.f < 0.35 && Math.abs(s.s) < s.t + 0.15) return bc(BODY.VESSELWALL, 0.1);
       }
       return bc(BODY.MYO, 0.55);
     }
