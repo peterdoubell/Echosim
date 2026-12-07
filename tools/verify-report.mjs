@@ -111,7 +111,7 @@ for (const [k, [path, re]] of Object.entries(CASES)) {
   check('MS: every valve-area row names its method (planimetry, pressure half-time)', msRows.length >= 2 && msRows.every((r) => /planimetry|pressure half-time/.test(r.label)), msRows.map((r) => `${r.label} ${r.value}`).join('; '));
   check('MS: no E/A in the LV findings or the LV table', !/E\/A/.test(ms.findings.find((f) => f.section === 'Left ventricle').text) && !lvTbl(ms).some((r) => r.label === 'E/A'));
   const msC = ms.conclusion[0], msA = [...msC.matchAll(/([\d.]+) cm²/g)].map((x) => +x[1]);
-  check('MS: severe, both valve areas quoted below 1.0 cm²', /^Severe mitral stenosis/.test(msC) && msA.length >= 2 && msA.every((x) => x < 1.0), msC.slice(0, 140), true, 'pending circ (WI20: MS_AREA.severe 0.85; the PHT area is 1.07 cm² on b262fd2)');
+  check('MS: severe, both valve areas quoted below 1.0 cm²', /^Severe mitral stenosis/.test(msC) && msA.length >= 2 && msA.every((x) => x < 1.0), msC.slice(0, 140));
   // (4) DCM functional MR: EROA, RVol and RF quoted; the grade agrees with >= 2 of 3
   const dcm = R({ dilated: true }), dmr = dcm.conclusion.find((c) => /mitral regurgitation/.test(c)) || '';
   const band = (v, b) => b.filter((x) => v >= x).length;

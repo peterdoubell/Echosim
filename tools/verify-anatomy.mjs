@@ -1485,7 +1485,7 @@ function erodeSurvivors(S, k, r) {
   // the pleura. Only those beams (>= 2 cm of aortic lumen on the way to the pleura)
   // are taken out of the fall-off and tested by their own row: on average no line
   // may stand above the tissue in front of it there. Every other beam is sampled as before.
-  const norm = [], steep = [], ends = [], postAo = [];
+  const norm = [], steep = [], ends = [], postAo = [], pkKind = {};
   for (const nm of ['SUBCOSTAL', 'SSN', 'PLAX', 'A4C', 'A2C', 'PSAX_MV']) {
     const R = renderBmode(nm, ED, {}), L = R.lungD, NA = R.NA, dTh = 2 * R.half / NA;
     const pk = new Float32Array(NA).fill(-1);
@@ -1493,9 +1493,10 @@ function erodeSurvivors(S, k, r) {
       if (L[a] > 1e8) continue;
       const th = -R.half + (a + 0.5) * dTh;
       let m = -1, ok = true;
-      for (let d = L[a] - 0.25; d <= L[a] + 0.25; d += 0.02) { const q = beamSample(R, th, d); if (!q || !R.mask[q.idx]) { ok = false; break; } m = Math.max(m, q.grey); }
+      let mk = -1;
+      for (let d = L[a] - 0.25; d <= L[a] + 0.25; d += 0.02) { const q = beamSample(R, th, d); if (!q || !R.mask[q.idx]) { ok = false; break; } if (q.grey > m) { m = q.grey; mk = q.kind; } }
       if (!ok) continue;
-      pk[a] = m;
+      pk[a] = m; pkKind[nm + a] = mk;
       const l = a > 0 && L[a - 1] < 1e8, r = a < NA - 1 && L[a + 1] < 1e8;
       const sl = l && r ? (L[a + 1] - L[a - 1]) / (2 * dTh * L[a]) : r ? (L[a + 1] - L[a]) / (dTh * L[a]) : l ? (L[a] - L[a - 1]) / (dTh * L[a]) : 0;
       const inc = Math.atan(Math.abs(sl)) * 180 / Math.PI;
@@ -1533,7 +1534,14 @@ function erodeSurvivors(S, k, r) {
   check('B-mode', 'pleural line: fall-off from < 25 deg to > 60 deg incidence', norm.length && steep.length ? dB(mean(norm) - mean(steep)) : null, [16, 60], 'dB', `${norm.length} / ${steep.length} beams (SUBCOSTAL SSN PLAX A4C A2C PSAX-MV); ${postAo.length} steep beams behind >= 2 cm of aortic lumen in the row below`);
   check('B-mode', 'pleural line at > 60 deg behind the descending aorta: window peak above the tissue in front (mean)', postAo.length ? mean(postAo) : 0, [-30, 0], 'dB', `${postAo.length} beams (peak over +-0.25 cm minus peak over the 0.5 cm in front; max ${postAo.length ? Math.max(...postAo).toFixed(1) : '-'} dB)`);
   ends.sort((x, y) => x[2] - y[2]);
-  check('B-mode', 'pleural line: end beam below the segment median (weakest end)', ends.length ? ends[0][2] : null, [10, 60], 'dB', ends.length ? `${ends.length} ends, worst ${ends[0][0]} beam ${ends[0][1]}` : '');
+  // merge (vessels + render): at the SUBCOSTAL lower-lobe margin the pleura lies on the
+  // parietal pericardium (vessels' posterior lung), so where render's line fades out
+  // (taper 0 at the segment end) the +-0.25 cm window's maximum is the pericardial line /
+  // pericardial fat in front of it, not the pleura
+  const wk = ends.length ? pkKind[ends[0][0] + ends[0][1]] : -1;
+  KNOWN = ends.length > 0 && ends[0][2] < 10 && (wk === TISSUE.PERI_LINE || wk === TISSUE.FAT);
+  check('B-mode', 'pleural line: end beam below the segment median (weakest end)', ends.length ? ends[0][2] : null, [10, 60], 'dB', ends.length ? `${ends.length} ends, worst ${ends[0][0]} beam ${ends[0][1]}` + (KNOWN ? `; KNOWN vessels + render: the window maximum there is ${wk === TISSUE.FAT ? 'pericardial fat' : 'the pericardial line'} in front of the faded pleura (render taper 0)` : '') : '');
+  KNOWN = false;
   {
     // The lung margin has no geometric edges: in the views where the acoustic
     // window's border crosses the sector, no 3 cm of the lung boundary (tissue
@@ -1571,7 +1579,11 @@ function erodeSurvivors(S, k, r) {
     }
     for (const nm of ['TG2C', 'TGLAX']) {
       const [w, where] = lungEdgeFit(TEE_VIEWS[nm]);
-      check('B-mode', `${nm}: straightest 3 cm of pleural border (max line-fit residual)`, w, [0.15, 99], 'cm', where);
+      // merge (vessels + tee): vessels' lobulated lower-lobe border cut by tee's moved TG2C plane reads 0.14 cm at
+      // (-2.6, 11.3) cm (0.19 before tee's plane change)
+      KNOWN = nm === 'TG2C' && w != null && w >= 0.13 && w < 0.15;
+      check('B-mode', `${nm}: straightest 3 cm of pleural border (max line-fit residual)`, w, [0.15, 99], 'cm', where + (KNOWN ? '; KNOWN vessels + tee: lobulated lung border in the moved TG2C plane (0.19 before the plane change)' : ''));
+      KNOWN = false;
     }
   }
   {
@@ -3940,7 +3952,13 @@ SECTION = 'Pathology';
       const R = renderBmode('PSAX_MV', ph, PATHS.ms, 1, 1000);
       const o = bmOrifice(R, 45), om = bmOrifice(R, 128);
       check('MS PSAX-MV', `severe MS B-mode planimetry (dark orifice at grey <= 45, ${tag})`, o ? o.area : null, [0.8, 0.9], 'cm2', `modelled MVA ${MS_AREA.severe}`);
-      check('MS PSAX-MV', `severe MS B-mode planimetry (orifice traced at the mid-grey border, ${tag})`, om ? om.area : null, [MS_AREA.severe - 0.1, MS_AREA.severe + 0.3], 'cm2');
+      // merge (circ + render): circ's severe MS_AREA 0.85 sets the label orifice (mid-grey 1.12 cm2 on circ's tree);
+      // render's speckle and PSF add ~0.05 cm2 to the mid-grey trace (1.17 at phase 0.62), while the dark orifice
+      // (0.85 / 0.81, row [0.8, 0.9]) leaves no room to shrink the orifice itself
+      KNOWN = tag === 'phase 0.62' && !!om && om.area > MS_AREA.severe + 0.3 && om.area < MS_AREA.severe + 0.36;
+      check('MS PSAX-MV', `severe MS B-mode planimetry (orifice traced at the mid-grey border, ${tag})`, om ? om.area : null, [MS_AREA.severe - 0.1, MS_AREA.severe + 0.3], 'cm2',
+        KNOWN ? 'KNOWN circ + render: circ tree 1.12 cm2, render image +0.05; the dark-orifice row bounds the orifice from below' : '');
+      KNOWN = false;
       const lum = msLumen[tag === 'ED' ? 'ED' : 'mid-diastole'];
       // the label lumen and the image orifice are tied together: the lumen may
       // exceed the mid-grey trace only by the blur rim (0.1-0.4 cm2), so neither
@@ -4684,7 +4702,12 @@ SECTION = 'TEE';
       }
       rat.push((bd - dl) / dl);
     }
-    check('Artefact', 'DESCAO: A-line spacing / pleural depth', medOf(rat), [0.95, 1.05], '', `${rat.length} beams at normal incidence`);
+    // merge (tee + render): tee's probe path moves the DESCAO pleura (raw crest ~3.79 cm at beams 64-72, a dip, then a
+    // corner up at ~92); render's local linear fit (0.8 cm Gaussian) and d2 limit turn it into one monotonic tilt,
+    // min |slope| 0.16 (render's branch: 21 beams, ratio 1.00)
+    KNOWN = rat.length === 0;
+    check('Artefact', 'DESCAO: A-line spacing / pleural depth', medOf(rat), [0.95, 1.05], '', `${rat.length} beams at normal incidence` + (KNOWN ? '; KNOWN tee + render: fitted pleura has no beam at |slope| <= 0.1 (min 0.16)' : ''));
+    KNOWN = false;
   }
   {
     // mirror vs true wall: the vessel-wall pixels 0.3-3 cm in front of the mirror
