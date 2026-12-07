@@ -23,7 +23,7 @@ import { geometryAt, classify, TISSUE, hemoSummary, hemodynamics, longitudinalSt
 import { measureModel } from '../js/report.js';
 import { LM, REF, lumenDist, mitralLift, tricuspidLift, RIDGE, BODY_AX, diaphragmBelow, rwmaBlend, stomachDist, rapEstimate } from '../js/anatomy.js';
 import { MS_AREA } from '../js/hemodynamics.js';
-import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, ALL_VIEWS as ALL_V, teePathDist, teeManipulate, teeOmni, sectorHalfOf, applyTrack } from '../js/views.js';
+import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, ALL_VIEWS as ALL_V, teePathDist, teeManipulate, teeOmni, sectorHalfOf, applyTrack, teePathAt, teePathMin, TEE_GEJ, TEE_FLEX_GASTRIC } from '../js/views.js';
 import { renderBmode, beamSample, speckleAxis, renderDoppler } from './bmode.mjs';
 import { velocityAt, VALVE_DEFS, msLeafletProfile } from '../js/cardiac-model.js';
 
@@ -2430,6 +2430,19 @@ function yArmRow(grp, vn, tag, ph, st = 3, path = {}, label = '') {
     check(PL, `A2C: great-artery sections >= 0.3 cm2 beyond the mitral annulus (${tag})`, gvc.length, [0, 1], '',
       'pending root (as above); ' + gvc.map((c) => `${areaOf(S2, c).toFixed(1)} cm2 at x ${(c.reduce((m, k) => m + xd(S2, k)[0], 0) / c.length).toFixed(1)}, d ${(c.reduce((m, k) => m + xd(S2, k)[1], 0) / c.length).toFixed(1)}`).join('; '));
     KNOWN = false;
+    // (review 13, tee WI15 / TTE-5: the two defects above tracked apart. The LA roof
+    // is the deepest LA cell in the plane; great-artery lumen shallower than it is
+    // the pulmonary trunk beside the LA (KNOWN, pending the trunk course, not this
+    // round); deeper than it, a partial RPA section at the bottom of the sector is
+    // acceptable up to 2.5 cm2.)
+    {
+      const laD = Math.max(...cellsWhere(S2, (l) => l === T.LA).map((k) => xd(S2, k)[1]));
+      KNOWN = true;
+      check(PL, `A2C: PA trunk lumen beside the LA (great artery shallower than the LA roof, ${tag})`, areaOf(S2, gv.filter((k) => xd(S2, k)[1] < laD)), [0, 0.3], 'cm2',
+        `pending root (trunk course, not this round); LA roof at ${laD.toFixed(1)} cm`);
+      KNOWN = false;
+      check(PL, `A2C: partial RPA section beyond the LA roof (${tag})`, areaOf(S2, gv.filter((k) => xd(S2, k)[1] >= laD)), [0, 2.5], 'cm2', `LA roof at ${laD.toFixed(1)} cm`);
+    }
     // LAA in the A2C (work item 11 step 3): the ostium on the plane and a neck
     // clearly narrower than the atrium it opens from. Met at ED; at ES the ostium
     // drifts 0.43 cm off the plane and the in-plane neck thins to a sliver, and
@@ -6340,6 +6353,134 @@ SECTION = 'Pathology';
     const pk = (s) => { let m = 0; for (let c = 0; c < s.cols; c++) m = Math.max(m, Math.abs(s.vs[c])); return m; };
     check(gT, `${pn} DTG5C: LVOT PW picked (beam-flow angle)`, lv.site === 'lvot' && lv.mode === 'PW' ? lv.angleDeg : null, [0, 20], 'deg', `peak ${pk(lv).toFixed(2)} m/s`);
     check(gT, `${pn} DTG5C: AV CW peak / LVOT PW peak`, pk(lv) > 0 ? pk(av) / pk(lv) : null, pn === 'AS' ? [4, 10] : [0.9, 1.7], '', `AV ${pk(av).toFixed(2)}, LVOT ${pk(lv).toFixed(2)} m/s`);
+  }
+  SECTION = sec0;
+}
+
+// ---- review 13, tee WI11: stomach, gastro-oesophageal junction, gastric path ----
+// (TEE-4, TEE-11) Every transgastric transducer rests on the gastric lumen surface
+// below the diaphragm, with the gastric wall in the first 0.8 cm of its near
+// field; the oesophagus meets the cardia at the hiatus; the gastric path runs
+// inside the lumen from the cardia to the deep transgastric station; from the TG
+// mid SAX, advancing along that path and anteflexing (with a shaft turn) within
+// the control ranges reaches the deep TG 5C beam; the subcostal windows hold no
+// stomach.
+{
+  const sec0 = SECTION; SECTION = 'TEE';
+  const g11 = 'TEE stomach and probe path (review 13)';
+  const TG = ['TGSAX', 'TGBSAX', 'TG2C', 'TGLAX', 'TGRVIN', 'DTG5C'];
+  for (const vn of TG) {
+    const p = TEE_VIEWS[vn].probe();
+    check(g11, `${vn}: transducer on the gastric lumen surface (stomachDist)`, stomachDist(...p.pos), [-10, 0.1], 'cm');
+    check(g11, `${vn}: transducer below the diaphragm (diaphragmBelow)`, diaphragmBelow(...p.pos), [0.001, 20], 'cm');
+    // gastric wall within the first 0.8 cm of each beam across the sector
+    const half = sectorHalfOf(TEE_VIEWS[vn]); let n = 0, hit = 0;
+    for (let a = -half; a <= half + 1e-9; a += half / 20) {
+      n++; const d = add(mul(p.dir, Math.cos(a)), mul(p.lat, Math.sin(a)));
+      for (let t = 0; t <= 0.8; t += 0.02) {
+        const q = add(p.pos, mul(d, t)), sd = stomachDist(...q);
+        if (sd >= 0 && sd <= LM.GASTRIC.t + 0.05 && classify(q[0], q[1], q[2], GED, {}).tissue === TISSUE.VWALL) { hit++; break; }
+      }
+    }
+    check(g11, `${vn}: beams with gastric wall within the first 0.8 cm`, 100 * hit / n, [90, 100], '%', `${hit} of ${n}`);
+  }
+  check(g11, 'gastro-oesophageal junction: height above the diaphragm sheet', -diaphragmBelow(...teePathAt(TEE_GEJ)), [-0.5, 0.5], 'cm');
+  {
+    let n = 0, inn = 0;
+    for (let u = TEE_GEJ - 0.5; u >= teePathMin(); u -= 0.1) { n++; if (stomachDist(...teePathAt(u)) <= 0) inn++; }
+    check(g11, 'gastric path samples inside the stomach lumen (cardia to the deep TG point)', 100 * inn / n, [95, 100], '%', `${inn} of ${n}; gastric path ${(TEE_GEJ - teePathMin()).toFixed(1)} cm`);
+  }
+  {
+    // from the TG mid SAX: advance (5-15 cm), anteflex / retroflex within the gastric
+    // range and turn (+/-90 deg): the closest beam to the DTG 5C beam among those
+    // within 10 deg of the LVOT axis (aimed at the aortic valve)
+    const tg = TEE_VIEWS.TGSAX.probe(), dtg = TEE_VIEWS.DTG5C.probe(), ax = unit(sub(LM.A, LM.LVOT0));
+    let best = null;
+    for (let adv = 5; adv <= 15; adv += 1) for (let f = TEE_FLEX_GASTRIC[0]; f <= TEE_FLEX_GASTRIC[1]; f += 10) for (let r = -90; r <= 90; r += 15) {
+      const q = teeManipulate(tg, { advance: adv, flex: f, rotate: r }), toA = unit(sub(LM.A, q.pos));
+      const lv = Math.acos(Math.min(1, dot(q.dir, ax))) * 180 / Math.PI;
+      if (lv > 10 || Math.acos(Math.min(1, dot(q.dir, toA))) * 180 / Math.PI > 10) continue;
+      const da = Math.acos(Math.min(1, dot(q.dir, dtg.dir))) * 180 / Math.PI;
+      if (!best || da < best.da) best = { da, lv, k: [adv, f, r] };
+    }
+    check(g11, 'from TG SAX: advance + flex + turn reach a beam within 10 deg of the DTG 5C beam (beam-LVOT <= 10 deg)', best ? best.da : null, [0, 10], 'deg',
+      best ? `advance ${best.k[0]} cm, flex ${best.k[1]}, turn ${best.k[2]} deg; beam-LVOT ${best.lv.toFixed(1)} deg` : 'none');
+    const cw = renderDoppler('DTG5C', 0.2, {}, { color: false }).spec;
+    check(g11, 'DTG5C: AV CW beam-flow angle', cw.site === 'avCw' ? cw.angleDeg : null, [0, 10], 'deg', `${cw.site} ${cw.mode}`);
+  }
+  // the subcostal windows: no stomach (lumen or wall) in the sector (b262fd2: 0)
+  for (const vn of ['SUBCOSTAL', 'SC_IVC']) {
+    const v = ALL_V[vn], p = v.probe(), half = sectorHalfOf(v); let n = 0;
+    for (let d = 0.2; d < v.depth; d += 0.2) for (let a = -half; a <= half; a += 0.02) {
+      const q = add(p.pos, add(mul(p.dir, d * Math.cos(a)), mul(p.lat, d * Math.sin(a))));
+      if (stomachDist(...q) < 0.5 && diaphragmBelow(...q) > -0.4) n++;
+    }
+    check(g11, `${vn}: stomach samples in the sector`, n, [0, 0], '');
+  }
+  SECTION = sec0;
+}
+// ---- review 13, tee WI12: omniplane read in the transducer (tip) frame --------
+// (TEE-3) Every preset's omniplane readout within its Hahn 2013 range +/- 10 deg;
+// in the stomach the readout is steady under small beam changes and the plane
+// turns with the tip under flex.
+{
+  const sec0 = SECTION; SECTION = 'TEE';
+  const g12 = 'TEE omniplane in the tip frame (review 13)';
+  const HAHN = { ME4C: [0, 10], MECOMM: [50, 75], ME2C: [80, 100], MELAX: [120, 150], MEBICAVAL: [90, 120], MELAA: [90, 120], MEASCSAX: [0, 45], MEASCLAX: [90, 130],
+    TGSAX: [0, 20], TGBSAX: [0, 20], TG2C: [90, 110], TGLAX: [110, 145], TGRVIN: [90, 125], DTG5C: [0, 20], UEARCHLAX: [0, 10], UEARCHSAX: [65, 95], MEAVSAX: [25, 45], MEAVLAX: [120, 140] };
+  for (const [vn, [lo, hi]] of Object.entries(HAHN)) {
+    const v = TEE_VIEWS[vn]; if (!v) { assert(g12, `${vn}: preset exists`, false); continue; }
+    // (KNOWN, not this round: the ME AV SAX / LAX readouts are true omniplane angles
+    // of the root's short / long axis; they follow from the model's aortic-root
+    // orientation, root axis 62.7 deg from the body axis)
+    KNOWN = vn === 'MEAVSAX' || vn === 'MEAVLAX';
+    check(g12, `${vn}: omniplane readout within Hahn 2013 ${lo}-${hi} deg +/- 10`, teeOmni(v.probe()), [lo - 10, hi + 10], 'deg', KNOWN ? 'root orientation' : '');
+    KNOWN = false;
+  }
+  for (const vn of ['TG2C', 'TGLAX']) {
+    const p = TEE_VIEWS[vn].probe(), o0 = teeOmni(p);
+    let worst = 0, flexWorst = 0;
+    for (const ax of [p.lat, p.normal]) for (const sg of [-1, 1]) {
+      const k = unit(ax), an = sg * 3 * Math.PI / 180;
+      const rot = (v) => add(add(mul(v, Math.cos(an)), mul(cross(k, v), Math.sin(an))), mul(k, dot(k, v) * (1 - Math.cos(an))));
+      const q = { pos: p.pos, dir: rot(p.dir), lat: rot(p.lat), normal: rot(p.normal) };
+      worst = Math.max(worst, Math.abs(((teeOmni(q) - o0 + 540) % 360) - 180));
+    }
+    for (const f of [-3, 3]) {
+      const q = teeManipulate(p, { flex: f });
+      flexWorst = Math.max(flexWorst, Math.acos(Math.min(1, Math.abs(dot(q.normal, p.normal)))) * 180 / Math.PI);
+    }
+    check(g12, `${vn}: readout change for a 3 deg beam change (probe rotated, path tip axis)`, worst, [0, 5], 'deg');
+    check(g12, `${vn}: plane rotation for 3 deg of flex with the omniplane held`, flexWorst, [0, 5], 'deg');
+  }
+  SECTION = sec0;
+}
+// ---- review 13, tee WI15: LAA shape (ANA-4) -----------------------------------
+// A narrow junction, a broader trabeculated body and a hooked tip tapering to a
+// few mm; 3.5-4.8 cm long; clear of the pulmonary trunk; in plane >= 2.5 cm2 in
+// the A2C, ME2C and ME LAA at ED and ES. (Calibre: the mean lumen diameter of the
+// cross-section about the lobes' axis.)
+{
+  const sec0 = SECTION; SECTION = 'TEE';
+  const g15 = 'LAA shape (review 13)';
+  for (const [G, ph] of [[GED, 'ED'], [GES, 'ES']]) {
+    const A = G.A, aa = A.la.aa, ax = []; let s = 0;
+    aa.forEach((g, i) => { const L = Math.hypot(...sub(g.b, g.a)); for (let k = i ? 1 : 0; k <= 20; k++) ax.push({ p: add(g.a, mul(sub(g.b, g.a), k / 20)), s: s + L * k / 20, d: unit(sub(g.b, g.a)) }); s += L; });
+    const rays = (q) => { const u = unit(cross(q.d, [0.3, 0.5, 0.8])), v = cross(q.d, u); return [...Array(12).keys()].map((a) => add(mul(u, Math.cos(a * Math.PI / 6)), mul(v, Math.sin(a * Math.PI / 6)))); };
+    const edge = (q, e) => { let r = 0; while (r < 3 && lumenDist(...add(q.p, mul(e, r)), A, 'LAA') < 0) r += 0.01; return r; };
+    const width = (q) => { const R = rays(q); let t = 0; for (let i = 0; i < 6; i++) t += edge(q, R[i]) + edge(q, R[i + 6]); return t / 6; };
+    const tipW = ax.filter((q) => q.s >= s - 0.5 && q.s <= s - 0.05).map(width), tw = tipW.reduce((a, b) => a + b, 0) / tipW.length;
+    const body = Math.max(...ax.filter((q) => q.s > 0.9 && q.s < s - 0.5).map(width));
+    const last = ax[ax.length - 1]; let ext = 0; while (ext < 1 && lumenDist(...add(last.p, mul(last.d, ext)), A, 'LAA') < 0) ext += 0.01;
+    let clr = 1e9; for (const q of ax) for (const e of rays(q)) clr = Math.min(clr, lumenDist(...add(q.p, mul(e, edge(q, e))), A, 'PA'));
+    check(g15, `LAA tip calibre (last 0.5 cm, ${ph})`, tw, [0.3, 0.6], 'cm');
+    check(g15, `LAA tip calibre / maximum body calibre (${ph})`, tw / body, [0, 0.45], '', `body ${body.toFixed(2)} cm`);
+    check(g15, `LAA length (ostium to tip, ${ph})`, s + ext, [3.5, 4.8], 'cm');
+    check(g15, `LAA - PA trunk lumen clearance (${ph})`, clr, [0.3, 10], 'cm');
+    for (const vn of ['A2C', 'ME2C', 'MELAA']) {
+      const S = planeSample(ALL_V[vn], G, {}, 0.1);
+      check(g15, `${vn}: LAA lumen in plane (${ph})`, areaOf(S, cellsWhere(S, (l, k) => l === TISSUE.LA && laPart(A, ptK(S, k)) === 'laa')), [2.5, 20], 'cm2');
+    }
   }
   SECTION = sec0;
 }

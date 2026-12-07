@@ -763,7 +763,7 @@ function melaaScore(p, A) {
 }
 function melaaProbe() {
   if (_melaa) return { ..._melaa, pos: _melaa.pos.slice(), target: _melaa.target.slice() };
-  const aa = A0.la.aa, v = A0.pv.veins[0], tip = aa[2].b;
+  const aa = A0.la.aa, v = A0.pv.veins[0], tip = aa[aa.length - 1].b;
   const rg = vscale(vadd(A0.pv.ridge.a, A0.pv.ridge.b), 0.5);
   const tgt0 = vscale(vadd(aa[0].b, v.w), 0.5);
   const d0 = norm(vsub(tgt0, ESO));

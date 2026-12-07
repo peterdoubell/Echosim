@@ -1470,25 +1470,31 @@ function laaSegs(la) {
   // carried 0.4 cm across it by the filling LA wall at end-systole.)
   const u = unit(add(add(mul(la.e1, 0.55), mul(la.e2, 0.75)), mul(la.a, -0.45)));
   const w = laWall(la, laIn(la), u);
-  // The neck (1.3 cm, narrowing to 1.35 cm) leaves the LA body square to its
-  // anterior wall, so the appendage stands off the body (its own wall between
-  // them); the body (1.4 cm long, ~1.5 cm wide) and the tapering tip then turn
-  // forward and down along the left AV groove, under the LV base and 0.3 cm or
-  // more clear of the pulmonary trunk: a tubular, finger-like pouch ~3.8 cm long
-  // at the screen-right of the LA, beside the anterior mitral annulus, in the
-  // TTE A2C and the ME2C. (The tip runs forward more than down: it ends at the
-  // AV-groove level, above the mitral leaflets, so the PSAX mitral-level plane
-  // stays clear of it.)
+  // The neck leaves the LA body square to its anterior wall, so the appendage
+  // stands off the body (its own wall between them); the body and the hooked,
+  // tapering tip then turn forward and down along the left AV groove, under the LV
+  // base and 0.3 cm or more clear of the pulmonary trunk: a trabeculated pouch
+  // ~4 cm long at the screen-right of the LA, beside the anterior mitral annulus,
+  // in the TTE A2C and the ME2C.
   const o = mad(w, u, -0.1);
-  const p1 = mad(o, [0.3445, 0, 0.9388], 1.3);
-  const p2 = mad(p1, [0.3424, -0.6971, 0.63], 1.4);
-  const p3 = mad(p2, [0.2403, -0.7413, 0.6267], 1.1);
+  // Review 13 (ANA-4): a narrow junction (r 0.62 at 0.75 cm from the ostium,
+  // which itself keeps its 1.6 cm mouth), a broader trabeculated body (r ~0.9 over
+  // 1.4 cm) and a hooked tip bending LAA_HOOK deg down (toward the apex) and
+  // forward along the AV groove, tapering to r LAA_TIP over its last ~0.7 cm.
+  const d0 = [0.3445, 0, 0.9388], d1 = [0.3424, -0.6971, 0.63];
+  const q1 = mad(o, d0, 0.75), q2 = mad(o, d0, 1.3), q3 = mad(q2, d1, 1.4);
+  const hv = add([0, -1, 0], BODY_AX.A), hp = unit(mad(hv, d1, -dot(hv, d1)));
+  const bend = (a) => unit(add(mul(d1, Math.cos(a * Math.PI / 180)), mul(hp, Math.sin(a * Math.PI / 180))));
+  const q4 = mad(q3, bend(LAA_HOOK * 0.5), 0.6), q5 = mad(q4, bend(LAA_HOOK), 0.7);
   return [
-    { a: o, b: p1, r1: 0.8, r2: 0.67, w },
-    { a: p1, b: p2, r1: 0.67, r2: 0.78 },
-    { a: p2, b: p3, r1: 0.78, r2: 0.49 },
+    { a: o, b: q1, r1: 0.8, r2: 0.55, w },
+    { a: q1, b: q2, r1: 0.55, r2: 0.85 },
+    { a: q2, b: q3, r1: 0.85, r2: 0.7 },
+    { a: q3, b: q4, r1: 0.7, r2: 0.42 },
+    { a: q4, b: q5, r1: 0.42, r2: LAA_TIP },
   ];
 }
+const LAA_HOOK = 50, LAA_TIP = 0.08;                // deg, cm
 // Right atrial appendage: BROAD-BASED and triangular, wide-mouthed — the key
 // discriminator from the narrow-necked LAA — lying anterior over the aortic root.
 // (RAA2: the second lobe's base `down` cm below the SVC orifice along the SVC
@@ -2345,7 +2351,7 @@ function dAppendage(x, y, z, segs, k) {
 // trabeculated appendage, against the smooth-walled LA body), ramping in over the
 // first lobe
 const LAA_LIP = 0.8;
-const LAA_PECT = { period: 0.65, h: 0.22, from: 0.45, clear: 0.25, blend: 0.1 };
+const LAA_PECT = { period: 0.65, h: 0.22, from: 0.585, clear: 0.25, blend: 0.1 };   // from: cm along the axis
 // (The position along the appendage is a distance-weighted mean over the lobes'
 // axes, not the arc length at the single nearest axis point: on the inside of a
 // bend the nearest point jumps from one lobe to the next, the arc length with it,
@@ -2369,7 +2375,7 @@ function laaPectinate(x, y, z, segs) {
   let sw = 0, sArc = 0;
   for (let i = 0; i < rs.length; i++) { const w = Math.exp(-(rs[i] - best) / LAA_PECT.blend); sw += w; sArc += w * ss[i]; }
   sArc /= sw;
-  const s0 = LAA_PECT.from * Math.hypot(...sub(segs[0].b, segs[0].a));
+  const s0 = LAA_PECT.from;
   if (sArc <= s0) return 0;
   const ramp = Math.min(1, (sArc - s0) / 0.6);
   return LAA_PECT.h * ramp * Math.max(0, Math.sin(2 * Math.PI * (sArc - s0) / LAA_PECT.period));
