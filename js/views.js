@@ -1034,8 +1034,8 @@ export function teeOmni(p) {
 // stomach. Advancing the probe lowers u. The gastric centreline is a smooth
 // (centripetal Catmull-Rom) curve through lumen points: the cardia, GASTRIC_IN
 // inside the TG mid contact, the fundus, the body along the greater curvature, and
-// GASTRIC_IN inside the deep transgastric contact beneath the apex.
-const GASTRIC_IN = 0.45;
+// GASTRIC_IN_DEEP inside the deep transgastric contact beneath the apex.
+const GASTRIC_IN = 0.45, GASTRIC_IN_DEEP = 0.3, GASTRIC_ARM = [0.65, 1.2], GASTRIC_ARM_IN = 60;
 let _gastric = null;
 function gastricCurve() {
   if (_gastric) return _gastric;
@@ -1043,8 +1043,16 @@ function gastricCurve() {
   // the deep contact: the lumen surface on the continued LVOT axis
   let t = G.deepT + G.deep.r;
   while (t > G.deepT - 2 && stomachDist(...vsub(LM.A, vscale(G.ax, t))) < 0) t -= 0.02;
+  // under the TG mid contact the path runs across the beam (so the tip axis, and
+  // the omniplane frame, are well defined there): the contact sits on a convex
+  // edge of the fundus, the lumen lying toward the body (ch) and to one side, so
+  // the path comes in along sd (GASTRIC_ARM_IN deg from the cardia side -ch toward
+  // that side; nearer -ch it leaves the lumen) and leaves along ch (GASTRIC_ARM cm).
+  // The shaft there runs ~28 deg off the LV long axis (TG SAX readout ~28 deg).
+  const tgIn = vsub(tg.pos, vscale(tg.dir, GASTRIC_IN)), e0 = vsub(G.tube[0][1], G.fundus);
+  const ch = norm(vsub(e0, vscale(tg.dir, vdot(e0, tg.dir)))), _g = GASTRIC_ARM_IN * Math.PI / 180, sd = vadd(vscale(ch, -Math.cos(_g)), vscale(vcross(tg.dir, ch), Math.sin(_g)));
   const pts = [teePathPoint(TEE_GEJ + 1), teePathPoint(TEE_GEJ), vscale(vadd(G.cardia[0], G.cardia[1]), 0.5), G.fundus,
-    vsub(tg.pos, vscale(tg.dir, GASTRIC_IN)), G.tube[0][1], vadd(G.tube[0][1], vscale(vsub(G.low, G.tube[0][1]), 0.6)), vsub(LM.A, vscale(G.ax, t + GASTRIC_IN))];
+    vadd(tgIn, vscale(sd, GASTRIC_ARM[0])), tgIn, vadd(tgIn, vscale(ch, GASTRIC_ARM[1])), G.tube[0][1], vadd(G.tube[0][1], vscale(vsub(G.low, G.tube[0][1]), 0.6)), vsub(LM.A, vscale(G.ax, t + GASTRIC_IN_DEEP))];
   const n = pts.length;
   pts.push(vadd(pts[n - 1], vsub(pts[n - 1], pts[n - 2])));
   const out = [pts[1]], cum = [0];
@@ -1392,10 +1400,11 @@ const dtg5cProbe = cachedProbe(() => {
   let best = null;
   const tryIt = (adv, f, rot) => {
     const p = teeManipulate(tg, { advance: adv, flex: f, rotate: rot });
-    const s = err(p) + 0.02 * Math.abs(rot);
+    // the transducer stays on the path (seated on the wall, not pushed across the lumen)
+    const s = err(p) + 0.02 * Math.abs(rot) + 200 * Math.max(0, gastricPathDist(p.pos) - 0.45);
     if (!best || s < best.s) best = { s, k: [adv, f, rot] };
   };
-  for (let adv = DTG_ADV[0]; adv <= DTG_ADV[1]; adv += 0.5) for (let f = -30; f <= 120; f += 5) for (let rot = -40; rot <= 40; rot += 10) tryIt(adv, f, rot);
+  for (let adv = DTG_ADV[0]; adv <= DTG_ADV[1]; adv += 0.5) for (let f = -30; f <= 120; f += 5) for (let rot = -90; rot <= 90; rot += 10) tryIt(adv, f, rot);
   const [a0, f0, r0] = best.k;
   for (let adv = a0 - 0.5; adv <= a0 + 0.5; adv += 0.25) for (let f = f0 - 5; f <= f0 + 5; f += 1) for (let rot = r0 - 10; rot <= r0 + 10; rot += 2) tryIt(adv, f, rot);
   const [adv, f, rot] = best.k, b = teeManipulate(tg, { advance: adv, flex: f, rotate: rot });
@@ -1432,6 +1441,15 @@ export const sectorHalfOf = (view) => (view && view.half) || TTE_HALF;
 // oesophagus from the gastro-oesophageal junction up past the arch, then the
 // stomach from the junction to the fundal contact (TG views) and on to the
 // deep transgastric position beneath the apex
+function gastricPathDist(q) {
+  const g = gastricCurve().pts;
+  let best = 1e9;
+  for (let i = 0; i + 1 < g.length; i++) {
+    const ab = vsub(g[i + 1], g[i]), t = Math.max(0, Math.min(1, vdot(vsub(q, g[i]), ab) / Math.max(1e-12, vdot(ab, ab))));
+    best = Math.min(best, Math.hypot(...vsub(q, vadd(g[i], vscale(ab, t)))));
+  }
+  return best;
+}
 export function teePathDist(q) {
   let best = 1e9;
   for (let s = TEE_GEJ; s <= TEE_PATH_TOP; s += 0.1) best = Math.min(best, Math.hypot(...vsub(q, teePathPoint(s))));
