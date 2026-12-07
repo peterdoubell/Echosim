@@ -117,6 +117,11 @@ check('RWMA case quotes the model LVEF', near(quoted(findQ('lvfunc', 'rwma')), /
 check('MR case quotes the model regurgitant fraction', near(quoted(findQ('mitral', 'mr')), /~(\d+)%/, rep({ mr: true }).mrRf, 1));
 const ph = rep({ rvpo: true, tr: true });
 check('PH case quotes the model TR Vmax and PASP', near(quoted(findQ('rightheart', 'phtn')), /TR Vmax ([\d.]+) m\/s/, ph.trVmax, 0.05) && near(quoted(findQ('rightheart', 'phtn')), /PASP ~(\d+)/, ph.pasp, 1));
+{
+  const trm = rep({ tr: true }), tq = quoted(findQ('rightheart', 'tr'));
+  check('TR case quotes the model vena contracta, EROA, regurgitant volume and TR Vmax', near(tq, /vena contracta (\d+) mm/, trm.trVc, 0.5) && near(tq, /EROA ([\d.]+) cm²/, trm.trEroa, 0.005)
+    && near(tq, /regurgitant volume (\d+) mL/, trm.trRvol, 0.5) && near(tq, /TR Vmax is only ([\d.]+) m\/s/, trm.trVmax, 0.05) && /hepatic-vein flow reversal/.test(tq) === (trm.hvSystolic === 'reversed'), tq.slice(60, 200));
+}
 check('Effusion case quotes the model depth', near(quoted(findQ('pericongenital', 'effusion')), /measures ([\d.]+) cm/, rep({ effusion: true }).effusion, 0.05));
 {
   const { hemoSummary } = await import('../js/hemodynamics.js');

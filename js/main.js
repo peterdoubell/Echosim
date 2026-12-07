@@ -5,8 +5,8 @@ import { geometryAt, hemoSummary, pvLoop, longitudinalStrain, regionalStrain, ea
 // BSE/ASE normal reference ranges — single source of truth for the
 // Measurements thresholds and the displayed "normal band" text.
 // (cardiac-model.js does not re-export REF, so import it directly.)
-import { GRADED, gradeLvef } from './references.js';
-import { buildReport, reportText, fillTemplate, TEMPLATES, TEMPLATE_FOR, DEFAULT_PATIENT } from './report.js';
+import { GRADED, gradeLvef, effusionSize } from './references.js';
+import { buildReport, reportText, fillTemplate, TEMPLATES, TEMPLATE_FOR, DEFAULT_PATIENT, wallMotion, lvLinear, effusionDepth } from './report.js';
 import { initFeedback } from './feedback.js';
 import { initPathway } from './pathway-ui.js';
 import { Heart3D } from './heart3d.js';
@@ -14,7 +14,7 @@ import { EchoView, colourDefault, dopplerColor, teeSiteChoices, MMODE_LINES, TDI
 import { setIvcBreath } from './anatomy.js';
 import { MeasureTool } from './measure.js';
 import { vadd, vsub, vscale, vdot, vcross, norm, vrot } from './mathutils.js';
-import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, makeProbe, teeManipulate, teeOmni, sectorHalfOf, nearestTeePreset, applyTrack } from './views.js';
+import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, makeProbe, teeManipulate, teeOmni, sectorHalfOf, nearestTeePreset, applyTrack, caseDepth } from './views.js';
 import { Heartbeat, vcgToLeads, LEAD_NAMES, PH_AVO, PH_AVC, PH_MVO, PH_ATR } from './electrophysiology.js';
 import { RWMA_SCENARIOS, DCM_SEVERITIES } from './scenarios.js';
 import { PlaybackClock } from './playback-clock.js';
@@ -29,7 +29,9 @@ import { colourPreset } from './echo.js';
 // apex with the RV on the left) at real clinical imaging depths.
 // ---------------------------------------------------------------------------
 const VIEWS = Object.fromEntries(Object.entries(TTE_VIEWS).map(([k, v]) => [k, v.probe]));
-const viewDepth = (name) => (TTE_VIEWS[name] || EXTRA_VIEWS[name] || {}).depth || 16;
+// per-view preset depth, deepened in the apical views when the case's atria need
+// it (views.js caseDepth: the whole LA/RA in the sector)
+const viewDepth = (name) => caseDepth(name, state.path) || 16;
 // friendly labels for the on-image view tag (raw keys may contain underscores)
 const VIEW_LABEL = {
   PSAX_AV: 'PSAX-AV', MELAA: 'ME LAA', PSAX_MV: 'PSAX-MV', RVIT: 'RV inflow', SC_IVC: 'Subcostal IVC',
@@ -48,7 +50,7 @@ const TEE_CAM = Object.fromEntries(Object.keys(TEE_VIEWS).map((k) => [k, 'TEE'])
 
 const PATHOLOGY = {
   normal:    { flags: {}, view: 'PLAX', name: 'Normal heart',
-    text: 'Four chambers contract and relax in sequence. Valves open and close cleanly; laminar inflow (<b>red</b>, toward the apex in diastole) and outflow (<b>away</b> in systole) stay below the Nyquist limit. <span class="cue">Baseline for comparison.</span>' },
+    text: 'Four chambers contract and relax in sequence. Valves open and close cleanly; laminar inflow (<b>red</b>, toward the apex in diastole) and outflow (<b>away</b> in systole). At the default ±62 cm/s colour scale the faster laminar flows (mitral E wave, LVOT) may alias: one clean, sharp-edged colour reversal at the core of the stream, not a mosaic. <span class="cue">Baseline for comparison.</span>' },
   mr: { flags: { mr: true }, view: 'A4C', name: 'Mitral regurgitation',
     text: 'An incompetent mitral valve lets blood leak <b>backwards</b> from LV to LA during systole. <span class="cue">Look for a turbulent (mosaic) high-velocity jet firing into the left atrium in systole.</span>' },
   ms: { flags: { mitralStenosis: true }, view: 'A4C', name: 'Mitral stenosis',
@@ -58,7 +60,7 @@ const PATHOLOGY = {
   dcm: { flags: { dilated: true }, view: 'A4C', name: 'Dilated cardiomyopathy',
     text: 'The left ventricle is enlarged and contracts poorly (low ejection fraction). <span class="cue">Big rounded LV with little wall thickening through the cycle and sluggish, low-velocity flow.</span>' },
   rwma: { flags: { rwma: 'septal' }, view: 'A4C', name: 'Regional wall-motion abnormality',
-    text: 'After a myocardial infarction one territory stops contracting. <span class="cue">Watch the <b>septal</b> wall fail to thicken and move inward in systole while the other walls contract normally — regional, not global, dysfunction. Overall EF is reduced.</span>' },
+    text: 'An old (healed) myocardial infarction leaves a thinned, echo-bright scar in one coronary territory that does not thicken or move inward in systole (<b>akinesis</b>), with reduced thickening (hypokinesis) at its border. <span class="cue">Watch the <b>septum and apex</b> (LAD territory) stay thin and still in systole while the other walls thicken and move inward — regional, not global, dysfunction. Overall EF is reduced.</span>' },
   effusion: { flags: { effusion: true }, view: 'PLAX', name: 'Pericardial effusion',
     text: 'Fluid collects in the pericardial sac. <span class="cue">An echo-free (black) space surrounding the heart, typically first seen posteriorly/inferiorly.</span>' },
   // (hr: the sinus tachycardia its circulation is solved at; loading the case sets the rate)
@@ -69,24 +71,23 @@ const PATHOLOGY = {
   asd: { flags: { asd: true }, view: 'SUBCOSTAL', name: 'Atrial septal defect',
     text: 'A defect in the atrial septum shunts blood LA → RA. <span class="cue">Low-velocity flow crossing the atrial septum; best appreciated from the subcostal window.</span>' },
   tr: { flags: { tr: true }, view: 'A4C', name: 'Tricuspid regurgitation',
-    text: 'The tricuspid valve leaks during systole, sending blood RV → RA. <span class="cue">A systolic jet into the right atrium; its peak velocity is used to estimate pulmonary pressures.</span>' },
+    text: 'The tricuspid valve leaks during systole, sending blood RV → RA. <span class="cue">A broad systolic jet fills the dilated right atrium: severity is graded by the vena contracta, the EROA and regurgitant volume and systolic reversal in the hepatic veins. The jet\'s peak velocity estimates pulmonary pressure, and can underestimate it in severe TR.</span>' },
   phtn: { flags: { rvpo: true, tr: true }, view: 'PSAX', name: 'Pulmonary hypertension (RV overload)',
     text: 'Chronically raised pulmonary pressures dilate and pressure-load the right ventricle, flattening the interventricular septum. <span class="cue">PSAX: the LV is <b>D-shaped</b> (the "D-sign") and the RV is dilated; a high-velocity tricuspid regurgitant jet estimates PA systolic pressure.</span>' },
 };
 
 // Per-pathology "what to look for" checklist + a guided-view hint.
 const CHECKS = {
-  normal:   { look: ['All four chambers', 'Valves opening & closing cleanly', 'Laminar inflow/outflow under Nyquist'], hint: 'Sweep through the cycle and watch red diastolic inflow flip to systolic ejection.' },
+  normal:   { look: ['All four chambers', 'Valves opening & closing cleanly', 'Laminar inflow/outflow (may alias as one clean colour reversal at the ±62 cm/s default)'], hint: 'Sweep through the cycle and watch red diastolic inflow flip to systolic ejection.' },
   mr:       { look: ['Mitral valve leaflets', 'Systolic mosaic jet into the LA', 'Dilated left atrium'], hint: 'Bring the mitral valve into the beam and pause in systole to see the jet fill the LA.' },
   ms:       { look: ['Thickened/bright mitral leaflets', 'Small orifice', 'Accelerated diastolic inflow'], hint: 'Watch the diastolic inflow velocity on the spectral trace — it stays high and prolonged.' },
-  as:       { look: ['Restricted aortic valve', 'Thick (hypertrophied) LV wall', 'High-velocity systolic jet'], hint: 'Note the peak velocity & ΔP — severe AS is >4 m/s (>64 mmHg).' },
+  as:       { look: ['Restricted aortic valve', 'Thick (hypertrophied) LV wall', 'High-velocity systolic jet', 'Stroke volume index (low flow < 35 mL/m²)', 'Dilated ascending aorta'], hint: 'Grade on all three: severe AS is Vmax ≥ 4.0 m/s (peak ΔP ≥ 64 mmHg), mean gradient ≥ 40 mmHg and AVA < 1.0 cm²; then check the flow (SVi).' },
   dcm:      { look: ['Enlarged rounded LV', 'Little wall thickening', 'Low EF'], hint: 'Compare LVIDd and EF in Measurements against a normal heart.' },
-  rwma:     { look: ['One akinetic wall segment', 'Thinned, bright scar', 'Normal thickening elsewhere', 'Reduced global EF'], hint: 'Pause in systole and watch the septum fail to thicken while the lateral wall does.' },
   effusion: { look: ['Echo-free rim around the heart', 'Largest posteriorly', 'Anterior to the descending aorta'], hint: 'Look behind the LV posterior wall for the dependent black crescent.' },
   tamponade: { look: ['Sinus tachycardia', 'RA free-wall inversion (> 1/3 of the cycle)', 'RV early-diastolic collapse', 'Plethoric IVC', 'Inspiratory septal shift toward the LV', 'Mitral E falls > 25% in inspiration, tricuspid E rises > 40%', 'Swinging heart with electrical alternans'], hint: 'A4C: scrub through late diastole and early systole to catch the RA wall folding in; watch the septum and the RV across a breath; then PW the mitral and tricuspid inflow over several breaths.' },
   vsd:      { look: ['Interventricular septum', 'Systolic jet LV→RV', 'Turbulent mosaic'], hint: 'Centre the septum and pause in systole to catch the trans-septal jet.' },
   asd:      { look: ['Interatrial septum', 'Flow LA→RA', 'Dilated right heart'], hint: 'Use the subcostal window where the atrial septum lies across the beam.' },
-  tr:       { look: ['Tricuspid valve', 'Systolic jet into the RA', 'Peak jet velocity → PA pressure'], hint: 'Peak TR velocity estimates pulmonary pressures — read it off the trace.' },
+  tr:       { look: ['Wide colour vena contracta (≥ 7 mm = severe)', 'Systolic flow reversal in the hepatic veins', 'Dense, triangular, early-peaking CW envelope', 'Dilated RA, RV and IVC', 'TR Vmax → PASP (may underestimate in severe TR)'], hint: 'Grade TR on the vena contracta, EROA / regurgitant volume and the hepatic-vein flow (subcostal), not on its velocity; the peak velocity only estimates PA pressure.' },
   phtn:     { look: ['Dilated RV', 'D-shaped (flattened) septum in PSAX', 'High-velocity TR jet'], hint: 'Switch to PSAX for the D-sign; the TR jet peak estimates PA systolic pressure.' },
 };
 
@@ -443,9 +444,26 @@ function applyRefText() {
   setText('refEf', 'normal ≥55%');
 }
 
+// The panel's LVIDd / LVIDs and effusion depth are the report's calipers
+// (report.js lvLinear, effusionDepth). They depend on the case only and cost a
+// few hundred ms, so they are measured once per case, just after it loads, and
+// handed to the echo engine (never per frame).
+let _mmPath;
+function ensureModelMeasures() {
+  if (state.path === _mmPath) return;
+  const path = _mmPath = state.path;
+  echo.modelMeasures = null;
+  setTimeout(() => {
+    if (state.path !== path) return;
+    const l = lvLinear(path), e = path.effusion ? effusionDepth(path) : null;
+    echo.modelMeasures = { path, lvidd: l.lvidd, lvids: l.lvids, effusion: e ? e.depth : null };
+  }, 40);
+}
+
 // mirror echo.metrics into the Measurements panel
 const fmt = (v, d, u) => (v == null ? '—' : v.toFixed(d) + u);
 function publishMetrics() {
+  ensureModelMeasures();
   const m = echo.metrics || {};
   setText('mLvidd', fmt(m.lvidd, 1, ' cm'));
   setText('mLvids', fmt(m.lvids, 1, ' cm'));
@@ -455,7 +473,7 @@ function publishMetrics() {
   // show the jet/flow label (e.g. 'MR jet') next to Peak V when the echo engine provides one
   setText('mVelLabel', m.peakLabel ? '(' + m.peakLabel + ')' : '');
   setText('mGrad', fmt(m.peakGrad, 0, ' mmHg'));
-  setText('mEff', m.effusion == null ? '—' : m.effusion.toFixed(1) + ' cm');
+  setText('mEff', !state.path.effusion ? '—' : m.effusion == null ? '…' : m.effusion.toFixed(1) + ' cm');
   // flag every value that falls outside its normal reference range, so the
   // learner sees exactly which measurement is abnormal (not just the EF).
   const warn = (id, bad) => { const el = document.getElementById(id); if (el) el.classList.toggle('warn', !!bad); };
@@ -481,6 +499,9 @@ function publishMetrics() {
   // impaired, <=35 severely impaired — the BSE avoids "mild"/"moderate" here)
   if (efBad) { const b = gradeLvef(m.ef); setBadge('mEf', 'mEfBadge', b.word, b.level); }
   else setBadge('mEf', 'mEfBadge', '', 'normal');
+  // effusion: the report's size grade for the same depth
+  const eg = m.effusion != null ? effusionSize(m.effusion) : null;
+  setBadge('mEff', 'mEffBadge', eg ? eg.word : '', eg ? eg.level : 'normal');
 }
 // map an echo-engine severity string to a badge colour class
 function sevLevel(sev) {
@@ -514,39 +535,50 @@ const pvCanvas = document.getElementById('pvLoop');
 const pvCtx = pvCanvas ? pvCanvas.getContext('2d') : null;
 let _pv = { key: null, pts: null, b: null };
 
+// Fixed axes (every case on the same scale, so position and size compare) with
+// the normal heart's loop in grey behind the case's own.
+const PV_AX = { vmin: 0, vmax: 300, pmin: 0, pmax: 220, tick: 50 };
+let _pvNormal = null;
 function buildPvCache(path, key) {
-  const pts = pvLoop(path, 160);
-  let vmin = 1e9, vmax = -1e9, pmin = 1e9, pmax = -1e9;
-  for (const p of pts) {
-    if (p.V < vmin) vmin = p.V; if (p.V > vmax) vmax = p.V;
-    if (p.P < pmin) pmin = p.P; if (p.P > pmax) pmax = p.P;
-  }
-  const vpad = (vmax - vmin) * 0.14 + 3, ppad = (pmax - pmin) * 0.12 + 4;
-  _pv = { key, pts, b: { vmin: vmin - vpad, vmax: vmax + vpad, pmin: Math.min(0, pmin - ppad), pmax: pmax + ppad } };
+  if (!_pvNormal) _pvNormal = pvLoop({}, 160);
+  _pv = { key, pts: pvLoop(path, 160), b: PV_AX };
 }
 
 function drawPvLoop(G) {
   if (!pvCtx) return;
   if (_pv.key !== state.path || !_pv.pts) buildPvCache(state.path, state.path);
   const b = _pv.b, W = pvCanvas.width, H = pvCanvas.height;
-  const padL = 34, padB = 22, padT = 8, padR = 8;
-  const x = (V) => padL + (V - b.vmin) / (b.vmax - b.vmin) * (W - padL - padR);
-  const y = (P) => H - padB - (P - b.pmin) / (b.pmax - b.pmin) * (H - padT - padB);
+  const padL = 40, padB = 26, padT = 8, padR = 10;
+  const x = (V) => padL + (Math.min(V, b.vmax) - b.vmin) / (b.vmax - b.vmin) * (W - padL - padR);
+  const y = (P) => H - padB - (Math.min(P, b.pmax) - b.pmin) / (b.pmax - b.pmin) * (H - padT - padB);
   const css = getComputedStyle(document.documentElement);
-  const ink = css.getPropertyValue('--ink').trim() || '#e8eef6';
   const dim = css.getPropertyValue('--muted').trim() || '#8b98a8';
   pvCtx.clearRect(0, 0, W, H);
-  // axes
-  pvCtx.strokeStyle = 'rgba(139,152,168,0.35)'; pvCtx.lineWidth = 1;
-  pvCtx.beginPath(); pvCtx.moveTo(padL, padT); pvCtx.lineTo(padL, H - padB); pvCtx.lineTo(W - padR, H - padB); pvCtx.stroke();
-  pvCtx.fillStyle = dim; pvCtx.font = '9px system-ui, sans-serif';
-  pvCtx.textAlign = 'center'; pvCtx.fillText('LV volume (mL)', (padL + W) / 2, H - 4);
-  pvCtx.save(); pvCtx.translate(9, (padT + H) / 2); pvCtx.rotate(-Math.PI / 2);
+  // grid, axes and tick labels (every 50 mL / 50 mmHg)
+  pvCtx.font = '9px system-ui, sans-serif'; pvCtx.fillStyle = dim; pvCtx.lineWidth = 1;
+  pvCtx.textAlign = 'center'; pvCtx.textBaseline = 'top';
+  for (let v = b.vmin; v <= b.vmax; v += b.tick) {
+    pvCtx.strokeStyle = v === b.vmin ? 'rgba(139,152,168,0.55)' : 'rgba(139,152,168,0.14)';
+    pvCtx.beginPath(); pvCtx.moveTo(x(v), padT); pvCtx.lineTo(x(v), H - padB + 3); pvCtx.stroke();
+    pvCtx.fillText(String(v), x(v), H - padB + 4);
+  }
+  pvCtx.textAlign = 'right'; pvCtx.textBaseline = 'middle';
+  for (let P = b.pmin; P <= b.pmax; P += b.tick) {
+    pvCtx.strokeStyle = P === b.pmin ? 'rgba(139,152,168,0.55)' : 'rgba(139,152,168,0.14)';
+    pvCtx.beginPath(); pvCtx.moveTo(padL - 3, y(P)); pvCtx.lineTo(W - padR, y(P)); pvCtx.stroke();
+    pvCtx.fillText(String(P), padL - 5, y(P));
+  }
+  pvCtx.textAlign = 'center'; pvCtx.textBaseline = 'alphabetic';
+  pvCtx.fillText('LV volume (mL)', (padL + W - padR) / 2, H - 3);
+  pvCtx.save(); pvCtx.translate(9, (padT + H - padB) / 2); pvCtx.rotate(-Math.PI / 2);
   pvCtx.fillText('LV pressure (mmHg)', 0, 0); pvCtx.restore();
-  // the loop
-  pvCtx.strokeStyle = '#c0392b'; pvCtx.lineWidth = 1.8; pvCtx.beginPath();
-  _pv.pts.forEach((p, i) => { const px = x(p.V), py = y(p.P); i ? pvCtx.lineTo(px, py) : pvCtx.moveTo(px, py); });
-  pvCtx.closePath(); pvCtx.stroke();
+  const trace = (pts) => { pvCtx.beginPath(); pts.forEach((p, i) => { const px = x(p.V), py = y(p.P); i ? pvCtx.lineTo(px, py) : pvCtx.moveTo(px, py); }); pvCtx.closePath(); pvCtx.stroke(); };
+  // the normal heart's loop (reference)
+  pvCtx.strokeStyle = 'rgba(160,170,184,0.75)'; pvCtx.lineWidth = 1.3; pvCtx.setLineDash([3, 2]);
+  trace(_pvNormal); pvCtx.setLineDash([]);
+  // the case's loop
+  pvCtx.strokeStyle = '#c0392b'; pvCtx.lineWidth = 1.8;
+  trace(_pv.pts);
   // operating-point marker at the current phase (from the live per-frame snapshot;
   // a tamponade beat's own breath state sits off the case's loop: read the case)
   const hd = G && G.path !== state.path && G.hemo ? hemodynamics(state.phase, state.path) : G && G.hemo;
@@ -566,6 +598,12 @@ function publishHemo(G) {
   setText('hEdv', n(s.EDV, 0, ' mL'));
   setText('hEsv', n(s.ESV, 0, ' mL'));
   setText('hSv', n(s.forwardSV != null ? s.forwardSV : s.SV, 0, ' mL'));
+  // total LV stroke volume (EDV - ESV) whenever it differs from the forward SV
+  // (regurgitation or a shunt: MR, DCM, VSD)
+  const tot = s.forwardSV != null && Math.abs(s.SV - s.forwardSV) >= 1;
+  const tRow = document.getElementById('hSvTotRow');
+  if (tRow && (tRow.style.display !== 'none') !== tot) tRow.style.display = tot ? '' : 'none';
+  setText('hSvTot', tot ? n(s.SV, 0, ' mL') : '—');
   setText('hEf', n(s.EF, 0, ' %'));
   setText('hPlv', n(s.PlvSys, 0, ' mmHg'));
   setText('hPao', s.PaoSys != null ? (Math.round(s.PaoSys) + '/' + Math.round(s.PaoDia)) : '—');
@@ -666,9 +704,12 @@ function drawBullseye() {
   bullCtx.textAlign = 'left'; bullCtx.fillText('SEPT', 3, cy); bullCtx.textAlign = 'right'; bullCtx.fillText('LAT', W - 3, cy);
   // readouts
   setText('sGls', gls.toFixed(1) + ' %');            // the same value as the panel's GLS
+  // (a regional case: the report's own wall-motion grade of the same segments)
+  const wm = wallMotion(state.path);
   const worst = segments.reduce((m, s) => (s.strain > m.strain ? s : m), segments[0]);
   const abn = worst.strain > -12;
-  setText('sPattern', !abn ? 'normal / uniform' : (state.path.dilated ? 'global impairment' : worst.name + ' loss'));
+  setText('sPattern', wm ? `${wm.akinetic.length} akinetic, ${wm.hypokinetic.length} hypokinetic`
+    : !abn ? 'normal / uniform' : (state.path.dilated ? 'global impairment' : worst.name + ' loss'));
   const gEl = document.getElementById('sGls'); if (gEl) gEl.classList.toggle('warn', gls > -16);
 }
 
@@ -818,8 +859,9 @@ function renderTeaching(key) {
   if (key === 'rwma') {
     const region = RWMA_SCENARIOS[state.path.rwma || 'septal'];
     p = { name: `${region.label} wall-motion abnormality`, text: `${region.cue} <span class="cue">${region.ecgText}</span>` };
-    c = { look: [`Reduced ${region.label.toLowerCase()} wall thickening`, 'Preserved contraction outside the affected region', `Matching ECG changes: ${region.leads.join(', ')}`],
-      hint: `Compare the affected wall with the other walls in ${region.view}; open 12-Lead to review the illustrative infarction pattern.` };
+    // (CHECKS has no rwma entry: the checklist follows the selected region)
+    c = { look: [`Akinetic ${region.label.toLowerCase()} scar: thinned, echo-bright, no systolic thickening or inward motion`, 'Hypokinetic border segments; normal thickening elsewhere', 'Bullseye: blue akinetic core, pale hypokinetic border', `Matching ECG: Q waves with persistent ST elevation in ${region.qLeads.join(', ')}`],
+      hint: `Pause in systole in ${region.view} and compare the scar with the opposite wall; open 12-Lead to review the illustrative healed-infarct pattern.` };
   } else if (key === 'dcm') {
     const severity = DCM_SEVERITIES[state.path.dcmSeverity || 'severe'];
     p = { name: `Dilated cardiomyopathy · ${severity.label}`, text: 'The LV is enlarged with globally reduced contraction. <span class="cue">Compare cavity size, wall thickening and the measured EF as you change impairment severity.</span>' };
@@ -856,7 +898,7 @@ function syncScenarioControls(key) {
   rwmaSelect.disabled = !isRwma; dcmSelect.disabled = !isDcm;
   if (isRwma) {
     rwmaSelect.value = state.path.rwma || 'septal';
-    setText('rwmaEcgHint', `${RWMA_SCENARIOS[rwmaSelect.value].ecgText}. Illustrative acute infarction example; RWMA can occur without these ECG changes.`);
+    setText('rwmaEcgHint', `${RWMA_SCENARIOS[rwmaSelect.value].ecgText}. Illustrative healed-infarct example; RWMA can occur without these ECG changes.`);
   }
   if (isDcm) dcmSelect.value = state.path.dcmSeverity || 'severe';
 }
@@ -875,6 +917,11 @@ function syncCaseModel() {
   const caseHr = state.path.hr || (heartRate(state.path) !== 72 ? heartRate(state.path) : null);
   if (caseHr || state.caseHr) setHeartRate(caseHr || 72);
   state.caseHr = caseHr;
+  // an apical view's depth follows the case (an enlarged atrium stays in sector)
+  if (['A4C', 'A2C', 'A3C'].includes(state.viewName)) {
+    const d = viewDepth(state.viewName);
+    state.depthCm = d; echo.depthCm = d; setRange('depth', d, 'depthOut', String(d), d + ' cm');
+  }
   // Repaint the retained beat history with the new morphology, including when
   // paused, without moving the shared clock or mixing two different regions.
   vcgHead = vcgFilled = 0;
@@ -1369,7 +1416,7 @@ const SIGNATURE = {
   ms:       'restricted, accelerated DIASTOLIC mitral inflow',
   as:       'a SYSTOLIC ejection jet OUT through a restricted aortic valve',
   dcm:      'a dilated, poorly-contracting LV with a low EF',
-  rwma:     'a single akinetic wall segment with normal thickening elsewhere',
+  rwma:     'a thinned, akinetic infarct scar in one coronary territory (septum and apex) with normal thickening elsewhere',
   effusion: 'an echo-free fluid rim surrounding the heart',
   tamponade: 'an effusion compressing the right heart: RA inversion, RV diastolic collapse, plethoric IVC',
   vsd:      'a systolic shunt jet crossing the VENTRICULAR septum',

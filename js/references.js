@@ -100,12 +100,36 @@ export const REGURG_GRADES = [
   { rfMax: 50, rvolMax: 60, word: 'moderate', level: 'moderate' },
   { rfMax: Infinity, rvolMax: Infinity, word: 'severe', level: 'severe' },
 ];
+// Quantitative regurgitation parameters (Zoghbi 2017, ASE): each list holds the
+// band lower bounds above mild, ascending; a value at or above bound i is in
+// band i + 1. Mitral: mild / mild-to-moderate / moderate-to-severe / severe
+// (the guideline splits "moderate" in two by EROA, RVol and RF; the same
+// thresholds for primary and secondary MR). Tricuspid: mild / moderate /
+// severe by vena contracta (cm), EROA (cm2) and regurgitant volume (mL).
+export const MR_QUANT = {
+  words: ['mild', 'mild-to-moderate', 'moderate-to-severe', 'severe'],
+  levels: ['mild', 'moderate', 'moderate', 'severe'],
+  eroa: [0.20, 0.30, 0.40], rvol: [30, 45, 60], rf: [30, 40, 50],
+};
+export const TR_QUANT = {
+  words: ['mild', 'moderate', 'severe'], levels: ['mild', 'moderate', 'severe'],
+  vc: [0.3, 0.7], eroa: [0.20, 0.40], rvol: [30, 45],
+};
 // Echocardiographic probability of pulmonary hypertension from peak TR velocity
 export const PH_PROBABILITY = [
   { max: 2.8, word: 'low', level: 'normal' },
   { max: 3.4, word: 'intermediate', level: 'moderate' },
   { max: Infinity, word: 'high', level: 'severe' },
 ];
+// "Other echo PH signs" (ESC/ERS 2022), by category: A the ventricles (RV/LV
+// basal diameter ratio > 1.0, septal flattening), B the pulmonary artery (RVOT
+// acceleration time < 105 ms or notching, PA diameter > 25 mm, TAPSE/sPAP
+// < 0.55 mm/mmHg), C the IVC and RA (IVC > 21 mm with reduced inspiratory
+// collapse, RA end-systolic area > 18 cm2). Signs count when they come from at
+// least two categories.
+export const PH_SIGNS = { rvLvRatio: 1.0, tapseSpap: 0.55, ivc: 21, raArea: 18 };
+// Low flow in aortic stenosis: stroke volume index below 35 mL/m2 (EACVI/ASE 2017)
+export const AS_LOW_FLOW_SVI = 35;
 // Pericardial effusion size by maximal diastolic echo-free depth (cm)
 export const EFFUSION_GRADES = [
   { max: 1.0, word: 'small', level: 'mild' },
@@ -176,9 +200,40 @@ export function gradeRegurg(rfPct, rvol) {
   if (rfPct == null) return null;
   return REGURG_GRADES.find((g) => rfPct < g.rfMax && (rvol == null || rvol < g.rvolMax)) || REGURG_GRADES[REGURG_GRADES.length - 1];
 }
-export function phProbability(vtr) {
+// Integrated quantitative grade of a regurgitation (Zoghbi 2017): each
+// parameter is banded on its own (table = MR_QUANT or TR_QUANT; values keyed as
+// the table: eroa cm2, rvol mL, rf %, vc cm), and the grade is the median band
+// of those given, i.e. the band at least two of three agree on. Returns
+// { word, level, band, parts: { key: { band, word } } } or null.
+export function gradeRegurgQuant(table, values) {
+  const parts = {}, bands = [];
+  for (const [k, v] of Object.entries(values)) {
+    if (v == null || !Number.isFinite(v) || !table[k]) continue;
+    const b = table[k].filter((x) => v >= x).length;
+    parts[k] = { band: b, word: table.words[b] };
+    bands.push(b);
+  }
+  if (!bands.length) return null;
+  bands.sort((a, b) => a - b);
+  const band = bands[(bands.length - 1) >> 1];
+  return { word: table.words[band], level: table.levels[band], band, parts };
+}
+// signs: { A, B, C } booleans (see PH_SIGNS); without them TR Vmax alone decides.
+export function phProbability(vtr, signs = null) {
   if (vtr == null) return null;
-  return PH_PROBABILITY.find((g) => vtr <= g.max);
+  const cats = signs ? ['A', 'B', 'C'].filter((k) => signs[k]).length : 0;
+  const withSigns = cats >= 2;
+  const i = vtr <= PH_PROBABILITY[0].max ? (withSigns ? 1 : 0) : vtr <= PH_PROBABILITY[1].max ? (withSigns ? 2 : 1) : 2;
+  return { ...PH_PROBABILITY[i], signCategories: cats };
+}
+// Aortic stenosis grade of each measure on its own (Vmax m/s, mean gradient
+// mmHg, AVA cm2): index into AS_GRADES (0 sclerosis .. 3 severe).
+export function asBands(vmax, mean, ava) {
+  const b = {};
+  if (vmax != null) b.vmax = vmax < 2.5 ? 0 : vmax < 3.0 ? 1 : vmax < 4.0 ? 2 : 3;
+  if (mean != null) b.mean = mean < 20 ? 1 : mean < 40 ? 2 : 3;
+  if (ava != null) b.ava = ava > 1.5 ? 1 : ava >= 1.0 ? 2 : 3;
+  return b;
 }
 export function effusionSize(depthCm) {
   if (depthCm == null) return null;

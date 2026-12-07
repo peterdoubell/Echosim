@@ -72,6 +72,14 @@ function normalWaves() {
   };
 }
 
+// RWMA infarct age: the same flag as anatomy.js buildRwma (chronic unless the
+// spec says { chronic: false }).
+export const rwmaChronic = (path) => !!path.rwma && !(typeof path.rwma === 'object' && path.rwma.chronic === false);
+// chronic infarct QRS: the initial (Q) generator directed away from the scar,
+// and the share of the R forces toward the scar that is lost
+const RWMA_Q = { t0: -0.016, s: 0.017, a: 0.75 };
+const RWMA_R_LOSS = 0.8;
+
 // Apply pathology morphology to a wave set (mutates & returns).
 function applyMorphology(W, path, rhythm, beatType) {
   // --- ventricular ectopic beat: wide, bizarre, discordant, no P ---
@@ -111,7 +119,7 @@ function applyMorphology(W, path, rhythm, beatType) {
   if (path.effusion) {
     for (const k of ['P', 'Q', 'R', 'S', 'T']) W[k].a = W[k].a.map((v) => v * 0.5);
   }
-  // --- RWMA teaching cases: a territory-matched acute injury pattern ---
+  // --- RWMA teaching cases: a territory-matched infarct pattern ---
   // One shared vector retains Einthoven/Goldberger relationships and provides
   // reciprocal changes. RWMA has other causes too; the case UI labels this as
   // an illustrative infarction association, not a diagnostic equivalence.
@@ -120,7 +128,19 @@ function applyMorphology(W, path, rhythm, beatType) {
     const severity = typeof path.rwma === 'object' && path.rwma.severity != null
       ? clamp(path.rwma.severity, 0, 1) / 0.85 : 1;
     W.stVec = region.stVec.map((v) => v * severity);
-    W.T.a = W.T.a.map((v, i) => v + 0.35 * W.stVec[i]);
+    if (rwmaChronic(path)) {
+      // A healed transmural infarct (the thinned, akinetic scar the echo shows)
+      // has no electrical forces: the initial QRS vector points away from it,
+      // giving pathological Q / QS waves in the leads facing the territory, and
+      // the R forces toward it are lost. The ST elevation persists over the
+      // akinetic, aneurysmal scar; the T wave is not hyperacute.
+      const n = Math.hypot(...W.stVec) || 1, u = W.stVec.map((v) => v / n);
+      W.Q = { t0: RWMA_Q.t0, s: RWMA_Q.s, a: W.Q.a.map((v, i) => v - RWMA_Q.a * severity * u[i]) };
+      const toward = W.R.a[0] * u[0] + W.R.a[1] * u[1] + W.R.a[2] * u[2];
+      if (toward > 0) W.R.a = W.R.a.map((v, i) => v - RWMA_R_LOSS * severity * toward * u[i]);
+    } else {
+      W.T.a = W.T.a.map((v, i) => v + 0.35 * W.stVec[i]);   // acute injury: hyperacute T
+    }
   }
   // The explicit STEMI option supplies the anterior example when no regional
   // case is selected; it must not override an inferior/lateral case's ECG.

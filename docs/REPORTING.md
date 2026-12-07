@@ -181,32 +181,60 @@ These are the thresholds the BSE adopts from the ASE/EACVI valve guidelines.
 | Mean gradient (mmHg) | | < 20 | 20–39 | ≥ 40 |
 | AVA (cm²) | | > 1.5 | 1.0–1.5 | < 1.0 |
 
-If AVA is below 1.0 cm² but Vmax is below 4 m/s, check for low flow
-(SVi < 35 mL/m²) before you call the stenosis moderate.
+Always state the flow: report the forward stroke volume and SVi (low flow is
+SVi < 35 mL/m², even with a normal LVEF). A high gradient (mean ≥ 40 mmHg or
+Vmax ≥ 4 m/s) is severe whatever the flow, but low-flow, high-gradient AS is
+worth naming. If AVA is below 1.0 cm² but Vmax is below 4 m/s and the mean
+gradient below 40 mmHg, the grading is discordant: check the LVOT diameter,
+and with low flow and a preserved LVEF consider paradoxical low-flow,
+low-gradient severe AS (CT calcium score) before you call it moderate.
+List a dilated ascending aorta in the conclusion.
 
 **Mitral stenosis** (MVA by planimetry or pressure half-time): mild above
-1.5 cm², moderate 1.0–1.5 cm², severe below 1.0 cm². Report the mean gradient
-with the heart rate.
+1.5 cm², moderate 1.0–1.5 cm², severe below 1.0 cm². Label each area with its
+method (planimetry is the reference; 220/PHT is the check). Report the mean
+gradient with the heart rate. Do not use mitral E/A to judge LV filling in MS:
+it reflects the valve.
 
-**Regurgitation** (integrated assessment, Zoghbi 2017)
+**Mitral regurgitation** (integrated assessment, Zoghbi 2017; the same
+thresholds for primary and secondary MR). Grade on the band at least two of
+EROA, RVol and RF agree on, with the vena contracta and jet as support. In a
+low-flow ventricle RVol runs low and RF high for the same orifice: say so.
+
+| | Mild | Mild-to-moderate | Moderate-to-severe | Severe |
+|---|---|---|---|---|
+| EROA (cm²) | < 0.20 | 0.20–0.29 | 0.30–0.39 | ≥ 0.40 |
+| Regurgitant volume (mL) | < 30 | 30–44 | 45–59 | ≥ 60 |
+| Regurgitant fraction (%) | < 30 | 30–39 | 40–49 | ≥ 50 |
+| Vena contracta (mm) | < 3 | | | ≥ 7 |
+
+**Tricuspid regurgitation** (Zoghbi 2017). Grade the leak, not its velocity:
 
 | | Mild | Moderate | Severe |
 |---|---|---|---|
-| Regurgitant fraction (%) | < 30 | 30–49 | ≥ 50 |
-| Regurgitant volume (mL) | < 30 | 30–59 | ≥ 60 |
+| Vena contracta (mm) | < 3 | 3–6.9 | ≥ 7 |
+| EROA (cm²) | < 0.20 | 0.20–0.39 | ≥ 0.40 |
+| Regurgitant volume (mL) | < 30 | 30–44 | ≥ 45 |
+| Hepatic-vein systolic flow | systolic dominance | blunted | reversed |
+| CW envelope | soft, parabolic | dense, parabolic | dense, triangular, early peak |
+
+TR Vmax belongs to the pressure estimate, in its own conclusion item. In
+severe TR the RA v-wave blunts the RV–RA gradient, so TR Vmax can
+underestimate PASP and cannot exclude pulmonary hypertension.
 
 **Pulmonary hypertension probability** (ESC/ERS 2022). TR Vmax ≤ 2.8 m/s gives
-low probability, 2.9–3.4 m/s intermediate, and > 3.4 m/s high. Supporting
-signs move the probability up:
+low probability, 2.9–3.4 m/s intermediate, and > 3.4 m/s high. Other echo PH
+signs from at least two of three categories raise it one step (≤ 2.8 m/s
+becomes intermediate, 2.9–3.4 m/s becomes high):
 
-- RV/LV basal ratio > 1
-- Septal flattening
-- RVOT acceleration time < 105 ms
-- PA diameter > 25 mm
-- IVC > 21 mm with reduced collapse
-- RA area > 18 cm²
+- A, the ventricles: RV/LV basal diameter ratio > 1.0; septal flattening
+- B, the pulmonary artery: RVOT acceleration time < 105 ms or notching; PA
+  diameter > 25 mm; TAPSE/PASP < 0.55 mm/mmHg
+- C, the IVC and RA: IVC > 21 mm with reduced inspiratory collapse; RA
+  end-systolic area > 18 cm²
 
-Estimate PASP as 4 × TR Vmax² plus RA pressure.
+Estimate PASP as 4 × TR Vmax² plus RA pressure. With a restrictive VSD,
+estimate RVSP as systolic blood pressure − 4 × VSD Vmax².
 
 **RA pressure from the IVC** (Rudski 2010)
 
@@ -218,7 +246,11 @@ Estimate PASP as 4 × TR Vmax² plus RA pressure.
 | > 21 mm | < 50% | ~15 mmHg |
 
 **Pericardial effusion** (maximal echo-free depth at end-diastole): small
-< 1 cm, moderate 1–2 cm, large > 2 cm. Tamponade is a clinical and
+< 1 cm, moderate 1–2 cm, large > 2 cm. The simulator measures it as a learner
+calipers the end-diastolic PLAX image: epicardium to parietal pericardium,
+perpendicular to the LV posterior wall, at the deepest point behind the basal
+and mid LV (`effusionDepth` in js/report.js). The Measurements panel, the report
+and the teaching text show this one number. Tamponade is a clinical and
 haemodynamic diagnosis. Look for:
 
 - RA systolic collapse or RV diastolic collapse
@@ -241,14 +273,18 @@ work:
 | GLS, MAPSE, E/A | Myocardial strain and annular motion over the cycle; mitral inflow E and A peaks |
 | LA volume | Voxel count of the LA cavity at LV end-systole |
 | RA area, RVED area, RV FAC | Areas in the apical 4-chamber plane |
-| RVD1 | Basal RV diameter in A4C |
+| RVD1, RV/LV ratio | Basal RV diameter in A4C, and the LV diameter on the same line across the septum |
+| SV, SVi | Forward stroke volume through the LVOT (what LVOT area × VTI measures), indexed to BSA; total SV = EDV − ESV is listed when a regurgitation or shunt makes them differ |
 | TAPSE | Lateral tricuspid annular excursion between RV end-diastole and end-systole |
 | Aortic dimensions | Inner-edge calipers at the sinus, STJ and proximal ascending aorta |
 | AV Vmax, mean gradient | Peak and ejection-averaged LV–aortic pressure difference (simplified Bernoulli) |
 | AVA | Continuity equation: forward stroke volume / AV VTI |
-| MVA, mitral mean gradient | Effective orifice and diastolic LA–LV gradient |
-| MR RF and RVol | Regurgitant volume divided by total LV stroke volume |
+| MVA (planimetry), MVA (pressure half-time), mitral mean gradient | The modelled anatomic orifice the PSAX-MV image draws; 220 / PHT of the solved transmitral flow; diastolic LA–LV gradient at the case heart rate |
+| MR EROA, RVol, RF | EROA = peak regurgitant flow / peak MR velocity (PISA at the jet's peak); regurgitant volume, and its share of the total LV stroke volume |
+| TR vena contracta, EROA, RVol, hepatic-vein flow | The colour jet's vena contracta (the orifice diameter the image draws); the effective orifice; regurgitant volume per beat; systemic venous return over systole (forward, blunted or reversed) |
 | TR Vmax, PASP | RV–RA pressure difference, plus RAP estimated from the IVC |
+| VSD Vmax, RVSP | Peak LV–RV shunt velocity; RVSP = systolic arterial pressure − 4V² |
+| ASD size | The modelled defect's two diameters |
 | Effusion | Echo-free depth behind the LV posterior wall in PLAX at end-diastole |
 
 Linear measurements are rounded to whole millimetres before grading, as they
@@ -426,17 +462,17 @@ your own write-up.
 | Case | Model conclusion |
 |---|---|
 | Normal | Structurally normal heart. Normal biventricular size and systolic function. No significant valve disease. |
-| Aortic stenosis | 1. Severe aortic stenosis (Vmax 4.4 m/s, mean gradient 47 mmHg, AVA 0.54 cm²). 2. LV concentric hypertrophy. 3. Dilated left atrium (LAVi 52 mL/m²). |
-| Mitral regurgitation | 1. Severe mitral regurgitation (RF 54%, RVol 66 mL). 2. Moderately dilated LV (LVEDVi 102 mL/m²). 3. Dilated left atrium (LAVi 67 mL/m²). |
-| Mitral stenosis | 1. Severe mitral stenosis (MVA 0.90 cm², mean gradient 14.3 mmHg). 2. Dilated left atrium (LAVi 85 mL/m²). 3. High echocardiographic probability of pulmonary hypertension (TR Vmax 3.5 m/s, PASP ~58 mmHg). 4. RV dilatation (RVD1 49 mm) with impaired RV systolic function (TAPSE 14 mm, FAC 31%). |
-| Dilated cardiomyopathy | 1. Severely impaired LV systolic function, LVEF 27%. 2. Severely dilated LV (LVEDVi 118 mL/m²). 3. Moderate functional mitral regurgitation (RF 33%). 4. Dilated left atrium (LAVi 68 mL/m²). 5. RV dilatation (RVD1 48 mm) with impaired RV systolic function (TAPSE 9 mm, FAC 19%). |
-| Regional wall motion abnormality | 1. Impaired LV systolic function, LVEF 41%. 2. Regional wall motion abnormality: septal and apical hypokinesis (LAD territory). |
-| Pericardial effusion | 1. Large pericardial effusion (2.3 cm). |
-| Cardiac tamponade | 1. Large pericardial effusion (2.5 cm) with echocardiographic features of tamponade (RA inversion, RV diastolic collapse, plethoric IVC, mitral E variation 29%, tricuspid E 44%). Tamponade is a clinical diagnosis. |
-| Tricuspid regurgitation | 1. Severe tricuspid regurgitation (TR Vmax 2.5 m/s). 2. RV dilatation (RVD1 54 mm). |
-| Pulmonary hypertension | 1. High echocardiographic probability of pulmonary hypertension (TR Vmax 4.3 m/s, PASP ~89 mmHg). 2. RV dilatation (RVD1 49 mm) with impaired RV systolic function (TAPSE 15 mm, FAC 33%). |
-| Atrial septal defect | 1. Secundum ASD (Qp:Qs 1.7). 2. Intermediate echocardiographic probability of pulmonary hypertension (TR Vmax 3.2 m/s, PASP ~43 mmHg). 3. RV dilatation (RVD1 58 mm). |
-| Ventricular septal defect | 1. Mildly dilated LV (LVEDVi 83 mL/m²). 2. Dilated left atrium (LAVi 40 mL/m²). 3. Restrictive muscular VSD (Qp:Qs 1.3). |
+| Aortic stenosis | 1. Severe aortic stenosis, low-flow high-gradient (Vmax 4.4 m/s, mean gradient 47 mmHg, AVA 0.54 cm²; SVi 32 mL/m², LVEF 62%). 2. LV concentric hypertrophy. 3. Dilated left atrium (LAVi 52 mL/m²). 4. Mildly dilated proximal ascending aorta, 38 mm (21.7 mm/m): with aortic stenosis, look for a bicuspid valve and follow it up. |
+| Mitral regurgitation | 1. Severe mitral regurgitation (EROA 0.57 cm², RVol 66 mL, RF 54%). 2. Moderately dilated LV (LVEDVi 102 mL/m²). 3. Dilated left atrium (LAVi 67 mL/m²). |
+| Mitral stenosis | 1. Severe mitral stenosis (MVA 0.95 cm² by planimetry, 1.07 cm² by pressure half-time; mean gradient 13.8 mmHg at 72 bpm). 2. Dilated left atrium (LAVi 85 mL/m²). 3. High echocardiographic probability of pulmonary hypertension (TR Vmax 3.5 m/s, PASP ~56 mmHg; supporting signs: RV/LV basal ratio 1.1, TAPSE/PASP 0.27 mm/mmHg, RA area 19 cm²). 4. RV dilatation (RVD1 48 mm) with impaired RV systolic function (TAPSE 15 mm, FAC 34%). |
+| Dilated cardiomyopathy | 1. Severely impaired LV systolic function, LVEF 27%. 2. Severely dilated LV (LVEDVi 120 mL/m²). 3. Mild functional mitral regurgitation (EROA 0.17 cm², RVol 20 mL, RF 33%; the RF is raised by the low forward flow, SVi 21 mL/m²). 4. Dilated left atrium (LAVi 68 mL/m²). 5. RV dilatation (RVD1 48 mm) with impaired RV systolic function (TAPSE 10 mm, FAC 20%). |
+| Regional wall motion abnormality | 1. Regional wall motion abnormality in the LAD territory: akinesis of the basal and mid anteroseptal segments, the apical septal segment and the apex; hypokinesis of the mid inferoseptal segment and the apical anterior, inferior and lateral segments. The akinetic wall is thinned (6 mm) and echo-bright: old (healed) transmural infarction. 2. Impaired LV systolic function, LVEF 41%. |
+| Pericardial effusion | 1. Large pericardial effusion (2.4 cm). |
+| Cardiac tamponade | 1. Large pericardial effusion (2.4 cm) with echocardiographic features of tamponade (RA inversion, RV diastolic collapse, plethoric IVC, mitral E variation 27%, tricuspid E 45%). Tamponade is a clinical diagnosis. |
+| Tricuspid regurgitation | 1. Severe tricuspid regurgitation (vena contracta 9 mm, EROA 0.90 cm², regurgitant volume 62 mL, systolic hepatic-vein flow reversal), with a dilated RA (28 cm²) and a dilated IVC (25 mm, < 50% collapse). 2. Intermediate echocardiographic probability of pulmonary hypertension (TR Vmax 2.5 m/s, PASP ~39 mmHg, which may underestimate in severe TR; supporting signs: RV/LV basal ratio 1.5, RA area 28 cm², IVC 25 mm with < 50% collapse). 3. RV dilatation (RVD1 53 mm) with preserved systolic function (TAPSE 23 mm, FAC 65%). |
+| Pulmonary hypertension | 1. High echocardiographic probability of pulmonary hypertension (TR Vmax 4.3 m/s, PASP ~89 mmHg; supporting signs: RV/LV basal ratio 1.3, TAPSE/PASP 0.17 mm/mmHg, RA area 24 cm², IVC 25 mm with < 50% collapse). 2. RV dilatation (RVD1 48 mm) with impaired RV systolic function (TAPSE 15 mm, FAC 33%). |
+| Atrial septal defect | 1. Secundum ASD (8 × 20 mm), left-to-right shunt, Qp:Qs 1.7; PASP not estimable (insufficient TR). 2. RV dilatation (RVD1 57 mm) with preserved systolic function (TAPSE 22 mm, FAC 62%), volume load from the shunt. |
+| Ventricular septal defect | 1. Restrictive muscular VSD, left-to-right (peak velocity 5.0 m/s, LV–RV gradient ~102 mmHg; estimated RVSP ~32 mmHg from SBP 134 − 4V²), Qp:Qs 1.3. 2. Mildly dilated LV (LVEDVi 83 mL/m², volume load from the shunt). 3. Dilated left atrium (LAVi 40 mL/m², volume load from the shunt). |
 
 A few reporting points from these cases:
 
@@ -447,12 +483,22 @@ A few reporting points from these cases:
   impaired-relaxation pattern (mitral E/A ~0.85, IVRT ~120 ms) and the tricuspid
   inflow is A-dominant. The RVOT PW has a short acceleration time (~70 ms) with a
   mid-systolic notch, and the RV ejection time is ~50 ms shorter than normal.
-- **Tricuspid regurgitation.** In severe TR the RA v-wave blunts the RV–RA
-  gradient: the CW envelope is dense, peaks early and is triangular, and its
-  Vmax (2.4 m/s here) can underestimate PASP. Report the IVC and RAP estimate.
+- **Tricuspid regurgitation.** Grade TR by the colour vena contracta, EROA,
+  regurgitant volume and the hepatic-vein flow, not by its velocity. In severe TR
+  the RA v-wave blunts the RV–RA gradient: the CW envelope is dense, peaks early
+  and is triangular, and its Vmax (2.5 m/s here) can underestimate PASP, so it
+  cannot exclude pulmonary hypertension. The dilated RA and the dilated,
+  non-collapsing IVC are supporting signs that raise the PH probability to
+  intermediate. Report the IVC and RAP estimate.
 - **Mitral stenosis, right heart.** Look for the secondary pulmonary hypertension: a TR jet
-  (Vmax 3.5 m/s), a dilated, hypokinetic RV (FAC ~31 %) and a dilated IVC. Measure the pressure
-  half-time on the CW "ski slope" (MVA ≈ 220/PHT).
+  (Vmax 3.5 m/s), a dilated, hypokinetic RV (FAC ~34 %) and a dilated IVC. Measure the pressure
+  half-time on the CW "ski slope" (MVA ≈ 220/PHT). Name the method beside each
+  area: planimetry and 220/PHT can differ by 0.1 cm² or more. Mitral E/A does
+  not assess LV filling in mitral stenosis, so the report leaves it out.
+- **Regional wall motion.** The segments are graded from the model's regional
+  strain (akinetic, hypokinetic, normal). A thinned, echo-bright, non-thickening
+  wall is an old transmural scar, which is why the ECG shows Q waves with
+  persistent ST elevation rather than an acute injury pattern.
 - **Dilated cardiomyopathy.** With LAP ~18 mmHg the inflow is restrictive
   (E/A > 2, DT < 150 ms), not impaired relaxation.
 - **Aortic stenosis, diastole.** The concentric LVH relaxes slowly: E/A ~0.8,
