@@ -1788,11 +1788,13 @@ export class EchoView {
       // its end taper are taken from where the pleura really goes. (Without it a
       // pleural line leaving through the far arc was faded out over its last beams
       // as if the lung stopped there — the far corner of the suprasternal sector.)
+      // (Steps of two samples, bisected over both: a pleural surface must have
+      // 0.4 cm of lung behind it, which a 2-sample step cannot step over.)
       if (lungD[a] > 1e8) {
-        for (let depth = (NS + 0.5) * dStep; depth < this.depthCm + PLEURA_BEYOND; depth += dStep) {
+        for (let depth = (NS + 1.5) * dStep; depth < this.depthCm + PLEURA_BEYOND + dStep; depth += 2 * dStep) {
           if (inPlane(depth, bx, by, bz) !== TISSUE.LUNG || inPlane(depth + 0.4, bx, by, bz) !== TISSUE.LUNG) continue;
-          let lo = depth - dStep, hi = depth;
-          for (let it = 0; it < 5; it++) {
+          let lo = depth - 2 * dStep, hi = depth;
+          for (let it = 0; it < 6; it++) {
             const mid = 0.5 * (lo + hi);
             if (inPlane(mid, bx, by, bz) === TISSUE.LUNG) hi = mid; else lo = mid;
           }
@@ -1945,7 +1947,7 @@ export class EchoView {
     // the speckle's expected power is set by each sample's own amplitude (before
     // the elevation-dither average below)
     const w2 = this._w2;
-    for (let i = 0; i < w * h; i++) w2[i] = refl[i] * refl[i];
+    if (this.elevation === false) for (let i = 0; i < w * h; i++) w2[i] = refl[i] * refl[i];
     // Resolve the stochastic slice-thickness estimate locally first: a
     // [1,2,1] x [1,2,1] average exactly cancels the 2x2 elevation dither, so no
     // periodic hatch survives even where the PSF is narrow (the TEE near field).
@@ -1956,19 +1958,23 @@ export class EchoView {
         for (let x = 0; x < w; x++) {
           const idx = row + x;
           if (!mask[idx]) { tmp[idx] = 0; continue; }
+          w2[idx] = refl[idx] * refl[idx];
           const l = x - hs >= 0 && mask[idx - hs] ? refl[idx - hs] : refl[idx];
           const r = x + hs < w && mask[idx + hs] ? refl[idx + hs] : refl[idx];
           tmp[idx] = 0.25 * (l + 2 * refl[idx] + r);
         }
       }
+      // (the interface echoes from _specular are added in the same sweep)
+      const sa = this._specPending ? this._specAdd : null;
+      this._specPending = false;
       for (let y = 0; y < h; y++) {
         const row = y * w;
         for (let x = 0; x < w; x++) {
           const idx = row + x;
-          if (!mask[idx]) continue;
+          if (!mask[idx]) { if (sa) refl[idx] += sa[idx]; continue; }
           const u = y - hs >= 0 && mask[idx - hs * w] ? tmp[idx - hs * w] : tmp[idx];
           const d = y + hs < h && mask[idx + hs * w] ? tmp[idx + hs * w] : tmp[idx];
-          refl[idx] = 0.25 * (u + 2 * tmp[idx] + d);
+          refl[idx] = 0.25 * (u + 2 * tmp[idx] + d) + (sa ? sa[idx] : 0);
         }
       }
     }
@@ -1994,6 +2000,15 @@ export class EchoView {
       axLut[i] = this._axRadius(d, axScale, pxPerCm);
     }
     const lutK = LN / dMax;
+    // (each pixel's row of the radius tables: fixed for a fan geometry)
+    if (this._liKey !== this._fanKey || !this._liBuf) {
+      if (!this._liBuf) this._liBuf = new Uint8Array(w * h);
+      for (let i = 0; i < w * h; i++) { const li = (depthBuf[i] * lutK) | 0; this._liBuf[i] = li >= LN ? LN - 1 : li; }
+      this._liKey = this._fanKey;
+    }
+    const liBuf = this._liBuf;
+    let rLatMax = 0, rAxMax = 0;
+    for (let i = 0; i < LN; i++) { if (latLut[i] > rLatMax) rLatMax = latLut[i]; if (axLut[i] > rAxMax) rAxMax = axLut[i]; }
     // Speckle: the complex scatterer field convolved with the SAME PSF, then
     // envelope-detected — fully developed (Rayleigh) speckle whose grain is the
     // resolution cell (wider laterally, growing with depth) and which moves with
@@ -2013,7 +2028,8 @@ export class EchoView {
         this._exFlat = [this._scatExcess(st.flat, this._offLx, this._offLy), this._scatExcess(st.flat, this._offAx, this._offAy)];
         this._exFlatKey = key;
       }
-      const exV = [this._scatExcess(st.vent, this._offLx, this._offLy), this._scatExcess(st.vent, this._offAx, this._offAy)];
+      // (the ventricular lattice step changes every frame: only the radii in use)
+      const exV = [this._scatExcess(st.vent, this._offLx, this._offLy, rLatMax), this._scatExcess(st.vent, this._offAx, this._offAy, rAxMax)];
       const exF = this._exFlat;
       // The excess assumes the pass's neighbours hold the same field at the same
       // amplitude. Where they do not (a thin bright layer between dark ones, the
@@ -2023,24 +2039,29 @@ export class EchoView {
       // min(1, neighbour amplitude / own amplitude), 0 for another population.
       const L = 2 * this._RMAX + 1, RMx = this._RMAX, N = w * h;
       const oLx = this._offLx, oLy = this._offLy, oAx = this._offAx, oAy = this._offAy;
-      const eta = (idx, c, e2, ox, oy, b) => {
-        let s = 0;
-        for (let sg = -1; sg <= 1; sg += 2) {
-          const o = b * L + RMx + sg, q = idx + oy[o] * w + ox[o];
-          if (q < 0 || q >= N || !mask[q] || scls[q] !== c) continue;
-          const r = w2[q];
-          s += r >= e2 ? 1 : Math.sqrt(r / e2);
-        }
+      if (!this._offL) {
+        const NL = 181 * L;
+        this._offL = new Int32Array(NL); this._offA = new Int32Array(NL);
+        for (let o = 0; o < NL; o++) { this._offL[o] = oLy[o] * w + oLx[o]; this._offA[o] = oAy[o] * w + oAx[o]; }
+      }
+      const offL = this._offL, offA = this._offA;
+      const eta = (idx, c, e2, off, b) => {
+        const o = b * L + RMx;
+        let s = 0, q = idx + off[o - 1];
+        if (q >= 0 && q < N && mask[q] && scls[q] === c) { const r = w2[q]; s += r >= e2 ? 1 : Math.sqrt(r / e2); }
+        q = idx + off[o + 1];
+        if (q >= 0 && q < N && mask[q] && scls[q] === c) { const r = w2[q]; s += r >= e2 ? 1 : Math.sqrt(r / e2); }
         return 0.5 * s;
       };
       for (let idx = 0; idx < N; idx++) {
         const c = scls[idx];
-        if (!mask[idx] || c === 0) continue;
+        if (c === 0 || !mask[idx]) continue;
         const e2 = w2[idx]; if (!(e2 > 0)) continue;
-        let li = (depthBuf[idx] * lutK) | 0; if (li >= LN) li = LN - 1;
+        const li = liBuf[idx];
         const ex = c === 1 ? exV : exF, b = bin[idx], o = b * RM1;
-        const xl = 1 + (ex[0][o + latLut[li]] - 1) * eta(idx, c, e2, oLx, oLy, b);
-        const xa = 1 + (ex[1][o + axLut[li]] - 1) * eta(idx, c, e2, oAx, oAy, b);
+        const rl = latLut[li], ra = axLut[li];
+        const xl = rl === 0 ? 1 : 1 + (ex[0][o + rl] - 1) * eta(idx, c, e2, offL, b);
+        const xa = ra === 0 ? 1 : 1 + (ex[1][o + ra] - 1) * eta(idx, c, e2, offA, b);
         const s = 1 / Math.sqrt(xl * xa);
         sI[idx] *= s; sQ[idx] *= s;
       }
@@ -2061,14 +2082,14 @@ export class EchoView {
   // round onto one pixel). R: the field's autocorrelation at the lattice
   // displacement of the pair (st: the lattice step of one pixel across, dx, and
   // down, dy, the image). Pairs more than three taps apart are beyond its reach.
-  _scatExcess(st, ox, oy) {
+  _scatExcess(st, ox, oy, rTop = this._RMAX) {
     const NB = 181, RM = this._RMAX, L = 2 * RM + 1, out = new Float32Array(NB * (RM + 1));
     const Rt = new Float64Array(49);                     // R at pixel lags -3..3 x -3..3
     for (let a = -3; a <= 3; a++) for (let b = -3; b <= 3; b++)
       Rt[(a + 3) * 7 + b + 3] = scatR(a * st.dx[0] + b * st.dy[0]) * scatR(a * st.dx[1] + b * st.dy[1]) * scatR(a * st.dx[2] + b * st.dy[2]);
     for (let bn = 0; bn < NB; bn++) {
       out[bn * (RM + 1)] = 1;
-      for (let r = 1; r <= RM; r++) {
+      for (let r = 1; r <= rTop; r++) {
         const k = this._kern[r];
         let white = 0, smooth = 0;
         for (let t = -r; t <= r; t++) {
@@ -2103,7 +2124,7 @@ export class EchoView {
   _sepBlur3(f0, f1, f2, f3, t0, t1, t2, t3, latLut, axLut, lutK, LN) {
     const w = SW, h = SH, depthBuf = this._depth, mask = this._mask, kern = this._kern;
     this._sepBlur(null, null, null, null, 0, 0);     // (builds the tap tables)
-    const NB = 181, RM = kern.length - 1, L = 2 * RM + 1, bin = this._bBin;
+    const NB = 181, RM = kern.length - 1, L = 2 * RM + 1, bin = this._bBin, liBuf = this._liBuf;
     if (!this._offL) {
       this._offL = new Int32Array(NB * L); this._offA = new Int32Array(NB * L);
       for (let o = 0; o < NB * L; o++) { this._offL[o] = this._offLy[o] * w + this._offLx[o]; this._offA[o] = this._offAy[o] * w + this._offAx[o]; }
@@ -2117,8 +2138,7 @@ export class EchoView {
         for (let x = 0; x < w; x++) {
           const idx = row + x;
           if (!mask[idx]) { d0[idx] = 0; d1[idx] = 0; d2[idx] = 0; d3[idx] = 0; continue; }
-          let li = (depthBuf[idx] * lutK) | 0; if (li >= LN) li = LN - 1;
-          const r = lut[li];
+          const r = lut[liBuf[idx]];
           if (r === 0) { d0[idx] = a0[idx]; d1[idx] = a1[idx]; d2[idx] = a2[idx]; d3[idx] = a3[idx]; continue; }
           const k = kern[r], base = bin[idx] * L + RM;
           let s0 = 0, s1 = 0, s2 = 0, s3 = 0;
@@ -2237,6 +2257,38 @@ export class EchoView {
     const cltK = nfW < 0.5 ? 0 : (harm ? 0.16 : 1.0) * (nfW < 1.5 ? 1 : 0.6);
     const cltPh = 2 * Math.PI * 1.6 / Math.max(1, this._NA);
     const dTh = 2 * half / this._NA;                 // beam spacing (rad) of the artifact grid
+    // Per-pixel constants of a fan geometry (cached with it): the attenuation-
+    // table cell, and the clutter envelope (below) with the wall pixel it reads
+    // its speckle from. None of them changes from frame to frame.
+    const cKey = `${this._fanKey}|${nfW}|${cx}|${apexY}`;
+    if (this._cltKey !== cKey) {
+      const n = SW * SH;
+      if (!this._cltEnv) { this._cltEnv = new Float32Array(n); this._cltSrc = new Int32Array(n); this._aBase = new Int32Array(n); }
+      const env = this._cltEnv, src = this._cltSrc, aB = this._aBase;
+      for (let j = 0; j < SH; j++) for (let i = 0; i < SW; i++) {
+        const idx = j * SW + i;
+        env[idx] = 0; src[idx] = idx; aB[idx] = 0;
+        if (!mask[idx]) continue;
+        const depth = depthBuf[idx];
+        let s = (depth * dInv) | 0; if (s >= NS) s = NS - 1;
+        aB[idx] = Math.round(abin[idx]) * NS + s;
+        if (!(nfW >= 0.5 && depth > nfW)) continue;
+        const u = depth - nfW;
+        const b2 = (depth - 2 * nfW) / 0.17, b3 = (depth - 3 * nfW) / 0.17;
+        const ph = abin[idx] * cltPh;
+        const cl = CLT_HAZE * Math.min(1, u / 0.4) * Math.exp(-u / 2.5) +
+          CLT_BAND * ((b2 < 4 && b2 > -4 ? Math.exp(-0.5 * b2 * b2) * (0.6 + 0.4 * Math.sin(ph + 0.7)) : 0) +
+            (b3 < 4 && b3 > -4 ? 0.5 * Math.exp(-0.5 * b3 * b3) * (0.6 + 0.4 * Math.sin(1.3 * ph + 2.4)) : 0));
+        if (!(cl > 1e-5)) continue;
+        env[idx] = cl;
+        // the wall pixel at the same phase within the wall, on this beam
+        const dW = depth - nfW * Math.floor(depth / nfW), f = dW / depth;
+        const si = Math.round(cx + (i - cx) * f), sj = Math.round(apexY + (j - apexY) * f), sq = sj * SW + si;
+        if (si >= 0 && si < SW && sj >= 0 && mask[sq]) src[idx] = sq;
+      }
+      this._cltKey = cKey;
+    }
+    const cltEnv = this._cltEnv, cltSrc = this._cltSrc, aBase = this._aBase;
     const spk = this._spk, lungD = this._lungDepth;
     // pleural echo at normal incidence: about level with the parietal pericardium
     // on a transthoracic image (which stays the brightest line of a parasternal
@@ -2291,8 +2343,7 @@ export class EchoView {
         // is the honest reason harmonics are not simply "better" everywhere.
         let b = refl[idx] * spk[idx] * gain * gainComp;
         // attenuation x TGC (incl. posterior enhancement) and calcific shadowing
-        let s = (depth * dInv) | 0; if (s >= NS) s = NS - 1;
-        const abase = Math.round(abin[idx]) * NS + s;
+        const abase = aBase[idx];
         b *= shadow[abase] * enh[abase];
         lin[idx] = b;
         // aerated lung: a bright pleural line then reverberation A-lines at
@@ -2414,21 +2465,7 @@ export class EchoView {
         // It carries the wall's own stationary speckle, read back at the matching
         // depth within the wall on the same beam, so it stays put while the probe
         // is held still.
-        if (cltK > 0 && depth > nfW) {
-          const u = depth - nfW;
-          const b2 = (depth - 2 * nfW) / 0.17, b3 = (depth - 3 * nfW) / 0.17;
-          const ph = abin[idx] * cltPh;
-          let cl = CLT_HAZE * Math.min(1, u / 0.4) * Math.exp(-u / 2.5) +
-            CLT_BAND * ((b2 < 4 && b2 > -4 ? Math.exp(-0.5 * b2 * b2) * (0.6 + 0.4 * Math.sin(ph + 0.7)) : 0) +
-              (b3 < 4 && b3 > -4 ? 0.5 * Math.exp(-0.5 * b3 * b3) * (0.6 + 0.4 * Math.sin(1.3 * ph + 2.4)) : 0));
-          if (cl > 1e-5) {
-            // the wall pixel at the same phase within the wall, on this beam
-            const dW = depth - nfW * Math.floor(depth / nfW), f = dW / depth;
-            const si = Math.round(cx + (i - cx) * f), sj = Math.round(apexY + (j - apexY) * f), sq = sj * SW + si;
-            const sp = si >= 0 && si < SW && sj >= 0 && mask[sq] ? spk[sq] : spk[idx];
-            b += cltK * cl * sp * gain;
-          }
-        }
+        if (cltK > 0) { const cl = cltEnv[idx]; if (cl > 0) b += cltK * cl * spk[cltSrc[idx]] * gain; }
         // receiver noise floor: blood and echo-free regions are never digital zero —
         // a faint speckled floor (~-52 dB) that rises slightly with depth (TGC gain)
         b += 0.00012 * (0.5 + spk[idx]) * (1 + depth * 0.06) * gain;
