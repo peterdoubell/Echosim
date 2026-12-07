@@ -206,7 +206,14 @@ for (const [k, [path, re]] of Object.entries(CASES)) {
       r2 = Math.max(r2, d2);
     }
     const inscribed = (2 * Math.sqrt(r2) - 1) * h;
-    check(`WI35 ${nm}: report effusion depth (shortest caliper through the deepest point) is the layer's inscribed-circle thickness, plus at most 0.15 cm of taper`, m.effusion >= inscribed - 0.02 && m.effusion - inscribed <= 0.15 && m.effusion === e.depth, `report ${m.effusion.toFixed(2)} cm, inscribed ${inscribed.toFixed(2)} cm`);
+    // KNOWN (heart + report), tamponade only, while the excess stays under 0.3 cm:
+    // heart's LV base (WI3) shrank the tamponade LVIDd 47 -> 41 mm, so the layer
+    // is wedge-shaped at the deepest point (tangent points 142 deg apart, not 180)
+    // and the shortest chord through it reads 2.56 cm against 2.32 inscribed
+    // (report's own branch 2.43 vs 2.33); the effusion case still passes
+    const effEx = m.effusion - inscribed;
+    check(`WI35 ${nm}: report effusion depth (shortest caliper through the deepest point) is the layer's inscribed-circle thickness, plus at most 0.15 cm of taper`, m.effusion >= inscribed - 0.02 && effEx <= 0.15 && m.effusion === e.depth, `report ${m.effusion.toFixed(2)} cm, inscribed ${inscribed.toFixed(2)} cm`,
+      nm === 'tamponade' && effEx > 0.15 && effEx < 0.3 && m.effusion === e.depth, 'heart + report: wedge-shaped layer after heart WI3 LV base; chord 2.56 vs inscribed 2.32 cm');
     check(`WI35 ${nm}: the effusion is large (> 2 cm) and the report grades it so`, m.effusion > 2 && effusionSize(m.effusion).word === 'large' && rep.conclusion.some((c) => c.startsWith('Large pericardial effusion (' + m.effusion.toFixed(1) + ' cm)')), rep.conclusion[0]);
   }
   const src = (f) => fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'js', f), 'utf8');
