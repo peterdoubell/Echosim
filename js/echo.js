@@ -57,7 +57,7 @@ const DB = {
   // ovale) scatters little of its own; it is seen by its interface echo, a
   // specular lobe (Z_FOSSA), so it shows where it faces the beam (subcostal, TEE)
   // and drops out where the beam runs along it (apical four-chamber)
-  fossa: -44,
+  fossa: -50,
   // the posterior mediastinum round the oesophagus and descending aorta through a
   // TEE sector (fat and loose connective tissue with fibrous septa, as the
   // transthoracic medi, 2 dB brighter): the 90 deg sector's edge beams cross 5-8 cm
@@ -263,7 +263,7 @@ for (const f of Object.values(FLOW)) {
 // bodyClassify's echo value of the fossa ovalis membrane (VWALL with an echo
 // below this; every other vessel wall is 0.3-0.55), and the membrane's acoustic
 // impedance (dense collagen, as the parietal pericardium)
-const FOSSA_ECHO = 0.2, Z_FOSSA = 1.85, FOSSA_GAIN = 0.6;
+const FOSSA_ECHO = 0.2, Z_FOSSA = 1.85, FOSSA_GAIN = 1.6, FOSSA_R = 0.07; // FOSSA_R: the membrane's interface reflection (the smoothed step's peak)
 const Z_OF = {
   [TISSUE.OUTSIDE]: 1.62, [TISSUE.MYO]: 1.68, [TISSUE.LV]: 1.61, [TISSUE.RV]: 1.61,
   [TISSUE.LA]: 1.61, [TISSUE.RA]: 1.61, [TISSUE.AORTA]: 1.61, [TISSUE.VALVE]: 1.72,
@@ -1440,6 +1440,11 @@ export class EchoView {
     // (per-stage wall time, for the Auto sampler and metrics.stageMs)
     const now = () => (typeof performance !== 'undefined' ? performance.now() : 0);
     const tS1 = now();
+    // the fossa ovalis membrane's normal in the image plane (lateral, axial): its
+    // interface echo takes the incidence from the anatomy, not from the pixel
+    // staircase of a 1-2 px membrane, whose local gradient is noise
+    const iasN = G.A && G.A.ias ? G.A.ias.n : null;
+    this._fossaN = iasN ? [iasN[0] * pl[0] + iasN[1] * pl[1] + iasN[2] * pl[2], iasN[0] * pd[0] + iasN[1] * pd[1] + iasN[2] * pd[2]] : null;
     if (this.specular) this._specular(cx, apexY);  // interface echoes: impedance steps facing the beam
     const tS2 = now();
     this._marchArtifacts(G, path, probe, half);   // shadowing / enhancement (polar)
@@ -1617,6 +1622,8 @@ export class EchoView {
       for (let i = 0; i < SW; i++) Zs[o + i] = 0.25 * (T[u + i] + 2 * T[o + i] + T[d + i]);
     }
     const GAIN = 0.6, K = 4 / 3;                         // K: peak of the smoothed step
+    let fN = this._fossaN;
+    if (fN) { const l = Math.hypot(fN[0], fN[1]); fN = l > 1e-6 ? [fN[0] / l, fN[1] / l] : null; }
     for (let j = h; j < SH - h; j++) {
       const dy = j - apexY;
       if (dy <= 0) continue;
@@ -1644,11 +1651,17 @@ export class EchoView {
           kind[idx - h * SW] === pk || kind[idx + h * SW] === pk;
         const c8 = c4 * c4;
         // the fossa ovalis membrane is thin and smooth on both faces: a broader
-        // lobe (cos^4), so it still shows at the 25-35 deg the subcostal and
-        // bicaval beams meet it, while the apical beam, running along it (> 75
-        // deg), gets nothing - the apical 'drop-out' of the fossa
-        const fos = calcB[idx] === 3 && kind[idx] === TISSUE.VWALL;
-        let lobe = peri ? PERI_GAIN * c8 * c8 : fos ? FOSSA_GAIN * c8 : GAIN * c8;
+        // lobe (cos^4) on the anatomical septal normal (_fossaN), so it still
+        // shows at the 30-40 deg the subcostal and bicaval beams meet it, while
+        // the apical beam, running along it (~78 deg), gets nothing - the apical
+        // 'drop-out' of the fossa
+        const fos = fN && calcB[idx] === 3 && kind[idx] === TISSUE.VWALL;
+        let lobe;
+        if (fos) {
+          const cf = Math.abs(fN[0] * dx + fN[1] * dy) / r, cf2 = cf * cf;
+          // (and a membrane's reflection coefficient, not the local staircase's)
+          lobe = FOSSA_GAIN * cf2 * cf2 * FOSSA_R / (R + 1e-6);
+        } else lobe = peri ? PERI_GAIN * c8 * c8 : GAIN * c8;
         // the interface echo belongs to the boundary, not the lumen: the smoothed
         // step spans +-2h px, so (at coarse sampling especially) it would otherwise
         // spill a grey haze several px into a blood pool or effusion. Keep it on

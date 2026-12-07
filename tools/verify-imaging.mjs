@@ -327,6 +327,58 @@ if (want('pleura')) {
   }
 }
 
+// ============================================================================
+// 6. Fossa ovalis (WI32, PHY-10)
+// ============================================================================
+// The fossa membrane band: pixels within 0.1 cm of the septal plane (G.A.ias)
+// and within rFossa of the fossa centre, binned at 0.5 mm along the septal trace
+// in the image plane (bins of >= 2 px). The mean grey per bin; the longest run of
+// adjacent bins at <= 40 grey (the apical drop-out), and the median bin (the
+// membrane seen where it faces the beam); 'cos' is the in-plane cosine of the
+// incidence on the septal normal (A4C ~0.2: the beam runs along the membrane;
+// SUBCOSTAL ~0.85, MEBICAVAL ~0.8).
+const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+export function fossaProfile(R) {
+  const S = R.G.A.ias, P = R.probe, N = cross3(P.dir, P.lat);
+  let tr = cross3(S.n, N); const tl = Math.hypot(...tr); tr = tr.map((v) => v / tl);
+  const nl = [dot3(S.n, P.lat), dot3(S.n, P.dir)], nh = Math.hypot(...nl) || 1;
+  const bins = new Map();
+  for (let j = 0; j < R.SH; j++) for (let i = 0; i < R.SW; i++) {
+    const q = j * R.SW + i; if (!R.mask[q]) continue;
+    const x = (i - R.cx) / R.pxPerCm, y = (j - R.apexY) / R.pxPerCm;
+    const w = [0, 1, 2].map((k) => P.pos[k] + P.dir[k] * y + P.lat[k] * x);
+    if (Math.abs(dot3([0, 1, 2].map((k) => w[k] - S.p[k]), S.n)) > 0.1) continue;
+    const f = [0, 1, 2].map((k) => w[k] - S.fc[k]);
+    const fn = dot3(f, S.n);
+    if (Math.sqrt(Math.max(0, dot3(f, f) - fn * fn)) > S.rFossa) continue;
+    const t = Math.round(dot3(f, tr) / 0.05), bl = Math.hypot(x, y) || 1;
+    const b = bins.get(t) || { s: 0, n: 0, c: 0 };
+    b.s += R.grey[q]; b.n++; b.c += Math.abs((nl[0] * x + nl[1] * y) / (nh * bl)); bins.set(t, b);
+  }
+  const prof = [...bins.keys()].sort((a, b) => a - b).filter((t) => bins.get(t).n >= 2)
+    .map((t) => [t * 0.05, bins.get(t).s / bins.get(t).n, bins.get(t).c / bins.get(t).n]);
+  let run = 0, best = 0, prevT = null;
+  for (const [t, g] of prof) {
+    run = g <= 40 ? (prevT != null && t - prevT < 0.051 && run > 0 ? run + 0.05 : 0.05) : 0;
+    prevT = t; best = Math.max(best, run);
+  }
+  return { n: prof.length, dropMm: best * 10, med: medOf(prof.map((p) => p[1])), cos: mean(prof.map((p) => p[2])) };
+}
+if (want('fossa')) {
+  const g = 'Fossa ovalis (WI32)';
+  const { hemoSummary } = await import('../js/hemodynamics.js');
+  const ES = hemoSummary({}).tMinVol;
+  for (const [pn, ph] of [['ED', 0], ['ES', ES]]) {
+    const m = fossaProfile(renderBmode('A4C', ph, {}, 1, 1000));
+    check(g, `A4C ${pn}: longest fossa run at <= 40 grey (apical drop-out)`, m.dropMm, [4, 99], 'mm', `${m.n} bins, median ${m.med?.toFixed(0)}, cos ${m.cos?.toFixed(2)}`);
+  }
+  for (const v of ['SUBCOSTAL', 'MEBICAVAL']) for (const [pn, ph] of [['ED', 0], ['ES', ES]]) {
+    const m = fossaProfile(renderBmode(v, ph, {}, 1, 1000));
+    check(g, `${v} ${pn}: fossa membrane median grey (facing the beam)`, m.med, [60, 255], 'grey', `${m.n} bins, cos ${m.cos?.toFixed(2)}`);
+  }
+}
+
 // ---- report ------------------------------------------------------------------
 const fmt = (v) => (typeof v === 'number' ? v.toFixed(2) : String(v));
 let pass = 0, known = 0, fail = 0, lastGroup = '';
