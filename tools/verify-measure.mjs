@@ -161,6 +161,25 @@ await shot('sniff_after.png');
 await pickTrace('doppler');
 const mres = { mmodeTapse: mm.exc, caliper: mmCal, tapseModel, tdi, ivc: ivcM, sniffMin, plaxLv, plaxAo };
 
+// M-mode LVIDd against the report across the cases whose LV size differs
+// (review 13, PAT-1): the PLAX 'lv' line swept as the app sweeps it (0.5-16 cm,
+// one row per 0.8 mm, 240 columns over two beats), read at the R-wave column.
+const caseLv = {};
+{
+  const { ALL_VIEWS, applyTrack } = await import('../js/views.js');
+  const { geometryAt } = await import('../js/cardiac-model.js');
+  const { mmodeLine, mmodeSweep, mmodeRead } = await import('../js/echo.js');
+  const { measureModel } = await import('../js/report.js');
+  const { TAMPONADE_HR } = await import('../js/hemodynamics.js');
+  const CASES = { normal: {}, dcm: { dilated: true }, mr: { mr: true }, vsd: { vsd: true }, tamponade: { effusion: true, tamponade: true, hr: TAMPONADE_HR } };
+  for (const [k, p] of Object.entries(CASES)) {
+    const pr = applyTrack(ALL_VIEWS.PLAX.probe(), ALL_VIEWS.PLAX, geometryAt(0.99, p).A);
+    const R = mmodeRead(mmodeSweep(mmodeLine('PLAX', 'lv', p, pr), p, 240, 194, 0.5, 16));
+    caseLv[k] = { mmode: +(R.lvidd * 10).toFixed(1), report: measureModel(p).lvidd };
+  }
+  console.log('  M-mode LVIDd vs report (mm):', Object.entries(caseLv).map(([k, v]) => `${k} ${v.mmode} / ${v.report}`).join(', '));
+}
+
 const efNum = parseFloat(res.ef), distNum = parseFloat(res.dist);
 const checks = {
   'no console errors': errors.length === 0,
@@ -170,6 +189,7 @@ const checks = {
   'M-mode caliper returns the traced TAPSE (within 1 mm)': Number.isFinite(mmCal) && Math.abs(mmCal - mm.exc) <= 0.1,
   'M-mode TAPSE is the model TAPSE (within 2 mm)': Math.abs(mm.exc - tapseModel) <= 0.2,
   'PLAX M-mode reads LVIDd automatically (within 3 mm of the report)': Number.isFinite(plaxLv.lvidd) && Math.abs(plaxLv.lvidd - plaxLv.model) <= 0.3 && plaxLv.lvids < plaxLv.lvidd && plaxLv.ivsd > 0.5 && plaxLv.pwd > 0.5,
+  ...Object.fromEntries(Object.entries(caseLv).map(([k, v]) => [`PLAX M-mode LVIDd within 3 mm of the report: ${k}`, Number.isFinite(v.mmode) && Math.abs(v.mmode - v.report) <= 3])),
   'PLAX M-mode reads the aortic root and LA automatically': plaxAo.ao > 2 && plaxAo.ao < 4 && plaxAo.la > 2.5 && plaxAo.la < 4.2,
   "tissue Doppler reads s', e', a' and E/e'": tdi.s > 3 && tdi.e > 3 && tdi.a > 1 && tdi.EoverE > 3 && tdi.EoverE < 15,
   'IVC M-mode shows the sniff collapse (normal: > 50 %)': ivcM.collapse > 0.5 && ivcM.dMax > 1.2 && ivcM.dMax <= 2.1,

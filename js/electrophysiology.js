@@ -30,6 +30,15 @@ const DOWER = {
 };
 export const LEAD_NAMES = ['I', 'II', 'III', 'aVR', 'aVL', 'aVF', 'V1', 'V2', 'V3', 'V4', 'V5', 'V6'];
 const BEAT_HISTORY_SECONDS = 6.6; // six-second display plus the longest wave tail
+// Electromechanical delay (s): contraction onset (mechanical phase 0) follows
+// the R peak by 3 ms, so with the QRS starting ~40 ms before R, Q -> mitral
+// closure is ~50 ms and Q -> aortic opening ~110 ms (PEP ~100 ms at 72 bpm).
+// The stand-in ECG under the traces (echo.js) uses the same delay and waves.
+export const EM_DELAY = 0.003;
+// Beats are generated this far ahead of the clock, so the next beat's P wave
+// (up to 0.28 s before its R in first-degree AV block, generator tail to 0.35 s)
+// and the start of its QRS are in every live sample.
+const LOOKAHEAD = 0.4;
 
 // Project a buffered VCG sample [X,Y,Z] to all 12 leads (for the strip / grid).
 export function vcgToLeads(v) { return leadsFromVCG(v, {}); }
@@ -53,11 +62,11 @@ function gauss(t, t0, s) { const d = (t - t0) / s; return Math.exp(-0.5 * d * d)
 // (septal q, main R, terminal s) whose vector loop gives physiologic lead shapes.
 function normalWaves() {
   return {
-    P:  { t0: -0.16, s: 0.022, a: [0.11, 0.06, 0.04] },   // atrial: left-inferior-anterior, small
+    P:  { t0: -0.16, s: 0.022, a: [0.156, 0.085, 0.057] }, // atrial: left-inferior-anterior, ~0.12 mV in II, PR ~160 ms
     Q:  { t0: -0.020, s: 0.010, a: [-0.10, -0.02, 0.10] },  // septal r→l reversal: rightward-anterior
-    R:  { t0: 0.000, s: 0.018, a: [1.30, 0.60, -0.18] },    // main: left-inferior, mildly posterior (peak R ~V4-V5)
+    R:  { t0: 0.000, s: 0.0145, a: [1.30, 0.60, -0.18] },   // main: left-inferior, mildly posterior (peak R ~V4-V5); QRS onset ~40 ms before R
     S:  { t0: 0.028, s: 0.014, a: [-0.28, -0.12, -0.22] },  // terminal: right-superior-posterior
-    T:  { t0: 0.230, s: 0.070, a: [0.36, 0.26, -0.03] },    // repolarisation: concordant with R
+    T:  { t0: 0.215, s: 0.070, a: [0.36, 0.26, -0.03] },    // repolarisation: concordant with R (ends at A2)
     st: 0.0,                                                // ST-segment offset (STEMI), scalar→vector below
     stVec: [0, 0, 0],
   };
@@ -142,6 +151,57 @@ function vcgAtBeat(tr, W, out) {
   const stW = 0.5 * (1 + Math.tanh((tr - 0.05) / 0.02)) * 0.5 * (1 + Math.tanh((0.18 - tr) / 0.04));
   out[0] += W.stVec[0] * stW; out[1] += W.stVec[1] * stW; out[2] += W.stVec[2] * stW;
   return out;
+}
+
+// The wave set of one beat: morphology for the case and rhythm, the PR of the
+// rhythm, rate-adapted repolarisation and the tamponade's QRS alternans.
+function beatWaves(path, rhythm, type, rr, n) {
+  const W = applyMorphology(normalWaves(), path, rhythm, type);
+  // AV block: prolong PR (shift P earlier relative to R)
+  if (rhythm === 'avblock1') W.P.t0 = -0.28;
+  // QT scales with RR: the T peak moves with sqrt(RR) (Bazett-ish) and the wave
+  // narrows with the cube root (Fridericia), so the end of the T wave keeps
+  // pace with aortic closure (A2) as the rate changes
+  const rrC = clamp(rr, 0.3, 1.5) / 0.857;
+  W.T.t0 *= Math.sqrt(rrC);
+  W.T.s *= Math.cbrt(rrC);
+  // electrical alternans (tamponade): the heart swinging in a large effusion
+  // with a two-beat period sits nearer the chest wall at every other QRS, so the
+  // QRS voltage alternates (cardiac-model swingOffset: the near beats are the
+  // even ones)
+  if (path.tamponade && type !== 'pvc') {
+    const k = alternansGain(path, n);
+    for (const key of ['Q', 'R', 'S', 'R2']) if (W[key]) W[key].a = W[key].a.map((v) => v * k);
+  }
+  return W;
+}
+
+// AF's fibrillatory baseline (X, Y; mV-equivalent) at absolute time t (s).
+function fibWaves(t) { return 0.05 * (Math.sin(t * 2 * Math.PI * 7.3) + 0.6 * Math.sin(t * 2 * Math.PI * 11.7)); }
+
+// Lead II (mV) of the stand-in ECG under the Doppler / M-mode / TDI traces: a
+// regular train of beats of R-R rr (s) built from the same wave sets as the
+// rhythm strip, at time tc (s) since a contraction onset (mechanical phase 0),
+// so the R peak lies EM_DELAY before every phase 0, exactly as on the strip.
+// beatN(k): the beat number of the beat whose contraction starts at k * rr
+// (QRS alternans). AF: no P, the fibrillatory baseline; 1st-degree block: PR 280 ms.
+const _standInCache = new Map();
+export function standInLeadII(tc, path = {}, rhythm = 'sinus', rr = REF_RR, beatN = (k) => k) {
+  const v = [0, 0, 0], tmp = [0, 0, 0];
+  const k0 = Math.floor((tc + EM_DELAY) / rr);
+  for (let k = k0 - 1; k <= k0 + 2; k++) {
+    const tr = tc - (k * rr - EM_DELAY);
+    if (tr < -0.35 || tr > 0.6) continue;
+    const n = beatN(k), key = rhythm + '|' + rr.toFixed(4) + '|' + (path.tamponade ? n & 1 : 0);
+    let c = _standInCache.get(path);
+    if (!c) { c = new Map(); _standInCache.set(path, c); }
+    let W = c.get(key);
+    if (!W) { W = beatWaves(path, rhythm, 'normal', rr, n); c.set(key, W); }
+    vcgAtBeat(tr, W, tmp);
+    v[0] += tmp[0]; v[1] += tmp[1]; v[2] += tmp[2];
+  }
+  if (rhythm === 'afib') { const f = fibWaves(tc); v[0] += f; v[1] += f * 0.6; }
+  return DOWER.II[0] * v[0] + DOWER.II[1] * v[1] + DOWER.II[2] * v[2];
 }
 
 // Electrical alternans of a swinging heart (tamponade): QRS voltage x1 on the
@@ -229,11 +289,15 @@ export class Heartbeat {
     this._t = 0;
     this._nextAt = 0;
     this._seed = 987654321;
-    this._emDelay = 0.04;    // electromechanical delay (s): contraction lags QRS
+    this._emDelay = EM_DELAY; // electromechanical delay (s): contraction lags the R peak
     this._lastVcg = [0, 0, 0];
     this._leads = {};
     this._genBeat(0);        // seed first beat at t=0
+    this._fill();
   }
+  // Schedule beats one look-ahead ahead of the clock (their R times may lie in
+  // the future; every 'current beat' lookup takes the latest beat with t <= _t).
+  _fill() { while (this._t + LOOKAHEAD >= this._nextAt) this._genBeat(this._nextAt); }
   _rand() { this._seed = (this._seed * 1103515245 + 12345) & 0x7fffffff; return this._seed / 0x7fffffff; }
 
   _baseRR() {
@@ -271,36 +335,17 @@ export class Heartbeat {
     this._beats.push(beat);
     // Keep time, not a fixed beat count: six beats are less than three seconds
     // at tachycardic rates and cannot repaint the full ECG when a case changes.
-    while (this._beats.length > 1 && this._beats[0].t < atT - BEAT_HISTORY_SECONDS) this._beats.shift();
+    while (this._beats.length > 1 && this._beats[0].t < this._t - BEAT_HISTORY_SECONDS) this._beats.shift();
     this._nextAt = atT + sched.rr;
     return beat;
   }
 
-  _waves(sched) {
-    const W = applyMorphology(normalWaves(), this.path, this.rhythm, sched.type);
-    // AV block: prolong PR (shift P earlier relative to R)
-    if (this.rhythm === 'avblock1') W.P.t0 = -0.28;
-    // QT scales with RR: the T peak moves with sqrt(RR) (Bazett-ish) and the wave
-    // narrows with the cube root (Fridericia), so the end of the T wave keeps
-    // pace with aortic closure (A2) as the rate changes
-    const rrC = clamp(sched.rr, 0.3, 1.5) / 0.857;
-    W.T.t0 *= Math.sqrt(rrC);
-    W.T.s *= Math.cbrt(rrC);
-    // electrical alternans (tamponade): the heart swinging in a large effusion
-    // with a two-beat period sits nearer the chest wall at every other QRS, so the
-    // QRS voltage alternates (cardiac-model swingOffset: the near beats are the
-    // even ones)
-    if (this.path.tamponade && sched.type !== 'pvc') {
-      const k = alternansGain(this.path, sched.n);
-      for (const key of ['Q', 'R', 'S', 'R2']) if (W[key]) W[key].a = W[key].a.map((v) => v * k);
-    }
-    return W;
-  }
+  _waves(sched) { return beatWaves(this.path, this.rhythm, sched.type, sched.rr, sched.n); }
 
   // Advance absolute time and schedule beats as needed.
   advance(dt) {
     this._t += dt;
-    while (this._t >= this._nextAt) this._genBeat(this._nextAt);
+    this._fill();
   }
 
   // Current 12-lead voltages (mV) at absolute time this._t.
@@ -324,7 +369,7 @@ export class Heartbeat {
     }
     // afib fibrillatory baseline in place of P
     if (this.rhythm === 'afib') {
-      const f = 0.05 * (Math.sin(time * 2 * Math.PI * 7.3) + 0.6 * Math.sin(time * 2 * Math.PI * 11.7));
+      const f = fibWaves(time);
       out[0] += f; out[1] += f * 0.6;
     }
     return out;
@@ -351,7 +396,11 @@ export class Heartbeat {
   }
 
   setHR(hr) { this.hr = hr; }
-  setRhythm(r) { this.rhythm = r; }
+  setRhythm(r) {
+    this.rhythm = r;
+    // beats already scheduled ahead of the clock take the new rhythm's waves
+    for (const beat of this._beats) if (beat.t > this._t) beat.W = this._waves(beat);
+  }
   setPathology(p) {
     this.path = p || {};
     this._timing = caseTiming(this.path);

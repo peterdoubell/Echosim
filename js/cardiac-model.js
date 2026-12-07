@@ -158,7 +158,9 @@ const LEAFLETS = {
   // cusp centres at 90 (right-coronary, anterior), 210 (non-coronary) and 330 deg
   // (left-coronary), so each cusp sits in its own sinus of Valsalva and the
   // commissures (30 / 150 / 270 deg) fall between the sinuses
-  aortic:    { flow: _aoFlow, cd: 0.95, thick: 0.05, ap: null, asym: 1,
+  // (review 13, MOT-9: cd 0.95 -> 1.4, long enough for the root's systolic
+  // travel, so the aortic M-mode line cuts both cusps through ejection and the closure line 0.6 cm up the root)
+  aortic:    { flow: _aoFlow, cd: 1.4, thick: 0.05, ap: null, asym: 1,
                cusps: 3, u: LM.E_SCR, w: LM.E_ANT, commOff: Math.PI / 6 },
   pulmonic:  { flow: _puFlow, cd: 0.9,  thick: 0.065, ap: null, asym: 1,
                cusps: 3, u: _puB.u, w: _puB.w, commOff: 0.0 },
@@ -248,6 +250,7 @@ const OPEN_TAU_OPEN = 0.008, OPEN_TAU_CLOSE = 0.008, OPEN_LEAD_O = 0.007, OPEN_L
 // had stopped. Floating toward closure a little earlier in the deceleration,
 // as the sinus vortices push them, they shut over ~27 ms as the flow ends.)
 const OPEN_Q_AV = 0.2, OPEN_Q_SL = 0.12, OPEN_Q_AO = 0.2;   // flow (x peak) for a fully open valve
+const OPEN_Q_MV = 0.65;   // mitral in diastasis: flow (x peak) for a fully open valve past the ~45% float-open (see build)
 const _openCache = new WeakMap();
 function openTrace(path) {
   const sum = hemoSummary(path);
@@ -262,9 +265,19 @@ function openTrace(path) {
   }
   const T = heartRate(path) === 72 ? OPEN_CYCLE : phaseSeconds(path);
   const L = Math.round(OPEN_LEAD / T * OPEN_N), Lo = Math.round(OPEN_LEAD_O / T * OPEN_N), dt = T / OPEN_N;
-  const build = (q, qFull) => {
+  // (review 13, PHY-6: the mitral opening saturated at 20% of peak flow, so the
+  // leaflets stayed wide open through diastasis, an MS-like plateau on M-mode.
+  // Between the E peak and the A peak (`win`) the mitral target follows the
+  // flow (~45% open at small flows, fully open only near qSemi), so the
+  // leaflets float to semi-closure in diastasis (the E-F slope) and reopen with
+  // the A wave. Outside that window (opening, A-wave closure) the curve is the
+  // plain one, so the valve events and the closure time are unchanged.)
+  const build = (q, qFull, qSemi, win) => {
     const tgt = new Float32Array(OPEN_N), out = new Float32Array(OPEN_N);
-    for (let i = 0; i < OPEN_N; i++) tgt[i] = 0.02 + 0.98 * smoothstep(0, qFull, Math.min(q[(i + Lo) % OPEN_N], q[(i + L) % OPEN_N]));
+    for (let i = 0; i < OPEN_N; i++) {
+      const qi = Math.min(q[(i + Lo) % OPEN_N], q[(i + L) % OPEN_N]);
+      tgt[i] = 0.02 + 0.98 * (win && win[i] ? 0.45 * smoothstep(0, qFull, qi) + 0.55 * smoothstep(0.5 * qFull, qSemi, qi) : smoothstep(0, qFull, qi));
+    }
     let o = tgt[OPEN_N - 1];
     for (let pass = 0; pass < 2; pass++) for (let i = 0; i < OPEN_N; i++) {   // (2nd pass: periodic steady state)
       o += (tgt[i] - o) * (1 - Math.exp(-dt / (tgt[i] > o ? OPEN_TAU_OPEN : OPEN_TAU_CLOSE)));
@@ -272,8 +285,27 @@ function openTrace(path) {
     }
     return out;
   };
+  // the diastasis window: from the E peak (the largest inflow) to the A peak
+  // (the largest inflow 0.15-0.6 of a cycle later, at least 20% of the E peak);
+  // none when E and A fuse or there is no A (atrial fibrillation)
+  const mvWin = (() => {
+    let iE = 0;
+    for (let i = 1; i < OPEN_N; i++) if (qmv[i] > qmv[iE]) iE = i;
+    let iA = -1, qA = 0.2 * qmv[iE];
+    for (let k = Math.round(0.15 * OPEN_N); k <= Math.round(0.6 * OPEN_N); k++) {
+      const i = (iE + k) % OPEN_N;
+      if (qmv[i] > qA && qmv[i] >= qmv[(i + OPEN_N - 1) % OPEN_N] && qmv[i] >= qmv[(i + 1) % OPEN_N]) { qA = qmv[i]; iA = i; }
+    }
+    if (iA < 0) return null;
+    const w = new Uint8Array(OPEN_N);
+    for (let i = iE; i !== iA; i = (i + 1) % OPEN_N) w[(i + OPEN_N - L) % OPEN_N] = 1;   // (in the build's lead-shifted index)
+    return w;
+  })();
   tr = { av: build(qmv, OPEN_Q_AV * sum.QmvMax), sl: build(qao, OPEN_Q_AO * sum.QaoMax),
     tv: build(qtv, OPEN_Q_AV * qtvMax), pv: build(qpa, OPEN_Q_SL * qpaMax) };
+  // the displayed mitral opening (semi-closure in diastasis); the valve events
+  // below and the stenotic opening read the plain curve
+  tr.mv = mvWin ? build(qmv, OPEN_Q_AV * sum.QmvMax, OPEN_Q_MV * sum.QmvMax, mvWin) : tr.av;
   // AV-valve events (10 % open): closure nearest the QRS, opening nearest
   // mid-cycle, for the mitral (left) and tricuspid (right) — rvPhase's anchors
   const cross = (arr, closing, near) => {
@@ -292,7 +324,8 @@ function openTrace(path) {
   return tr;
 }
 function valveOpening(name, phase, tr, path) {
-  const arr = name === 'tricuspid' ? tr.tv : name === 'pulmonic' ? tr.pv : VALVES[name].opensInDiastole ? tr.av : tr.sl;
+  const arr = name === 'tricuspid' ? tr.tv : name === 'pulmonic' ? tr.pv : name === 'mitral' ? (path && path.mitralStenosis ? tr.av : tr.mv)
+    : VALVES[name].opensInDiastole ? tr.av : tr.sl;
   const x = (((phase % 1) + 1) % 1) * OPEN_N, i0 = Math.floor(x) % OPEN_N, f = x - Math.floor(x);
   let o = arr[i0] + (arr[(i0 + 1) % OPEN_N] - arr[i0]) * f;
   // pathology tweaks
@@ -1936,7 +1969,7 @@ const _jetBasis = new WeakMap();   // per jet axis: two unit vectors across it
 // a free jet keeps its vena-contracta speed along a short potential core
 // (a few orifice widths) before it starts to decay
 const JET_CORE = 0.4;
-function regurgJet(px, py, pz, O, axis, downstreamGate, upstreamInside, p, vInst, len, wall, vc) {
+function regurgJet(px, py, pz, O, axis, downstreamGate, upstreamInside, p, vInst, len, wall, vc, conv) {
   if (!(vInst > 0.05)) return;
   const dx = px - O[0], dy = py - O[1], dz = pz - O[2];
   const along = dx * axis[0] + dy * axis[1] + dz * axis[2];
@@ -1953,15 +1986,32 @@ function regurgJet(px, py, pz, O, axis, downstreamGate, upstreamInside, p, vInst
     if (!B) { const e1 = Math.abs(axis[1]) < 0.9 ? _cross(axis, [0, 1, 0]) : _cross(axis, [1, 0, 0]); B = [e1, _cross(axis, e1)]; _jetBasis.set(axis, B); }
     const e1 = B[0], e2 = B[1];
     const ph = 6.2832 * _jetPhase;
-    const m1 = 0.13 * along * Math.sin(1.9 * along - 2 * ph), m2 = 0.09 * along * Math.sin(1.3 * along + 3 * ph + 1.1);
+    // (a central jet with a solved orifice, `conv`, is steady through its
+    // near field: the meander builds up over the first ~1.5 cm)
+    const central = conv && !wall;
+    const mAmp = central ? along * smoothstep(0.6, 2.0, along) : along;
+    const m1 = 0.13 * mAmp * Math.sin(1.9 * along - 2 * ph), m2 = 0.09 * mAmp * Math.sin(1.3 * along + 3 * ph + 1.1);
     rx -= m1 * e1[0] + m2 * e2[0]; ry -= m1 * e1[1] + m2 * e2[1]; rz -= m1 * e1[2] + m2 * e2[2];
     const perp = Math.hypot(rx, ry, rz);
-    let w = ((vc || p.vc) + along * p.spread) * (1 + 0.12 * Math.sin(3.3 * along - 4 * ph));
+    // (a central jet with a solved orifice keeps its vena-contracta width over
+    // the first ~0.3 cm, then expands quickly just past the vena contracta (by
+    // ~0.15 cm of radius over the next ~0.9 cm) before the slower flame
+    // widening takes over: a neck held at the VC width for longer left the
+    // functional (DCM) jet detached from its orifice in an A4C plane passing
+    // ~0.4 cm from it (review 13 repair). The eccentric wall jet widens from
+    // the orifice on, as a held width left it out of the A4C plane there)
+    let w = ((vc || p.vc) + (central ? Math.max(0, along - 0.3) : along) * p.spread +
+      (central ? 0.2 * smoothstep(0.3, 1.2, along) : 0)) * (1 + 0.12 * Math.sin(3.3 * along - 4 * ph));
     const tip = along / (lenFree + 0.6);
     if (tip > 0.6) w *= Math.sqrt(Math.max(0, 1 - ((tip - 0.6) / 0.4) * ((tip - 0.6) / 0.4)));   // rounded head
     const q = perp / Math.max(w, 1e-3);
-    if (q < 1.25 && along < lenFree + 1) {
-      const prof = q < 0.8 ? 1 : (1.25 - q) / 0.45;   // flat turbulent core, short soft edge
+    // (a jet with a solved orifice, `conv`, keeps its colour edge at ~1.1 vc so
+    // the drawn vena contracta is the orifice diameter; the eccentric,
+    // wall-bound jet leaves the orifice ~40 deg off the valve normal and is cut
+    // obliquely by every view, so its edge sits at 1.2 vc)
+    const qEdge = conv ? (wall ? 1.2 : 1.1) : 1.25;
+    if (q < qEdge && along < lenFree + 1) {
+      const prof = q < qEdge - 0.45 ? 1 : (qEdge - q) / 0.45;   // flat turbulent core, short soft edge
       const fade = along < lenFree ? 1 : 1 - (along - lenFree);
       // variance: low at the (laminar) vena contracta, a mosaic core building
       // downstream, a laminar shell at the plume's edge
@@ -1985,6 +2035,23 @@ function regurgJet(px, py, pz, O, axis, downstreamGate, upstreamInside, p, vInst
   }
   // proximal isovelocity surface area (PISA): radial convergence on the orifice
   // (laminar: clean aliasing shells, no variance)
+  // With `conv` ({ Q: regurgitant flow mL/s, n: valve normal toward the
+  // receiving chamber }) the convergence is the solved flow through a
+  // hemisphere on the upstream side of the VALVE plane (not of the eccentric
+  // jet axis): v = Q / (2 pi r^2), so the aliasing shell sits at
+  // r = sqrt(Q / (2 pi vN)) and a PISA measurement returns the solved EROA.
+  if (conv) {
+    if (!upstreamInside || !(conv.Q > 0)) return;
+    const side = dx * conv.n[0] + dy * conv.n[1] + dz * conv.n[2];
+    const dOrif = Math.hypot(dx, dy, dz);
+    if (side < 0 && dOrif < p.pisaR) {
+      const r = Math.max(dOrif, 0.05);
+      const sp = Math.min(0.6 * vInst, conv.Q / (2 * Math.PI * r * r) / 100);
+      const inv = 1 / (dOrif + 1e-4);
+      considerFlow(true, -dx * inv, -dy * inv, -dz * inv, sp, p.flow, sp > 1.2 ? 0.2 : 0);
+    }
+    return;
+  }
   if (along < 0 && upstreamInside) {
     const dOrif = Math.hypot(dx, dy, dz);
     if (dOrif < p.pisaR) {
@@ -2232,6 +2299,27 @@ function aortaPath(A) {
   _aoCache.set(A, c);
   return c;
 }
+// AS plume helpers (review 13, PHY-4): a slow smooth 3D noise in [-1, 1] that
+// drifts through the cycle (the plume's border wanders, ~1-2 cm features with
+// a finer ~0.8 cm ripple), and
+// the colour variance across the plume: highest in the core and the shear
+// layer, falling toward the edge (q = distance / width), the head (d, cm) and
+// where the plume runs slowly (sp, m/s: the fading ends of its two parts).
+function asNoise(x, y, z, ph) {
+  const t = 6.2832 * ph;
+  return 0.5 * Math.sin(3.1 * x + 1.3 * y - 0.7 * z + t) * Math.sin(1.1 * x - 2.9 * y + 1.7 * z - 2 * t)
+    + 0.3 * Math.sin(4.7 * x - 3.9 * z + 1.9 * y - 3 * t) + 0.2 * Math.sin(5.3 * y - 6.1 * x + 4.4 * z + 4 * t);
+}
+function asVariance(q, d, sp) {
+  return (0.95 - 0.8 * smoothstep(0.65, 0.9, q)) * (1 - 0.4 * smoothstep(3, 5, d)) * (0.2 + 0.8 * smoothstep(0.4, 1.5, sp));
+}
+// the plume's speed profile across it (q = distance / width): it falls from
+// the core outward before the variance does (asVariance), to a slow fringe
+// (< ~0.7 m/s) past q 0.85, so no sample runs laminar above twice the Nyquist
+// limit (barcode stripes) and the plume's border is graded, not mosaic
+function asProfile(q) {
+  return 0.85 * (1 - smoothstep(0.2, 0.85, q)) + 0.15 * (1 - smoothstep(0.85, 1.4, q));
+}
 function aorticFlow(px, py, pz, G, H, phase) {
   if (!G.A || !G.A.ao) return;
   let v = 0;
@@ -2260,11 +2348,13 @@ function aorticFlow(px, py, pz, G, H, phase) {
       // <= 0.3 m/s (forward and back), blending into the reattached stream by 5.5 cm.
       const dV = Math.hypot(px - asV[0], py - asV[1], pz - asV[2]);
       if (dV < 5.5) {
-        const rr = q * r, w = Math.sqrt(H.AVA / Math.PI) + 0.25 * dV, qj = rr / w;
-        if (H.vAS > 0.05 && qj < 1.25 && dV < 5) {
-          const prof = (qj < 0.8 ? 1 : (1.25 - qj) / 0.45) * (dV > 4 ? 5 - dV : 1);
-          considerFlow(true, g.u[0], g.u[1], g.u[2], H.vAS * prof / (1 + Math.max(0, dV - 0.8) / 3.5), FLOW.AS_JET,
-            clamp((H.vAS - 1.0) / 1.0, 0, 1) * 0.9);
+        // (review 13, PHY-4: this part fades in over 1.8-3.3 cm from the valve as
+        // velocityAt's LVOT-axis cone fades out: one plume, soft noisy edge)
+        const kV = smoothstep(1.8, 3.3, dV);
+        const rr = q * r, w = (Math.sqrt(H.AVA / Math.PI) + 0.18 * dV) * (1 + 0.2 * asNoise(px, py, pz, phase)), qj = rr / w;
+        if (H.vAS > 0.05 && kV > 0 && qj < 1.4 && dV < 5) {
+          const prof = asProfile(qj) * (dV > 4 ? 5 - dV : 1) * kV, sp = H.vAS * prof / (1 + Math.max(0, dV - 0.8) / 3.5);
+          considerFlow(true, g.u[0], g.u[1], g.u[2], sp, FLOW.AS_JET, clamp((H.vAS - 1.0) / 1.0, 0, 1) * asVariance(qj, dV, sp));
         }
         const k = smoothstep(4, 5.5, dV), fw = v * (1 - q * q * q) * k;
         const e = Math.sin(2.3 * px + 1.7 * pz + 12.57 * phase) * Math.sin(1.9 * py - 2.6 * pz + 6.28 * phase);
@@ -2444,12 +2534,20 @@ export function velocityAt(px, py, pz, G, path = {}, flowMask = 0) {
       const r0 = Math.sqrt(H.AVA / Math.PI);
       const turb = clamp((H.vAS - 1.0) / 1.0, 0, 1);
       if (lAlong >= 0) {
-        const w = r0 + 0.25 * lAlong, q = lPerp / w;
-        if (q < 1.25 && inAo) {
-          const prof = q < 0.8 ? 1 : (1.25 - q) / 0.45;
-          considerFlow(true, AX_LVOT[0], AX_LVOT[1], AX_LVOT[2],
-            H.vAS * prof / (1 + Math.max(0, lAlong - 0.8) / 3.5), FLOW.AS_JET,
-            turb * (0.6 + 0.3 * smoothstep(0, 0.6, lAlong)));
+        // (review 13, PHY-4: one graded plume. The cone along the LVOT axis, in
+        // line with the CW cursor, carries the jet over its first ~3 cm and
+        // fades out over 3-4.5 cm, overlapping aorticFlow's vessel-following
+        // part (fading in over 1.8-3.3 cm), so there is no notch and no gap
+        // with plug flow; a soft edge whose width wanders +/-30% with a slow
+        // 3D noise instead of a hard q = 1.25 cut, a slow fringe, and the
+        // variance highest in the core and shear layer, falling to the edge)
+        const kL = 1 - smoothstep(3, 4.5, lAlong);
+        // (past the root the cone runs on into the ascending aorta's lumen)
+        const w = kL > 0 ? (r0 + 0.22 * lAlong) * (1 + 0.3 * asNoise(px, py, pz, phase)) : 0, q = lPerp / w;
+        if (kL > 0 && q < 1.4 && (inAo || (lAlong > 1 && lumenDist(px, py, pz, G.A, 'AO') < 0))) {
+          const prof = asProfile(q);
+          const sp = H.vAS * prof * kL / (1 + Math.max(0, lAlong - 0.8) / 3.5);
+          if (prof > 0) considerFlow(true, AX_LVOT[0], AX_LVOT[1], AX_LVOT[2], sp, FLOW.AS_JET, turb * asVariance(q, lAlong, sp));
         }
       } else if (lAlong > -1.5 && ((inLV && py > G.lv.c[1]) || inAo || lPerp < 0.9)) {
         // flow acceleration below the valve: hemispheric shells converging on the
@@ -2532,18 +2630,40 @@ export function velocityAt(px, py, pz, G, path = {}, flowMask = 0) {
     // sample must be inside the LA lumen (or, in the annulus->LA transition,
     // above the annulus AND on the LV/LA side of the septum) and must never fall
     // inside the RV/RA proxies — so no blue/mosaic leaks into the RV or septum.
-    const cMV = G.A.valves.mitral.c;
-    const aboveMV = (px - cMV[0]) * VALVES.mitral.n[0] + (py - cMV[1]) * VALVES.mitral.n[1] + (pz - cMV[2]) * VALVES.mitral.n[2] > 0.1;
-    const downstream = !inRV && !inAo && iasSide(px, py, pz) < 0 && (inLA || aboveMV);
+    const cMV = G.A.valves.mitral.c, nMV = VALVES.mitral.n;
+    const axMR = path.mr ? AX_MR_ECC : AX_MR;
+    const mdx = px - cMV[0], mdy = py - cMV[1], mdz = pz - cMV[2];
+    const sideMV = mdx * nMV[0] + mdy * nMV[1] + mdz * nMV[2];
+    let downstream, upstream;
+    if (mdx * mdx + mdy * mdy + mdz * mdz < 4) {
+      // within 2 cm of the orifice the gates are the real lumens, anchored on
+      // the orifice (review 13, PHY-3 / PAT-2): the proxy ellipsoids clipped
+      // the vena contracta of the eccentric jet (its axis ~40 deg off the
+      // valve normal) and kept the convergence zone off the orifice.
+      const aJ = mdx * axMR[0] + mdy * axMR[1] + mdz * axMR[2];
+      downstream = aJ >= -0.05 && !inAo && iasSide(px, py, pz) < 0 &&
+        (lumenDist(px, py, pz, G.A, 'LA') < 0.05 || (aJ < 0.8 && sideMV > -0.25)) &&
+        lumenDist(px, py, pz, G.A, 'RV') >= 0 ||
+        // and never less than the far-field gate (no gap where the two meet)
+        aJ >= 0.4 && !inRV && !inAo && iasSide(px, py, pz) < 0 && (inLA || sideMV > 0.1);
+      upstream = sideMV < 0 && (inLV || lumenDist(px, py, pz, G.A, 'LV') < 0);
+    } else {
+      downstream = !inRV && !inAo && iasSide(px, py, pz) < 0 && (inLA || sideMV > 0.1);
+      upstream = false;
+    }
     // speed from the instantaneous LV-LA pressure drop (holosystolic, rounded);
     // jet length from the modelled regurgitant fraction. A posterior-leaflet
     // prolapse jet is eccentric and wall-hugging; functional MR (DCM) is central.
     // (the plume grows and shrinks with the instantaneous regurgitant flow)
     const qMR = H.QmrMax > 0 ? Math.sqrt(clamp(H.Qmr / H.QmrMax, 0, 1)) : 1;
     const lenMR = clamp(1.4 + 7 * (H.regurgFraction || 0) * qMR, 1.4, 5.2);
-    regurgJet(px, py, pz, cMV, path.mr ? AX_MR_ECC : AX_MR, downstream, inLV, MR_JET_PARAMS,
-      H.vMR != null ? H.vMR : H.ejMr * H.vMRPeak, lenMR, path.mr ? G.A : null,
-      clamp(0.1 + 0.55 * (H.regurgFraction || 0), 0.15, 0.4));   // vena-contracta half-width: wider with severity
+    // vena-contracta half-width from the solved instantaneous orifice,
+    // EROA = Q / v (severe primary MR ~0.5 cm2 -> VC ~0.8 cm; DCM ~0.17 cm2)
+    const vMRi = H.vMR != null ? H.vMR : H.ejMr * H.vMRPeak;
+    const vcMR = H.Qmr > 0 && vMRi > 0.5 ? clamp(Math.sqrt(H.Qmr / (vMRi * 100) / Math.PI), 0.12, 0.5)
+      : clamp(0.1 + 0.55 * (H.regurgFraction || 0), 0.15, 0.4);
+    regurgJet(px, py, pz, cMV, axMR, downstream, upstream, MR_JET_PARAMS,
+      vMRi, lenMR, path.mr ? G.A : null, vcMR, { Q: H.Qmr > 0 ? H.Qmr : 0, n: nMV });
   }
   if (H.vTRPeak > 0 && !(G.valves && G.valves.tricuspid >= 0.1)) {
     // tricuspid regurgitation: systolic jet RV -> RA, firing into the RA cavity.
@@ -2622,8 +2742,19 @@ export function velocityAt(px, py, pz, G, path = {}, flowMask = 0) {
         for (let i = 0; i < veins.length; i++) {
           const v = veins[i];
           const perp = offAxisDist(px, py, pz, v.b, v.ax); // ax precomputed per frame
-          if (perp > v.r * 1.8) continue;                  // not in this vein's stream
-          const s = sp * gauss(perp, v.r * 0.9);
+          // Each stream is a short flame at its ostium (review 13, PHY-5): full
+          // vein speed inside the vein and the first ~0.3 cm of the atrium, then
+          // a free jet that widens and decays (length ~0.9 cm), gone by ~2.2 cm,
+          // so the LA body carries only slow flow and no PV colour reaches the
+          // mitral annulus. Reversed (MR) flow stays in the vein mouth (< 1.5 cm).
+          const along = (px - v.w[0]) * v.ax[0] + (py - v.w[1]) * v.ax[1] + (pz - v.w[2]) * v.ax[2];
+          const aIn = along > 0 ? along : 0;
+          const reach = sp < 0 ? 1.5 : 2.2;
+          if (along > reach) continue;
+          const widen = 1 + 0.3 * aIn;
+          if (perp > v.r * 1.8 * widen) continue;          // not in this vein's stream
+          const decay = (aIn > 0.3 ? Math.exp(-(aIn - 0.3) / 0.9) : 1) * (1 - smoothstep(reach - 0.6, reach, along));
+          const s = sp * decay * gauss(perp, v.r * 0.9 * widen);
           const dir = s >= 0 ? 1 : -1;                     // negative = retrograde
           considerFlow(true, v.ax[0] * dir, v.ax[1] * dir, v.ax[2] * dir,
             s < 0 ? -s : s, FLOW.PV_FLOW, false);

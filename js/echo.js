@@ -12,7 +12,7 @@ import { clamp } from './mathutils.js';
 import { ALL_VIEWS, sectorHalfOf, applyTrack, retrack } from './views.js';
 // (a case on its own cycle — tamponade's tachycardia — and its breath)
 import { phaseOfTime, timeOfPhase, respPath, SWING_LAST } from './cardiac-model.js';
-import { alternansGain } from './electrophysiology.js';
+import { standInLeadII } from './electrophysiology.js';
 
 // Human-readable labels for the flow compartment that produced the frame's peak
 // velocity (surfaced to the UI as metrics.peakLabel for teaching context).
@@ -651,12 +651,6 @@ const dopF = (fImg) => (fImg > 4 ? 3.8 : 2.0);
 // Highest unambiguous (Nyquist) velocity (m/s) for a sample at depth d (cm):
 // PRF <= c / (2 d), v_N = PRF c / (4 f0) = c^2 / (8 f0 d).
 const nyqLimit = (dCm, fMHz) => (1540 * 1540) / (8 * fMHz * 1e6 * Math.max(0.5, dCm) / 100);
-// Stand-in lead-II ECG (mV) over one cycle, phase 0 = QRS / mitral closure.
-// qrs scales the QRS (electrical alternans: alternate beats of a swinging heart).
-function ecgAt(ph, qrs = 1) {
-  const w = (c, s) => { let d = ph - c; d -= Math.round(d); return Math.exp(-(d / s) * (d / s)); };
-  return 0.14 * w(0.77, 0.022) + qrs * (-0.12 * w(0.975, 0.006) + 1.0 * w(0.988, 0.006) - 0.25 * w(0.004, 0.007)) + 0.3 * w(0.31, 0.045);
-}
 // deterministic hash -> [0,1)
 function hash01(a, b) {
   let h = Math.imul(a, 0x8da6b343) ^ Math.imul(b, 0xd8163841);
@@ -3195,7 +3189,8 @@ export class EchoView {
       const ln = mmodeLine(this.viewName, key, path, probe);
       const win = key === 'ivc' || ln.anatomical;            // a window about the landmark, or the whole beam
       const d0 = win ? Math.max(0, ln.depth - 3.2) : 0.5, d1 = win ? ln.depth + 3.2 : this.depthCm;
-      const cols = Math.max(40, Math.min(240, W >> 1)), rows = Math.max(40, Math.min(260, plotH));
+      // rows decoupled from the plot height: at least one per 0.8 mm of depth
+      const cols = Math.max(40, Math.min(240, W >> 1)), rows = Math.max(40, Math.min(260, Math.max(plotH, Math.ceil((d1 - d0) / 0.08))));
       S = mmodeSweep(ln, path, cols, rows, d0, d1);
       S.read = key === 'tapse' || key === 'mapse' || key === 'ivc' || key === 'lv' || key === 'ao' ? mmodeRead(S) : null;
       S.ck = ck; S.path = path; S.pp = probe.pos.slice(); S.pd = probe.dir.slice(); S.line = ln; S.img = null;
@@ -3209,12 +3204,15 @@ export class EchoView {
       for (let y = 0; y < plotH; y++) {
         const r = Math.min(rows - 1, (y * rows / plotH) | 0);
         for (let x = 0; x < W; x++) {
-          const c = Math.min(cols - 1, (x * cols / W) | 0), t = S.t[c * rows + r];
-          // streaky speckle: the scatterers of a line persist from sweep to sweep
-          let h = (Math.imul(y + 1, 374761393) ^ Math.imul((x >> 3) + 7, 668265263) ^ Math.imul(t + 3, 2246822519)) >>> 0;
-          h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
-          const n = (h & 1023) / 1023, g0 = MM_GREY[t] ?? 0.3;
-          const g = Math.max(0, Math.min(255, 255 * g0 * (g0 < 0.1 ? 0.5 + n : 0.55 + 0.9 * n)));
+          const c = Math.min(cols - 1, (x * cols / W) | 0), i = c * rows + r, t = S.t[i];
+          // speckle from the tissue's own scatterers (mmodeSweep), smoothed over
+          // the axial pulse length within the same tissue: streaks that follow
+          // the walls, not a fixed screen texture
+          let a = S.sp[i], na = 1;
+          if (r > 0 && S.t[i - 1] === t) { a += 0.6 * S.sp[i - 1]; na += 0.6; }
+          if (r < rows - 1 && S.t[i + 1] === t) { a += 0.6 * S.sp[i + 1]; na += 0.6; }
+          const n = Math.min(1.6, a / na), g0 = MM_GREY[t] ?? 0.3;
+          const g = Math.max(0, Math.min(255, 255 * g0 * (g0 < 0.1 ? 0.4 + 0.8 * n : 0.45 + 0.75 * n)));
           const o = (y * W + x) * 4;
           px[o] = g; px[o + 1] = g; px[o + 2] = g * 0.96; px[o + 3] = 255;
         }
@@ -3305,21 +3303,42 @@ export class EchoView {
     const q = annulusPoint(G.A, site), pq = this._polar(probe, q);
     this._mmOverlay = { a: [pq[0], 0.2], b: [pq[0], Math.min(this.depthCm * 0.94, pq[1] + 1.5)], gate: pq };
     const full = Math.max(15, Math.ceil(Math.max(T.s, T.e, T.a) * 1.35 / 5) * 5), zeroY = plotH * 0.5, k = (plotH * 0.5 - 4) / full;
+    // (review 13, PHY-11) the trace as a pulsed-wave spectral display on the
+    // ECG's own time base (two beats across the full width, the column -> time
+    // -> phase map _drawEcg uses): per column a narrow velocity distribution
+    // about the annulus velocity (tissue moves as one: ~1-2 cm/s wide), a fill
+    // toward the baseline that fades away from the envelope, speckled per
+    // (column, velocity bin) and log-compressed, brightest at the envelope
+    const ePath = (G && G.path) || path || {}, nbT = 2, n = T.v.length;
+    const vAt = (ph) => { const f = ph * n - 0.5, i0 = Math.floor(f), w = f - i0; return T.v[((i0 % n) + n) % n] * (1 - w) + T.v[(((i0 + 1) % n) + n) % n] * w; };
+    const tk = [W, plotH, full, nbT].join('|');
+    if (!T.img || T.imgKey !== tk) {
+      const img = ctx.createImageData(W, plotH), px = img.data, env = new Float32Array(W), colPh = new Float32Array(W);
+      for (let x = 0; x < W; x++) {
+        const u = (x + 0.5) / W * nbT, b = Math.min(nbT - 1, Math.floor(u)), ph = phaseOfTime(u - b, ePath);
+        colPh[x] = ph; env[x] = vAt(ph);
+      }
+      const DR = 30;
+      for (let r = 0; r < plotH; r++) {
+        const vr = (zeroY - (r + 0.5)) / k;
+        for (let x = 0; x < W; x++) {
+          const v = env[x], sig = 0.45 + 0.03 * Math.abs(v), dv = (vr - v) / sig;
+          let p = Math.exp(-0.5 * dv * dv);
+          // fill: between the baseline and the envelope, falling away from it
+          if (v * vr > 0 && Math.abs(vr) < Math.abs(v)) p += 0.008 * Math.exp(-Math.abs(v - vr) / (1.0 + 0.2 * Math.abs(v)));
+          p = p * (-Math.log(1 - 0.995 * hash01(x * 3 + 17, r * 5 + 3))) + 0.0012 * hash01(r * 13 + 5, x * 7 + 1);
+          let I = (10 * Math.log10(p + 1e-9) + DR) / DR; I = I < 0 ? 0 : I > 1 ? 1 : I;
+          const o = (r * W + x) * 4;
+          px[o] = 4 + I * 232; px[o + 1] = 6 + I * 226; px[o + 2] = 10 + I * 196; px[o + 3] = 255;
+        }
+      }
+      T.img = img; T.imgKey = tk; T.env = env; T.colPh = colPh;
+    }
+    ctx.putImageData(T.img, 0, 0);
     ctx.strokeStyle = 'rgba(150,200,240,0.35)'; ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(0, zeroY); ctx.lineTo(W, zeroY); ctx.stroke();
     ctx.font = '9px monospace'; ctx.textAlign = 'right'; ctx.fillStyle = 'rgba(200,225,245,0.8)';
     for (let v = -full; v <= full; v += 5) { if (!v) continue; const y = zeroY - v * k; ctx.fillRect(W - 5, y, 5, 1); if (v % 10 === 0 && y > 12 && y < plotH - 3) ctx.fillText(String(v), W - 7, y + 3); }
-    // the trace: a narrow bright band (tissue moves as one, so the spectrum is thin)
-    const n = T.v.length;
-    for (let x = 0; x < W - 30; x++) {
-      const u = (x / (W - 30)) * 2 % 1, v = T.v[Math.min(n - 1, (u * n) | 0)], y = zeroY - v * k;
-      let h = Math.imul(x + 11, 668265263) >>> 0; h = (Math.imul(h ^ (h >>> 15), 2246822519) >>> 0) & 255;
-      const bw = 1.5 + 0.12 * Math.abs(v) * k / 4 + (h / 255);
-      ctx.fillStyle = `rgba(${225 + (h >> 4)},${215 + (h >> 4)},${190 + (h >> 3)},0.92)`;
-      ctx.fillRect(x, y - bw, 1, 2 * bw);
-      ctx.fillStyle = 'rgba(200,190,160,0.22)';
-      ctx.fillRect(x, Math.min(y, zeroY), 1, Math.abs(y - zeroY));
-    }
     const label = (t, x, y, col, font = '9px monospace', align = 'left') => {
       ctx.font = font; ctx.textAlign = align;
       const w = ctx.measureText ? (ctx.measureText(t).width || 0) : 0;
@@ -3331,7 +3350,7 @@ export class EchoView {
     const f1 = (x) => x.toFixed(1);
     label(`s' ${f1(T.s)}   e' ${f1(T.e)}   a' ${f1(T.a)}${T.EoverE ? `   E/e' ${f1(T.EoverE)}` : ''}`, W - 34, 21, 'rgba(255,225,140,0.95)', '600 10px monospace', 'right');
     this._drawEcg(ctx, W, H, plotH, G, 2);
-    this.tdiData = { site, label: pick[1], s: T.s, e: T.e, a: T.a, E: T.E, EoverE: T.EoverE, scale: full };
+    this.tdiData = { site, label: pick[1], s: T.s, e: T.e, a: T.a, E: T.E, EoverE: T.EoverE, scale: full, env: T.env, colPh: T.colPh, zeroY, k, plotH, W };
   }
 
   // One cycle of Doppler samples on the gate beam: PW, a 7-point (3 mm) sample volume
@@ -3392,16 +3411,19 @@ export class EchoView {
     ctx.strokeStyle = 'rgba(90,230,120,0.85)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    // (time across the strip: phaseOfTime; QRS alternans on alternate beats, from
-    // the R of the beat ending each column's cycle)
-    const ePath = (G && G.path) || {};
+    // (lead II from the rhythm strip's own wave sets and electromechanical delay,
+    // electrophysiology standInLeadII: time across the strip is time since a
+    // contraction onset, the traces' phaseOfTime base; R lies EM_DELAY before each
+    // phase 0; the rhythm's P (none in AF, PR 280 ms in 1st-degree block); QRS
+    // alternans on alternate beats, beat k being the one contracting at k R-R)
+    const ePath = (G && G.path) || {}, rrE = this.rrSec || 0.833, rhy = this.rhythm || 'sinus';
     // The strip shows the breath the live beat (G.beat, the rhythm engine's count)
     // belongs to, so its tall and small complexes are the main ECG's: the swing
     // has a two-beat period and the breath three, so the parity flips each breath.
     const b0 = G && G.beat != null && nb > 1 ? G.beat - (((G.beat % nb) + nb) % nb) : 0;
     for (let x = 0; x <= W; x += 1) {
-      const u = x / W * nb, b = Math.min(nb - 1, Math.floor(u)), t = u - b, ph = phaseOfTime(t, ePath);
-      const y = mid - ecgAt(ph, alternansGain(ePath, b0 + (ph > 0.5 ? b + 1 : b))) * amp;
+      const u = x / W * nb;
+      const y = mid - standInLeadII(u * rrE, ePath, rhy, rrE, (k) => b0 + k) * amp;
       if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.stroke();
@@ -3522,14 +3544,34 @@ export function annulusPoint(A, site) {
 // RA junction and just caudal to the hepatic veins' entry (ASE 2015: the maximum,
 // end-expiratory diameter 1-2 cm from the RA junction, perpendicular to the vein).
 export const MM_RIM = 0.4, MM_ANAT = 5, MM_IVC = 4.0;
+// MM_LV: the LV line's aim, cm down the LV long axis from the ED mitral centre.
+// (A 0.2 cm medial tilt clears the AV-groove fat the descending base brings
+// behind the posterior wall in late systole, but the chord it cuts is ~1 mm
+// shorter and the tamponade LVIDd then reads 3.6 mm under the report: kept
+// in the plane.)
+const MM_LV = 2.7;
 export function mmodeLine(view, key, path, probe) {
   const A = geometryAt(0.99, path).A, P = probe.pos;
   let q = null;
   const out = (q, c, d) => { const x = q[0] - c[0], z = q[2] - c[2], l = Math.hypot(x, z) || 1; return [q[0] + x / l * d, q[1], q[2] + z / l * d]; };
   if (key === 'tapse') q = out(annulusPoint(A, 'tvLat'), A.valves.tricuspid.c, -MM_RIM);
   else if (key === 'mapse') q = out(annulusPoint(A, 'mvLat'), A.lv.M, -MM_RIM);
-  else if (key === 'lv') q = [A.lv.M[0], A.lv.M[1] - 1.6, A.lv.M[2]];
-  else if (key === 'ao') q = _add(A.valves.aortic.c, LM.U_AO, 0.9);
+  else if (key === 'lv') {
+    // (review 13, MOT-5: 1.6 cm straight down from the mitral centre the cursor
+    // crossed the long axis at ~72 deg and met the posterior wall beside the AV
+    // junction, so in systole the beam ran through the shut valve into the LA.
+    // Aimed MM_LV cm down the long axis toward the apex, it cuts the leaflet tips
+    // and the basal walls with LV myocardium behind the cavity through the cycle)
+    const M = A.lv.M, ax = [A.lv.c[0] - M[0], A.lv.apexY - M[1], A.lv.c[2] - M[2]], l = Math.hypot(ax[0], ax[1], ax[2]);
+    q = _add(M, [ax[0] / l, ax[1] / l, ax[2] / l], MM_LV);
+  }
+  // (review 13, MOT-9: 0.9 cm up the root the line ran past the 0.95 cm cusps'
+  // tips. With the cusps lengthened to 1.4 cm, 0.6 cm up the root it cuts both
+  // cusp bodies through ejection and the coaptation line in diastole; nearer
+  // the valve the beam crosses the LA obliquely: 0.55 cm read the normal LA AP
+  // 4.03 cm, 0.6 cm reads 3.93; with 1.3 cm cusps the closure line was lost
+  // above 0.55 cm)
+  else if (key === 'ao') q = _add(A.valves.aortic.c, LM.U_AO, 0.6);
   else if (key === 'ivc') { const v = A.ivc, l = Math.hypot(v.b[0] - v.a[0], v.b[1] - v.a[1], v.b[2] - v.a[2]); q = _add(v.a, [(v.b[0] - v.a[0]) / l, (v.b[1] - v.a[1]) / l, (v.b[2] - v.a[2]) / l], MM_IVC); }
   // The line is aimed at the landmark itself (the operator angles the cursor, and
   // tilts a degree or two, to put it through the structure); theta is where that
@@ -3552,10 +3594,20 @@ export function mmodeLine(view, key, path, probe) {
     const d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]], l = Math.hypot(d[0], d[1], d[2]);
     if (l > 0.05) {
       dir = [d[0] / l, d[1] / l, d[2] / l]; depth = MM_ANAT;
-      return { P: _add(q, dir, -depth), dir, theta, depth, key, anatomical: true, q };
+      return mmBeam({ P: _add(q, dir, -depth), dir, theta, depth, key, anatomical: true, q }, probe);
     }
   }
-  return { P: P.slice(), dir, theta, depth, key };
+  return mmBeam({ P: P.slice(), dir, theta, depth, key }, probe);
+}
+// The beam's cross-section axes (review 13, PHY-6): elevation across the image
+// plane, lateral in it, both perpendicular to the line.
+function mmBeam(ln, probe) {
+  const u = ln.dir, n = probe.normal || [0, 0, 1];
+  let lat = [u[1] * n[2] - u[2] * n[1], u[2] * n[0] - u[0] * n[2], u[0] * n[1] - u[1] * n[0]];
+  const ll = Math.hypot(lat[0], lat[1], lat[2]) || 1; lat = [lat[0] / ll, lat[1] / ll, lat[2] / ll];
+  const elev = [lat[1] * u[2] - lat[2] * u[1], lat[2] * u[0] - lat[0] * u[2], lat[0] * u[1] - lat[1] * u[0]];
+  ln.lat = lat; ln.elev = elev;
+  return ln;
 }
 // The breath across the IVC trace (u in beats, 0..3): quiet breathing with one
 // sniff over the middle beat.
@@ -3567,19 +3619,47 @@ export function mmodeBreath(u) {
 // from d0 to d1 (cm) in `rows` cells, time over nb beats in `cols` columns.
 export function mmodeSweep(line, path, cols, rows, d0, d1) {
   const nb = line.key === 'ivc' ? 3 : 2, t = new Uint8Array(cols * rows), dz = (d1 - d0) / rows, P = line.P, u = line.dir;
+  const L = line.lat || null, E = line.elev, cnt = new Uint8Array(32);
+  // speckle amplitude of every cell from the scatterers at its MATERIAL point
+  // (review 13, PHY-6: the B-mode's own field and mapping), so the grain rides
+  // with each wall through the cycle and the streaks follow the walls
+  const sp = new Float32Array(cols * rows);
   const breath0 = ivcBreath({});
   for (let c = 0; c < cols; c++) {
     const b = c * nb / cols, ph = b - Math.floor(b);
     if (line.key === 'ivc') setIvcBreath(mmodeBreath(b));
-    const G = geometryAt(ph, path);
+    const G = geometryAt(ph, path), Av = G.A, apxY = Av.axial.apexY, lsyInv = 1 / Av.axial.lsy;
+    const baseY = Av.lv.M[1], dMy = Av.lv.M[1] - LM.M[1], rS = 2 / (1 + Av.lv.sS), bSalt = Math.imul(c + 1, 0x9e3779b1);
     for (let r = 0; r < rows; r++) {
-      const d = d0 + (r + 0.5) * dz;
-      t[c * rows + r] = classify(P[0] + u[0] * d, P[1] + u[1] * d, P[2] + u[2] * d, G, path).tissue;
+      const d = d0 + (r + 0.5) * dz, x = P[0] + u[0] * d, y = P[1] + u[1] * d, z = P[2] + u[2] * d;
+      const k0 = classify(x, y, z, G, path).tissue;
+      {
+        let mx = x, my = y, mz = z, salt = 0;
+        if (G.swing) { mx += SWING_LAST.dx; my += SWING_LAST.dy; mz += SWING_LAST.dz; }
+        if (k0 === TISSUE.LV || k0 === TISSUE.RV || k0 === TISSUE.LA || k0 === TISSUE.RA || k0 === TISSUE.AORTA || k0 === TISSUE.VEIN) salt = bSalt;
+        else if (my < baseY + 0.3) { my = apxY + (my - apxY) * lsyInv; mx *= rS; mz *= rS; }
+        else my -= dMy;
+        const ix = Math.floor(mx * SCAT_CELL), iy = Math.floor(my * SCAT_CELL), iz = Math.floor(mz * SCAT_CELL);
+        sp[c * rows + r] = Math.hypot(scatGauss(ix, iy, iz, salt), scatGauss(ix, iy, iz, salt ^ 0x5bd1e995)) * 0.7071;
+      }
+      if (!L) { t[c * rows + r] = k0; continue; }
+      // a beam, not a ray (review 13, PHY-6): the cell shows a thin bright
+      // reflector (leaflet, pericardial line) anywhere in the beam's
+      // cross-section, otherwise the class filling most of it
+      cnt.fill(0); let best = -1, bn = 0, hit = -1;
+      for (const [a, e] of MM_BUNDLE) {
+        const k = a === 0 && e === 0 ? k0 : classify(x + L[0] * a + E[0] * e, y + L[1] * a + E[1] * e, z + L[2] * a + E[2] * e, G, path).tissue;
+        if (k === TISSUE.VALVE) hit = k; else if (k === TISSUE.PERI_LINE && hit < 0) hit = k;
+        if (++cnt[k] > bn) { bn = cnt[k]; best = k; }
+      }
+      t[c * rows + r] = hit >= 0 ? hit : best;
     }
   }
   setIvcBreath(breath0);
-  return { t, cols, rows, d0, d1, dz, nb, key: line.key, depth: line.depth };
+  return { t, sp, cols, rows, d0, d1, dz, nb, key: line.key, depth: line.depth };
 }
+// beam cross-section samples (cm): lateral -1/0/+1 mm x elevation -1.5/0/+1.5 mm
+const MM_BUNDLE = [[0, 0], [-0.1, 0], [0.1, 0], [0, -0.15], [0, 0.15], [-0.1, -0.15], [0.1, -0.15], [-0.1, 0.15], [0.1, 0.15]];
 const MM_ATR = new Set([TISSUE.LA, TISSUE.RA]);
 // M-mode grey level of each tissue class (0..1)
 const MM_GREY = { [TISSUE.OUTSIDE]: 0.3, [TISSUE.MYO]: 0.42, [TISSUE.LV]: 0.03, [TISSUE.RV]: 0.03, [TISSUE.LA]: 0.03, [TISSUE.RA]: 0.03,
