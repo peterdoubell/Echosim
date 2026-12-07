@@ -201,6 +201,10 @@ const ALPHA = {
 const ALPHA_TGC = 0.38;
 // how far past the displayed depth a beam is followed for the pleura alone (cm)
 const PLEURA_BEYOND = 2.0;
+// pleural-line shaping across beams (_marchArtifacts): a step between neighbouring
+// beams that ends a segment (cm), the lateral Gaussian of the local linear fit
+// (cm), and the largest second difference of the per-beam depth (cm per beam)
+const PLEURA_JUMP = 0.5, PLEURA_SMOOTH = 0.8, PLEURA_D2 = 0.06;
 // frame budget of the Auto sampler (ms): a 30 Hz live loop
 const AUTO_BUDGET_MS = 33;
 
@@ -818,6 +822,8 @@ export class EchoView {
     this._lungSlope = new Float32Array(this._NA);            // its d(ln depth)/d(angle): incidence
     this._lungTaper = new Float32Array(this._NA);            // fade toward the ends of the line
     this._lungGrain = new Float32Array(this._NA);            // coarse lateral granularity
+    this._lungSpec = new Float32Array(this._NA);             // specular weight (incidence, neighbour-capped)
+    this._lungAir = new Float32Array(this._NA);              // share of an air hit (fades where the lung ends)
     this._spk = new Float32Array(SW * SH);                   // fully developed speckle (post-PSF)
     this._sI = new Float32Array(SW * SH);                    // scatterer field, in-phase
     this._sQ = new Float32Array(SW * SH);                    // ... and quadrature
@@ -1798,40 +1804,94 @@ export class EchoView {
         }
       }
     }
-    // smooth the pleural depth across neighbouring beams (a steep pleura otherwise
-    // steps from beam to beam as a saw-tooth); beams without lung are left alone
-    const tmpL = lungD.slice(0, NA);
-    for (let a = 0; a < NA; a++) {
-      if (tmpL[a] > 1e8) continue;
-      let sw = 0, sd = 0;
-      for (let k = -2; k <= 2; k++) {
-        const b = a + k; if (b < 0 || b >= NA || tmpL[b] > 1e8) continue;
-        const w = 3 - Math.abs(k); sw += w; sd += w * tmpL[b];
-      }
-      lungD[a] = sd / sw;
-    }
-    // per-beam pleural incidence (one-sided at the ends of the line, so an end
-    // beam is not taken as normal incidence), a taper that fades the line over
-    // its last ~3 beams wherever it stops inside the sector (no square-cut ends),
-    // and a coarse lateral grain (a real pleural line is granular, not a wire)
-    const slope = this._lungSlope, taper = this._lungTaper, grain = this._lungGrain;
+    // The pleural line is drawn from the first lung hit on each beam. A lung margin
+    // cut obliquely is ragged at the scale of a few beams, and drawn as it is it
+    // reads as garlands with cusps, each cusp's apex beam taken as met squarely
+    // (bright, ringing) between flanks met at a graze: radial streaks. So:
+    // (1) the line is split into segments wherever neighbouring beams jump by more
+    //     than PLEURA_JUMP (the margin runs along the beam there): each segment ends
+    //     with the usual taper instead of being joined across the step into a cusp;
+    // (2) within a segment the depth is a median of 5 beams, then a local linear fit
+    //     over a Gaussian of PLEURA_SMOOTH cm across the beams (a line, not a
+    //     moving average, so a sloping line keeps its slope up to its ends), then
+    //     its second difference is limited to PLEURA_D2 cm per beam;
+    // (3) the incidence is the slope of that fit (least squares), not the central
+    //     difference of two neighbours;
+    // (4) each beam's specular weight (its incidence lobe, which also scales the
+    //     comet tail and the haze beyond the line) is capped at 1.5 x the median of
+    //     its neighbours' (+-4 beams), so no lone beam - a short piece between two
+    //     steps has no slope of its own - rings brighter than the beams beside it.
+    const slope = this._lungSlope, taper = this._lungTaper, grain = this._lungGrain, lspec = this._lungSpec, lAir = this._lungAir;
     const dTh = 2 * half / NA;
-    for (let a = 0; a < NA; a++) {
-      slope[a] = 0; taper[a] = 0;
-      const d0 = lungD[a];
-      if (d0 > 1e8) continue;
-      const l = a > 0 && lungD[a - 1] < 1e8, r = a < NA - 1 && lungD[a + 1] < 1e8;
-      if (l && r) slope[a] = (lungD[a + 1] - lungD[a - 1]) / (2 * dTh * d0);
-      else if (r) slope[a] = (lungD[a + 1] - d0) / (dTh * d0);
-      else if (l) slope[a] = (d0 - lungD[a - 1]) / (dTh * d0);
-      let n = 1;
-      while (n <= 6) {
-        const lo = a - n, hi = a + n;
-        if ((lo >= 0 && lungD[lo] > 1e8) || (hi < NA && lungD[hi] > 1e8)) break;
-        n++;
+    const raw = lungD.slice(0, NA), med = new Float32Array(NA), segOf = new Int16Array(NA).fill(-1);
+    const segs = [], win = [0, 0, 0, 0, 0];
+    for (let a0 = 0; a0 < NA; a0++) {
+      if (raw[a0] > 1e8) continue;
+      let a1 = a0; while (a1 + 1 < NA && raw[a1 + 1] < 1e8) a1++;
+      // median of 5 along the run of lung beams (a lone outlying beam is not a step)
+      for (let a = a0; a <= a1; a++) {
+        let n = 0;
+        for (let k = -2; k <= 2; k++) { const b = a + k; if (b >= a0 && b <= a1) win[n++] = raw[b]; }
+        for (let i = 1; i < n; i++) { const v = win[i]; let j = i - 1; while (j >= 0 && win[j] > v) { win[j + 1] = win[j]; j--; } win[j + 1] = v; }
+        med[a] = n & 1 ? win[n >> 1] : 0.5 * (win[(n >> 1) - 1] + win[n >> 1]);
+        if (a === a0 || Math.abs(med[a] - med[a - 1]) > PLEURA_JUMP) segs.push([a, a]);
+        segs[segs.length - 1][1] = a; segOf[a] = segs.length - 1;
       }
-      const t = Math.min(1, (n - 0.5) / 6), sm = t * t * (3 - 2 * t);
-      taper[a] = sm * sm;
+      a0 = a1;
+    }
+    for (const [s0, s1] of segs) {
+      for (let a = s0; a <= s1; a++) {
+        const sb = PLEURA_SMOOTH / (dTh * med[a]), r = Math.min(Math.ceil(2.5 * sb), 40);
+        let sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+        for (let b = Math.max(s0, a - r), e = Math.min(s1, a + r); b <= e; b++) {
+          const x = b - a, w = Math.exp(-0.5 * x * x / (sb * sb));
+          sw += w; sx += w * x; sy += w * med[b]; sxx += w * x * x; sxy += w * x * med[b];
+        }
+        const den = sw * sxx - sx * sx;
+        const k1 = den > 1e-9 ? (sw * sxy - sx * sy) / den : 0;
+        lungD[a] = (sy - k1 * sx) / sw;
+        slope[a] = k1 / (dTh * lungD[a]);
+      }
+      for (let it = 0; it < 40; it++) {
+        let moved = false;
+        for (let a = s0 + 1; a < s1; a++) {
+          const dd = lungD[a - 1] - 2 * lungD[a] + lungD[a + 1];
+          if (Math.abs(dd) > PLEURA_D2) { lungD[a] += 0.5 * (dd - Math.sign(dd) * PLEURA_D2); moved = true; }
+        }
+        if (!moved) break;
+      }
+    }
+    // a taper that fades the line over its last ~3 beams wherever it stops inside
+    // the sector or at a step (no square-cut ends), and a coarse lateral grain (a
+    // real pleural line is granular, not a wire)
+    // (At a step the beam still meets air on both sides: only the line fades there,
+    // the shadow beyond it does not - `lAir`, the share of an air hit, fades only
+    // where the lung itself stops.)
+    const sStep = (t) => { const u = Math.min(1, (t - 0.5) / 6), sm = u * u * (3 - 2 * u); return sm * sm; };
+    for (let a = 0; a < NA; a++) {
+      taper[a] = 0; lAir[a] = 0;
+      if (segOf[a] < 0) { slope[a] = 0; continue; }
+      const [s0, s1] = segs[segOf[a]];
+      const l0 = s0 > 0 ? a - s0 + 1 : 7, r0 = s1 < NA - 1 ? s1 - a + 1 : 7;
+      taper[a] = sStep(Math.min(7, l0, r0));
+      lAir[a] = sStep(Math.min(7, s0 > 0 && raw[s0 - 1] > 1e8 ? l0 : 7, s1 < NA - 1 && raw[s1 + 1] > 1e8 ? r0 : 7));
+    }
+    {
+      const sv = new Float32Array(NA), nb = [];
+      for (let a = 0; a < NA; a++) {
+        if (segOf[a] < 0) { sv[a] = -1; continue; }
+        const ci = 1 / (1 + slope[a] * slope[a]);
+        sv[a] = 0.02 + 0.98 * ci * ci * ci;
+      }
+      for (let a = 0; a < NA; a++) {
+        lspec[a] = 0;
+        if (sv[a] < 0) continue;
+        nb.length = 0;
+        for (let k = -4; k <= 4; k++) if (k && a + k >= 0 && a + k < NA && sv[a + k] >= 0) nb.push(sv[a + k]);
+        let v = sv[a];
+        if (nb.length >= 2) { nb.sort((x, y) => x - y); v = Math.min(v, 1.5 * nb[nb.length >> 1]); }
+        lspec[a] = v;
+      }
     }
     for (let a = 0; a < NA; a++) {
       let sw = 0, sv = 0;
@@ -2153,7 +2213,7 @@ export class EchoView {
     // on a transthoracic image (which stays the brightest line of a parasternal
     // view); brighter through the thin oesophageal wall
     const pleuraAmp = (this.nearFieldCm || 0) < 0.5 ? 0.45 : 0.1;
-    const lSlope = this._lungSlope, lTaper = this._lungTaper, lGrain = this._lungGrain;
+    const lSlope = this._lungSlope, lTaper = this._lungTaper, lGrain = this._lungGrain, lSpec = this._lungSpec, lAir = this._lungAir;
     // Mirror-image artefact: the aerated lung behind a TEE view is a near-perfect
     // specular mirror, so echoes from the tissue in front of it (classically the
     // descending aorta) return a second time and appear mirrored about the pleural
@@ -2226,7 +2286,7 @@ export class EchoView {
             // (cos^6 with a near-zero floor: a pleura turned toward the beam axis
             // fades out; it ends by tapering over a few beams, never square-cut)
             const slope = lSlope[ab0] * (1 - fr) + lSlope[ab1] * fr;
-            const ci = 1 / (1 + slope * slope), spec = 0.02 + 0.98 * ci * ci * ci;
+            const ci = 1 / (1 + slope * slope), spec = lSpec[ab0] * (1 - fr) + lSpec[ab1] * fr;
             const tp = lTaper[ab0] * (1 - fr) + lTaper[ab1] * fr;
             const gr = 0.6 + 0.8 * (lGrain[ab0] * (1 - fr) + lGrain[ab1] * fr);
             const sig = 0.06 + 0.004 * depth;
@@ -2303,7 +2363,7 @@ export class EchoView {
                 }
               }
             }
-            const wa = w * (0.3 + 0.7 * tp);                              // a partial air hit at the ends
+            const wa = w * (0.3 + 0.7 * (lAir[ab0] * (1 - fr) + lAir[ab1] * fr)); // a partial air hit where the lung ends
             b = b * (1 - wa) + wa * (0.02 * b + (pl * (0.55 + 0.9 * spk[idx]) + al * sN + haze) * gain + mir);
           }
         }

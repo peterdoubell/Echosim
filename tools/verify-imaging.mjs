@@ -247,6 +247,84 @@ if (want('nearfield')) {
   }
 }
 
+// ============================================================================
+// 5. The pleural line (WI31, PHY-7, TEE-10)
+// ============================================================================
+// The per-beam pleural depth (EchoView._lungDepth after _marchArtifacts) is cut
+// into segments wherever neighbouring beams differ by more than 0.5 cm (the lung
+// margin runs along the beam there and the line ends with its taper). Away from
+// each segment's ends (4 beams): no cusp - |second difference| <= 0.1 cm, and
+// successive depth extrema (0.1 cm hysteresis) at least 1.5 cm apart along the
+// line; and no radial streak - no beam (3 beams or more from where the lung
+// stops) whose mean grey 0.4-1.4 cm beyond the pleura (the whole window inside
+// the sector) exceeds the median of its neighbours' (+-4 beams) by more than 2x.
+// The worst of ED and ES. (A step of the lung margin is not a cusp: the A4C
+// lung edge met tangentially is drawn, as a segment of its own.)
+export function pleuraShape(R) {
+  const L = R.lungD, NA = R.NA, dTh = 2 * R.half / NA;
+  const segs = []; let cur = null;
+  for (let a = 0; a < NA; a++) {
+    if (L[a] > 1e8) { cur = null; continue; }
+    if (!cur || Math.abs(L[a] - L[a - 1]) > 0.5) { cur = []; segs.push(cur); }
+    cur.push(a);
+  }
+  let d2 = 0, minSep = 99, nInt = 0;
+  for (const s of segs) {
+    for (let k = 4; k < s.length - 4; k++) { const a = s[k]; nInt++; d2 = Math.max(d2, Math.abs(L[a - 1] - 2 * L[a] + L[a + 1])); }
+    const ex = []; let dir = 0, ref = null;
+    for (let k = 4; k < s.length - 4; k++) {
+      const a = s[k];
+      if (ref == null) { ref = a; continue; }
+      if (dir >= 0 && L[a] >= L[ref]) { if (dir === 0 && L[a] - L[ref] > 0.1) dir = 1; if (dir === 1) ref = a; continue; }
+      if (dir <= 0 && L[a] <= L[ref]) { if (dir === 0 && L[ref] - L[a] > 0.1) dir = -1; if (dir === -1) ref = a; continue; }
+      if (Math.abs(L[a] - L[ref]) > 0.1) { ex.push(ref); dir = -dir || (L[a] > L[ref] ? 1 : -1); ref = a; }
+    }
+    for (let k = 1; k < ex.length; k++) minSep = Math.min(minSep, (ex[k] - ex[k - 1]) * dTh * 0.5 * (L[ex[k]] + L[ex[k - 1]]));
+  }
+  const g = new Float64Array(NA).fill(NaN);
+  for (let a = 0; a < NA; a++) {
+    if (L[a] > 1e8) continue;
+    const th = -R.half + (a + 0.5) * dTh;
+    let sg = 0, n = 0;
+    for (let d = L[a] + 0.4; d <= L[a] + 1.4; d += 0.02) {
+      const x = Math.round(R.cx + Math.sin(th) * d * R.pxPerCm), y = Math.round(R.apexY + Math.cos(th) * d * R.pxPerCm);
+      if (x < 0 || y < 0 || x >= R.SW || y >= R.SH) continue;
+      const q = y * R.SW + x; if (!R.mask[q]) continue; sg += R.grey[q]; n++;
+    }
+    if (n >= 40) g[a] = sg / n;
+  }
+  let streak = 0, nStreak = 0;
+  for (let a = 0; a < NA; a++) {
+    if (!(g[a] > 0)) continue;
+    let nearEnd = false;
+    for (let k = -3; k <= 3; k++) { const b = a + k; if (b >= 0 && b < NA && L[b] > 1e8) nearEnd = true; }
+    if (nearEnd) continue;
+    const nb = [];
+    for (let k = -4; k <= 4; k++) if (k && a + k >= 0 && a + k < NA && g[a + k] >= 0) nb.push(g[a + k]);
+    if (nb.length < 4) continue;
+    nb.sort((x, y) => x - y);
+    const r = g[a] / Math.max(nb[nb.length >> 1], 3);
+    streak = Math.max(streak, r); nStreak++;
+  }
+  return { segs: segs.length, nInt, d2, minSep, streak, nStreak };
+}
+if (want('pleura')) {
+  const g = 'Pleural line (WI31)';
+  const { hemoSummary } = await import('../js/hemodynamics.js');
+  const ES = hemoSummary({}).tMinVol;
+  for (const v of ['TGSAX', 'TGRVIN', 'UEARCHSAX', 'ME4C', 'ME2C', 'DTG5C', 'A4C', 'PLAX']) {
+    const M = [0, ES].map((ph) => pleuraShape(renderBmode(v, ph, {}, 1, 1000)));
+    const nInt = Math.min(M[0].nInt, M[1].nInt);
+    check(g, `${v} ED/ES: max |second difference| of the pleural depth away from segment ends`, nInt ? Math.max(M[0].d2, M[1].d2) : null, [0, 0.1], 'cm',
+      `${M[0].nInt}/${M[1].nInt} interior beams, ${M[0].segs}/${M[1].segs} segments`);
+    check(g, `${v} ED/ES: closest successive extrema of the pleural depth (99 = none)`, nInt ? Math.min(M[0].minSep, M[1].minSep) : null, [1.5, 99], 'cm');
+    // (PLAX: the pleura lies within 1.4 cm of the far arc, so no beam has the
+    // window; its line is one smooth curve, the first two rows)
+    if (v !== 'PLAX') check(g, `${v} ED/ES: brightest beam 0.4-1.4 cm beyond the pleura / its neighbours' median`, Math.max(M[0].streak, M[1].streak), [0, 2], 'x',
+      `${M[0].nStreak}/${M[1].nStreak} beams`);
+  }
+}
+
 // ---- report ------------------------------------------------------------------
 const fmt = (v) => (typeof v === 'number' ? v.toFixed(2) : String(v));
 let pass = 0, known = 0, fail = 0, lastGroup = '';
