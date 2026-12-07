@@ -9,6 +9,9 @@
 import { renderDoppler } from './bmode.mjs';
 import { velocityAt, VALVE_DEFS, FLOW, TISSUE, hemodynamics } from '../js/cardiac-model.js';
 import { lumenDist } from '../js/anatomy.js';
+import { geometryAt } from '../js/cardiac-model.js';
+import { mmodeLine, mmodeSweep, mmodeRead } from '../js/echo.js';
+import { ALL_VIEWS as VIEWS, applyTrack } from '../js/views.js';
 
 const ONLY = process.argv.slice(2);
 const want = (s) => !ONLY.length || ONLY.includes(s);
@@ -239,6 +242,96 @@ if (want('as')) {
     check(g, `severe AS ${vw} (0.2): high-variance share in the outer 25% of the plume width (first 3 cm)`, m.outHi, [0, 0.5], '', `all ${m.hi != null ? m.hi.toFixed(2) : '-'}`);
     check(g, `severe AS ${vw} (0.2): smallest edge departure from its chord over 1.5 cm (no straight edge)`, m.straight, [0.1, 9], 'cm');
   }
+}
+
+// ---- M-mode through a beam (WI24) ---------------------------------------------
+// The PLAX LV and Ao lines as the app sweeps them (0.5 cm to 16 cm, 2 beats),
+// at the app's DPR-1 row count (plot ~84 px) and at DPR 2 (~170 px).
+const MMP = { normal: {}, dcm: { dilated: true }, mr: { mr: true }, ms: { mitralStenosis: true }, as: { aorticStenosis: true, lvh: true }, effusion: { effusion: true } };
+function mmSweep(key, path, rows, cols = 240) {
+  const vw = VIEWS.PLAX, pr = applyTrack(vw.probe(), vw, geometryAt(0.99, path).A);
+  const ln = mmodeLine('PLAX', key, path, pr);
+  const S = mmodeSweep(ln, path, cols, rows, 0.5, 16);
+  S.read = mmodeRead(S); S.ln = ln;
+  S.open = []; for (let c = 0; c < cols; c++) { const b = c * S.nb / cols, G = geometryAt(b - Math.floor(b), path); S.open.push(G.valves ? { mv: G.valves.mitral, av: G.valves.aortic } : { mv: 0, av: 0 }); }
+  return S;
+}
+const runsOf = (a, r0, r1, K) => { const out = []; let s = -1; for (let r = r0; r <= r1; r++) { const on = r <= r1 - 0 && a(r) === K; if (on && s < 0) s = r; if ((!on || r === r1) && s >= 0) { out.push([s, on ? r : r - 1]); s = -1; } } return out; };
+function mmLv(S) {
+  const { t, rows, cols, dz, d0 } = S, T = (c, r) => t[c * rows + r];
+  const r0 = Math.round((S.depth - d0) / dz);
+  const res = { amlCols: 0, diaCols: 0, runs: 0, aml: [], bad: 0, badWhat: '', ivs: [], pw: [], cav: [] };
+  let prevOn = false;
+  for (let c = 0; c < cols; c++) {
+    // the cavity around the landmark (LV + leaflets)
+    let m = -1; for (let k = 0; k < rows && m < 0; k++) { if (r0 - k >= 0 && T(c, r0 - k) === TISSUE.LV) m = r0 - k; else if (r0 + k < rows && T(c, r0 + k) === TISSUE.LV) m = r0 + k; }
+    if (m < 0) { res.aml.push(null); res.cav.push(null); continue; }
+    let a = m, b = m; const inC = (r) => T(c, r) === TISSUE.LV || T(c, r) === TISSUE.VALVE;
+    while (a > 0 && inC(a - 1)) a--; while (b < rows - 1 && inC(b + 1)) b++;
+    res.cav.push([a, b]);
+    // anterior leaflet: the shallowest valve echo in the anterior 60% of the cavity
+    // (deeper echoes are the posterior leaflet lying back against the wall)
+    let aml = null; for (let r = a; r <= a + 0.6 * (b - a); r++) if (T(c, r) === TISSUE.VALVE) { aml = d0 + (r + 0.5) * dz; break; }
+    res.aml.push(aml);
+    const dia = S.open[c].mv >= 0.1;
+    if (dia) { res.diaCols++; if (aml != null) res.amlCols++; if (aml != null && !prevOn && c < cols / S.nb) res.runs++; }
+    prevOn = dia && aml != null;
+    // behind the posterior endocardium up to the pericardium: no atrial/venous/fat cells
+    for (let r = b + 1; r < rows; r++) { const x = T(c, r); if (x === TISSUE.PERI_LINE || x === TISSUE.PERICARDIUM || x === TISSUE.LUNG || x === TISSUE.OUTSIDE) break; if (x === TISSUE.LA || x === TISSUE.RA || x === TISSUE.VEIN || x === TISSUE.FAT) { res.bad++; if (res.badWhat.length < 60) res.badWhat += ` ${(c / cols * S.nb % 1).toFixed(2)}:${x}`; break; } }
+    let ri = a - 1, ni = 0; while (ri >= 0 && T(c, ri) === TISSUE.MYO) { ni++; ri--; }
+    let rp = b + 1, np = 0; while (rp < rows && T(c, rp) === TISSUE.MYO) { np++; rp++; }
+    res.ivs.push(ni * dz); res.pw.push(np * dz);
+  }
+  // ED: last column of beat 1; ES: the column of the smallest cavity in beat 1
+  const c1 = Math.round(cols / S.nb), cED = c1 - 1; let cES = 0, wmin = 1e9;
+  for (let c = 0; c < c1; c++) if (res.cav[c]) { const w = res.cav[c][1] - res.cav[c][0]; if (w < wmin) { wmin = w; cES = c; } }
+  res.ivsTh = res.ivs[cED] > 0 ? res.ivs[cES] / res.ivs[cED] - 1 : null;
+  res.pwTh = res.pw[cED] > 0 ? res.pw[cES] / res.pw[cED] - 1 : null;
+  // E and A: the anterior leaflet's shallowest points in early and late diastole of beat 1, and the E-F descent between them
+  const dc = []; for (let c = 0; c < c1; c++) if (S.open[c].mv >= 0.1) dc.push(c);
+  if (dc.length > 6) {
+    const n = dc.length, early = dc.slice(0, Math.round(n * 0.45)), late = dc.slice(Math.round(n * 0.6));
+    const mn = (cs) => { let v = 1e9, at = -1; for (const c of cs) if (res.aml[c] != null && res.aml[c] < v) { v = res.aml[c]; at = c; } return [v, at]; };
+    const [E, cE] = mn(early), [A, cA] = mn(late);
+    let F = -1e9; for (let c = cE; c <= cA; c++) if (res.aml[c] != null) F = Math.max(F, res.aml[c]);
+    res.ef = cE >= 0 && cA >= 0 ? F - Math.max(E, A) : null; res.E = E; res.A = A;
+  }
+  return res;
+}
+function mmAo(S) {
+  const { t, rows, cols, dz, d0 } = S, T = (c, r) => t[c * rows + r];
+  const r0 = Math.round((S.depth - d0) / dz);
+  let ej = 0, box = 0, dia = 0, cl = 0, sepMax = 0;
+  for (let c = 0; c < cols; c++) {
+    let m = -1; for (let k = 0; k < rows && m < 0; k++) { const x0 = r0 - k >= 0 ? T(c, r0 - k) : -1, x1 = r0 + k < rows ? T(c, r0 + k) : -1; if (x0 === TISSUE.AORTA || x0 === TISSUE.VALVE) m = r0 - k; else if (x1 === TISSUE.AORTA || x1 === TISSUE.VALVE) m = r0 + k; }
+    if (m < 0) continue;
+    let a = m, b = m; const inC = (r) => T(c, r) === TISSUE.AORTA || T(c, r) === TISSUE.VALVE;
+    while (a > 0 && inC(a - 1)) a--; while (b < rows - 1 && inC(b + 1)) b++;
+    const vr = runsOf((r) => T(c, r), a, b, TISSUE.VALVE).map(([x, y]) => d0 + ((x + y) / 2 + 0.5) * dz);
+    const open = S.open[c].av >= 0.1;
+    if (open) { ej++; if (vr.length >= 2) { const sp = vr[vr.length - 1] - vr[0]; sepMax = Math.max(sepMax, sp); if (sp >= 1.5) box++; } }
+    else { dia++; const mid = d0 + ((a + b) / 2 + 0.5) * dz; if (vr.some((d) => Math.abs(d - mid) < 0.4 * (b - a) * dz)) cl++; }
+  }
+  return { box: ej ? box / ej : null, close: dia ? cl / dia : null, sepMax };
+}
+if (want('mm')) {
+  const g = 'M-mode through a beam (WI24)';
+  for (const [dpr, rows] of [[1, 78], [2, 170]]) {
+    const L = mmLv(mmSweep('lv', MMP.normal, rows));
+    check(g, `normal PLAX LV (DPR ${dpr}): anterior-leaflet echo in diastolic columns`, L.diaCols ? L.amlCols / L.diaCols : null, [0.9, 1], '', `${L.amlCols}/${L.diaCols}`);
+    check(g, `normal PLAX LV (DPR ${dpr}): anterior-leaflet runs in beat 1 diastole`, L.runs, [1, 1], '');
+    check(g, `normal PLAX LV (DPR ${dpr}): E-F descent between the E and A peaks`, L.ef, [0.5, 3], 'cm', L.E ? `E ${L.E.toFixed(2)} A ${L.A.toFixed(2)} cm deep` : '');
+    if (dpr === 2) {
+      check(g, 'normal PLAX LV: columns with LA/RA/vein/fat between the posterior endocardium and the pericardium', L.bad, [0, 0], '', L.badWhat);
+      check(g, 'normal PLAX LV: IVS thickening ED -> ES', L.ivsTh, [0.25, 0.5], '');
+      check(g, 'normal PLAX LV: posterior-wall thickening ED -> ES', L.pwTh, [0.35, 0.6], '');
+    }
+  }
+  const Ao = mmAo(mmSweep('ao', MMP.normal, 170));
+  check(g, 'normal PLAX Ao: two cusp echoes >= 1.5 cm apart in ejection columns', Ao.box, [0.8, 1], '', `largest separation ${Ao.sepMax.toFixed(2)} cm`);
+  check(g, 'normal PLAX Ao: central closure echo in diastolic columns', Ao.close, [0.8, 1], '');
+  const As = mmAo(mmSweep('ao', MMP.as, 170));
+  check(g, 'severe AS PLAX Ao: largest cusp separation in ejection', As.sepMax, [0, 0.8], 'cm');
 }
 
 // ---- report -------------------------------------------------------------------
