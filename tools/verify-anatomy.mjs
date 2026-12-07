@@ -3966,6 +3966,15 @@ SECTION = 'Pathology';
   // volume by pulling the free wall in at end-diastole made it 4.5 cm, a 'normal
   // size' RV with a PASP of 89 mmHg)
   check('Right heart', 'PH: RVD1 (report: RV dilated above 4.7 cm)', mPh.rvd1 / 10, [4.8, 6.0], 'cm', 'b262fd2 4.8 cm');
+  // (review 13 repair: the same for the dilated cardiomyopathy, whose solved RV
+  // holds 201 mL. The remodelled LV base had carried the inlet septum 1.25 cm into
+  // the RV under the tricuspid valve - RVD1 4.3 cm, 'RV dilatation' gone from the
+  // conclusion; the inlet septum now stays on the fibrous skeleton, anatomy.js lvGrow)
+  check('Right heart', 'DCM: RVD1 (report: RV dilated above 4.7 cm)', mD.rvd1 / 10, [4.8, 6.0], 'cm', 'b262fd2 4.8 cm');
+  check('Right heart', 'DCM: RV FAC (A4C)', mD.rvfac, [15, 30], '%', `solved RVEF ${hemoSummary(PATHS.dcm).RVEF.toFixed(0)} %, b262fd2 20 %`);
+  // (the dilated left ventricles whose right ventricle is not: a normal-size RV in the report)
+  check('Right heart', 'severe MR: RVD1 (report: RV of normal size)', MM('mr').rvd1 / 10, [2.6, 4.7], 'cm', 'b262fd2 3.3 cm');
+  check('Right heart', 'VSD: RVD1 (report: RV of normal size)', MM('vsd').rvd1 / 10, [2.6, 4.7], 'cm', 'b262fd2 3.6 cm');
   check('Right heart', 'severe MS: PASP (4 vTR^2 + RAP)', mMs.pasp, [50, 70], 'mmHg', `TR ${mMs.trVmax.toFixed(1)} m/s, RAP ${mMs.rap}`);
   // severe TR: early-peaking triangular CW envelope; PH: rounded mid-systolic
   const trPk = (key) => { let b = 0, bp = 0; for (let p = 0.02; p < 0.48; p += 0.002) { const e = trEnvelope(p, { ...PATHS[key], grade: 'severe' }); if (e > b) { b = e; bp = p; } } return (bp - 0.02) / 0.46 * 100; };
@@ -5841,7 +5850,9 @@ SECTION = 'Pathology';
       for (let x = lo[0]; x <= hi[0]; x += h) for (let y = lo[1]; y <= hi[1]; y += h) for (let z = lo[2]; z <= hi[2]; z += h) if (lumenDist(x, y, z, A, 'RV') < 0) n++;
       return n * h * h * h;
     };
-    for (const key of ['normal', 'as', 'ms', 'asd', 'phtn', 'tr']) {
+    // (review 13 repair: the dilated-LV cases too - the remodelled LV base took RV
+    // volume under the tricuspid valve until its inlet septum was held, lvGrow)
+    for (const key of ['normal', 'as', 'ms', 'asd', 'phtn', 'tr', 'dcm', 'mr', 'vsd']) {
       const p = PATHS[key], sR = hemoSummary(p);
       let pe = 0, pm = 0, vMax = -1, vMin = 1e9;
       for (let i = 0; i < 240; i++) { const v = hemodynamics(i / 240, p).Vrv; if (v > vMax) { vMax = v; pe = i / 240; } if (v < vMin) { vMin = v; pm = i / 240; } }

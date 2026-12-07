@@ -425,6 +425,18 @@ These changes have **not** been independently re-reviewed. Values are from
     in those cases (0.56–1.50).
   - Septal thickening on a cursor perpendicular to the long axis, 2.4 and
     2.8 cm below the mitral centre: 36 % and 35 % (0 % and 20 %).
+  - The inlet septum is the exception: the sector of the base that faces the
+    tricuspid annulus (within 22° of it, fading out by 50°) keeps the annular
+    hold down to 1.3–2.8 cm below the top of the body (`SEPT_*` beside
+    `lvGrow`). The tricuspid ring does not move in the model, and a dilated LV
+    that grew under it carried the septum 1.25 cm into the RV at the level of
+    the basal RV diameter. Report RVD1 in the dilated cardiomyopathy: 55 mm
+    with the hold, 43 mm without it (`b262fd2` 48 mm; solved RVEDV 201 mL), so
+    the conclusion reads 'RV dilatation' again; severe MR 35 mm (33), VSD
+    38 mm (36). The PLAX caliper's septal end lies 54° away and does not move.
+    The basal short axis of a dilated LV is therefore slightly flattened on
+    its inferoseptal side (0.5 cm in the DCM case); the papillary level is
+    round.
 - **Pulmonary hypertension:** the septum is flattened at end-diastole as well
   as in systole. Eccentricity index 1.24 at end-diastole (1.14) and 1.49 at
   end-systole; straight septal edge at end-systole 1.60 cm (1.30). The RV keeps

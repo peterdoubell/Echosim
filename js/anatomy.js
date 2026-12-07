@@ -117,10 +117,35 @@ const LVP = {
 // BASE_SPH of the dilatation more than the mid cavity (DCM: +2.8 % at the leaflet
 // tips), which also returns the volume the held-back annulus gives up.
 const BASE_HOLD = 0.65, BASE_FADE = 0.6, BASE_SPH = 0.12;
-const lvGrow = (L, s) => {
+// The INLET septum is the exception. The sector of the base that faces the
+// tricuspid annulus hangs from the central fibrous body, between the two
+// atrioventricular rings, and the model keeps the tricuspid ring where it is: a
+// dilated LV takes its basal width at the free wall, not by growing under the
+// tricuspid orifice. Within SEPT_W0 of the direction SEPT_ANG (full weight, none
+// beyond SEPT_W1: the PLAX caliper's septal end, 54 deg away, is not touched) the
+// annular hold therefore reaches SEPT_FULL..SEPT_FADE cm below the top of the
+// body instead of BASE_FADE, at SEPT_HOLD of its strength. Without it the DCM
+// septum stood 1.25 cm into the RV under the tricuspid centre and the report's
+// basal RV diameter read 43 mm with an RV of 201 mL (b262fd2 48 mm; now 55 mm,
+// MR 35, VSD 38). The basal short axis of a dilated LV is therefore a little
+// flatter on that side (DCM 0.5 cm); the papillary level stays round. At
+// SEPT_HOLD 0.55-0.7 a sliver of septum is left between the RV and the pit of
+// the membranous septum (cardiac-model.js membSite) and RVD1 reads 48 mm.
+const SEPT_ANG = -3.054, SEPT_W0 = 0.38, SEPT_W1 = 0.87, SEPT_FADE = 2.8, SEPT_FULL = 1.3, SEPT_HOLD = 0.85;
+const inletSeptum = (x, z) => {
+  let da = Math.abs(Math.atan2(z, x) - SEPT_ANG);
+  if (da > Math.PI) da = 2 * Math.PI - da;
+  return 1 - smoothstep(SEPT_W0, SEPT_W1, da);
+};
+const lvGrow = (L, s, x, z) => {
   if (L.lvScale === 1) return 1;
   const k = L.lvScale - 1, sph = k > 0 ? 1 + BASE_SPH * smoothstep(LVP.sEq - 2.0, LVP.sEq + 0.4, s) : 1;
-  return 1 + k * sph * (1 - BASE_HOLD * smoothstep(LVP.sTop - BASE_FADE, LVP.sTop, s));
+  let hold = smoothstep(LVP.sTop - BASE_FADE, LVP.sTop, s);
+  if (L.septHold && x !== undefined && s > LVP.sTop - SEPT_FADE) {
+    const w = inletSeptum(x, z);
+    if (w > 0) hold += (smoothstep(LVP.sTop - SEPT_FADE, LVP.sTop - SEPT_FULL, s) - hold) * w * L.septHold;
+  }
+  return 1 + k * sph * (1 - BASE_HOLD * hold);
 };
 
 // Mitral annulus centre: posterior to the LV long axis, so the LV outflow tract
@@ -1046,6 +1071,7 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   const rvS = 1 - kR * 0.34 * rvC;                         // RV short-axis shortening (FAC ~45-50 % normal)
   const tapse = TAPSE_REF * kR * rvL;
   const septFlat = RH.septum ? RH.septum(kR) : 0;          // phase-dependent septal flattening
+  const septHold = lvScale > 1 ? SEPT_HOLD : 0;                    // a remodelled, dilated LV: its inlet septum stays on the skeleton (lvGrow)
   if (RH.widen) lvScale *= 1 + RH.widen * (1 - kR);        // (the flattened LV bulges away from the septum in diastole)
   // tricuspid rims: septal on the fibrous skeleton (the septal mitral hinge's
   // descent, LV clock); lateral = septal + the free wall's own shortening (RV clock)
@@ -1162,7 +1188,7 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   const lvLive = {
       c: [0, apexY + LVP.len * lvLong * lsy * 0.5, 0],
       ax: 0, az: 0, apexY,
-      sR: sS * lvScale, sL: sL * lvLong, sS, lvScale,
+      sR: sS * lvScale, sL: sL * lvLong, sS, lvScale, septHold,
       radBoost: RAD_BOOST * Math.max(0, 1 - sS),          // regional (inferolateral) radial emphasis
       sRDia: lvScale, sLDia: lvLong,
       wall: lvWall,
@@ -1984,7 +2010,7 @@ function lvBody(x, y, z, A, g, flat = true) {
   const s = (y - L.apexY - dA) / (sL - dA / LVP.len);
   // remodelling scale: full up to the leaflet tips; only the fibrous annulus
   // holds back (lvGrow)
-  const grow = lvGrow(L, s);
+  const grow = lvGrow(L, s, x, z);
   let sR = L.sS * grow;
   if (g > 0) { sR += (grow - sR) * g; sL += (L.sLDia - sL) * g; }
   const rho = Math.sqrt(x * x + z * z) / sR;
