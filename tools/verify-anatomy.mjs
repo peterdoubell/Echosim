@@ -7182,10 +7182,39 @@ SECTION = 'Pathology';
     const R = renderBmode(nm, ph, {}, 1), L = R.lungD, NA = R.NA;
     let d2 = 0, nb = 0;
     for (let a = 6; a < NA - 6; a++) {
-      let ok = true; for (let k = -6; k <= 6; k++) if (!(L[a + k] < 1e8)) { ok = false; break; }
+      // (merge: a beam-to-beam step over 0.5 cm, where render's pleural-line fit
+      // splits the line, is a line end too)
+      let ok = true; for (let k = -6; k <= 6; k++) if (!(L[a + k] < 1e8) || (k > -6 && Math.abs(L[a + k] - L[a + k - 1]) > 0.5)) { ok = false; break; }
       if (ok) { nb++; d2 = Math.max(d2, Math.abs(L[a - 1] - 2 * L[a] + L[a + 1])); }
     }
     check('Thorax', `${nm} pleural line: max |second difference| of per-beam depth away from the line ends (${tag})`, nb ? d2 : null, [0, 0.3], 'cm', `${nb} beams`);
+  }
+  // (merge, review 13: vessels' pleural turning-point row, judged with render's
+  // pleural-line fit) the transgastric and UE arch far-field pleura: turning points
+  // that stand out by more than 0.1 cm lie at least 1.5 cm apart along the line, and
+  // |second difference| <= 0.3 cm over all interior beams; the line is split into
+  // segments at render's 0.5 cm beam-to-beam step
+  for (const [ph, tag] of [[ED, 'ED'], [ES, 'ES']]) for (const nm of ['TGSAX', 'TGRVIN', 'TG2C', 'TGLAX', 'UEARCHSAX']) {
+    const R = renderBmode(nm, ph, {}, 1, 0), L = R.lungD, NA = R.NA, dTh = 2 * R.half / NA, PROM = 0.1;
+    let d2 = 0, nIn = 0, minSp = 1e9, nExt = 0, a = 0;
+    while (a < NA) {
+      if (!(L[a] < 1e8)) { a++; continue; }
+      let b = a; while (b + 1 < NA && L[b + 1] < 1e8 && Math.abs(L[b + 1] - L[b]) <= 0.5) b++;
+      for (let k = a + 1; k < b; k++) { nIn++; d2 = Math.max(d2, Math.abs(L[k - 1] - 2 * L[k] + L[k + 1])); }
+      const ex = []; let dir = 0, piv = a;
+      for (let k = a + 1; k <= b; k++) {
+        if (dir >= 0 && L[k] > L[piv]) { piv = k; if (dir === 0 && L[k] - L[a] > PROM) dir = 1; }
+        else if (dir <= 0 && L[k] < L[piv]) { piv = k; if (dir === 0 && L[a] - L[k] > PROM) dir = -1; }
+        if (dir === 1 && L[piv] - L[k] > PROM) { ex.push([piv, L[piv]]); dir = -1; piv = k; }
+        else if (dir === -1 && L[k] - L[piv] > PROM) { ex.push([piv, L[piv]]); dir = 1; piv = k; }
+      }
+      const ix = ex.filter((e) => e[0] > a && e[0] < b); nExt += ix.length;
+      for (let i = 1; i < ix.length; i++) minSp = Math.min(minSp, (ix[i][0] - ix[i - 1][0]) * dTh * (ix[i][1] + ix[i - 1][1]) / 2);
+      a = b + 1;
+    }
+    check('Thorax', `${nm} pleural line: |second difference| over all interior beams, line split at 0.5 cm steps (${tag})`, nIn ? d2 : null, [0, 0.3], 'cm', `${nIn} beams`);
+    if (minSp < 1e8) check('Thorax', `${nm} pleural line: spacing of turning points standing out by > 0.1 cm (min, ${tag})`, minSp, [1.5, 1e9], 'cm', `${nExt} turning points`);
+    else assert('Thorax', `${nm} pleural line: spacing of turning points standing out by > 0.1 cm (${tag})`, true, `${nExt} turning point(s): no pair`);
   }
   SECTION = sec0;
 }
