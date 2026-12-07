@@ -53,7 +53,7 @@ Key modelling choices, each made to match what a sonographer sees:
   beam drop out.
 - Lung appears as a pleural line with A-lines.
 
-## Quantitative audit — 176 of 187 checks pass, 11 tagged known open
+## Quantitative audit — 1742 of 1829 checks pass, 87 tagged known open (review-13 merged tree)
 
 Selected results (normal case, ED = phase 0, ES = minimum LV volume):
 
@@ -492,6 +492,46 @@ Known open after this round (tagged in the audit):
   brings liver and stomach into the sector (5 %) and moves the PH septum and
   VSD jet rows out of range.
 - The apical five-chamber view shows almost no RA (0.35 cm²).
+
+### Review 13: the other groups and the merged tree
+
+The circulation, great-vessel, image-physics, TEE, Doppler and report fixes of
+the same round were merged with the cardiac-anatomy fixes above on one branch.
+They have **not** been independently re-reviewed either. Rows tagged known open
+on the merged tree, beyond those listed above:
+
+- Deferred by the plan: the ascending aorta stands 1.6 cm in front of the RPA
+  and the SVC 3.4 cm behind the aorta (ANA-6); the pulmonary trunk crosses the
+  A2C plane beside the LA (the LAA ostium leaves the A2C plane at end-systole,
+  LAA in plane 2.1 cm² against 2.5); the ME AV SAX / AV LAX omniplane readouts
+  follow the model's root orientation; the ME ascending SAX shows a 2.0 cm RPA
+  run (3 cm wanted); the ME bicaval caval line and RA depth; the TG LAX beam
+  meets the LVOT flow at 48°; the normal pulmonary-vein trace has no atrial
+  reversal (S/D 0.64), because the veins are a plain resistance with no
+  compliance; colour frame time at stride 2 and 3 (sampling alone is 60 and
+  125–135 ms; a Worker or WebGL path is needed).
+- Rows that pass on each group's branch but cannot hold together on the merged
+  tree (each names both groups in the audit):
+  - SUBCOSTAL pleural line, weakest end: the pleura lies on the parietal
+    pericardium at the sector edge, and the renderer tapers the line to nothing
+    there (vessels + render).
+  - Descending aorta TEE: the A-line spacing row finds no flat pleural run and
+    the mirror-image correlation is 0.30 against 0.3 (tee / vessels + render).
+  - TG 2C: the straightest 3 cm of the lung border bends 0.14 (vessels + tee).
+  - Severe MS: mid-grey B-mode planimetry 1.17 cm² against 1.15 (circ +
+    render); the dark-orifice planimetry and the report's 0.85 cm² hold.
+  - DCM functional MR in PLAX: narrowest colour width 0.60 cm, one pixel over
+    (doppler + circ).
+  - Tamponade report effusion depth: the small LV leaves a wedge-shaped layer,
+    so the shortest caliper through its deepest point reads 2.56 cm against a
+    2.32 cm inscribed thickness (heart + report).
+- Other open rows: the open anterior mitral leaflet stops 0.4 cm short of the
+  M-mode line at 2.7 cm and the fat behind the posterior wall is missing in the
+  M-mode; the MR jet is judged in PLAX because the orifice lies off the A4C
+  plane; the left lower pulmonary vein ostium is 2.0 cm from the annulus; the
+  A3C preset depth leaves 0.45 cm below the LA roof in the normal-size-LA cases
+  (the SVC lies beyond it); the tamponade expiratory hepatic-vein reversal
+  ratio is 1.31 against 2.
 
 ## Known limitations
 
