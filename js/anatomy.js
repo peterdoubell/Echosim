@@ -107,6 +107,47 @@ const LVP = {
   wall: 0.9,         // basal / mid wall (IVSd = PWd = 0.9)
   apexWallFrac: 0.7, // apical wall thins to ~0.63 cm
 };
+// Remodelling at the base (review 13, PAT-1). A dilated (or under-filled) LV
+// changes size at the leaflet-tip level too: the cavity scale lvScale holds up
+// to BASE_FADE cm below the top of the body profile, and only the fibrous
+// annulus holds back, following BASE_HOLD less of it (the annulus dilates ~35 %
+// as much as the cavity: DCM x1.11). Before, the scale faded to 1 over the basal
+// ~2.5 cm, so severe DCM measured a normal LVIDd (52 mm) at the report caliper.
+// A dilated LV is also more spherical: above the equator the basal taper opens up,
+// BASE_SPH of the dilatation more than the mid cavity (DCM: +2.8 % at the leaflet
+// tips), which also returns the volume the held-back annulus gives up.
+const BASE_HOLD = 0.65, BASE_FADE = 0.6, BASE_SPH = 0.12;
+// The INLET septum is the exception. The sector of the base that faces the
+// tricuspid annulus hangs from the central fibrous body, between the two
+// atrioventricular rings, and the model keeps the tricuspid ring where it is: a
+// dilated LV takes its basal width at the free wall, not by growing under the
+// tricuspid orifice. Within SEPT_W0 of the direction SEPT_ANG (full weight, none
+// beyond SEPT_W1: the PLAX caliper's septal end, 54 deg away, is not touched) the
+// annular hold therefore reaches SEPT_FULL..SEPT_FADE cm below the top of the
+// body instead of BASE_FADE, at SEPT_HOLD of its strength. Without it the DCM
+// septum stood 1.25 cm into the RV under the tricuspid centre and the report's
+// basal RV diameter read 43 mm with an RV of 201 mL (b262fd2 48 mm; now 55 mm,
+// MR 35, VSD 38). The basal short axis of a dilated LV is therefore a little
+// flatter on that side (DCM 0.5 cm); the papillary level stays round. At
+// SEPT_HOLD 0.55-0.7 a sliver of septum is left between the RV and the pit of
+// the membranous septum (cardiac-model.js membSite) and RVD1 reads 48 mm.
+const SEPT_ANG = -3.054, SEPT_W0 = 0.38, SEPT_W1 = 0.87, SEPT_FADE = 2.8, SEPT_FULL = 1.3, SEPT_HOLD = 0.85;
+const inletSeptum = (x, z) => {
+  let da = Math.abs(Math.atan2(z, x) - SEPT_ANG);
+  if (da > Math.PI) da = 2 * Math.PI - da;
+  return 1 - smoothstep(SEPT_W0, SEPT_W1, da);
+};
+const PAP_FOLLOW = 1.4;      // how far the papillary muscles of a dilated LV follow its wall out (anatomyParams papAt)
+const lvGrow = (L, s, x, z) => {
+  if (L.lvScale === 1) return 1;
+  const k = L.lvScale - 1, sph = k > 0 ? 1 + BASE_SPH * smoothstep(LVP.sEq - 2.0, LVP.sEq + 0.4, s) : 1;
+  let hold = smoothstep(LVP.sTop - BASE_FADE, LVP.sTop, s);
+  if (L.septHold && x !== undefined && s > LVP.sTop - SEPT_FADE) {
+    const w = inletSeptum(x, z);
+    if (w > 0) hold += (smoothstep(LVP.sTop - SEPT_FADE, LVP.sTop - SEPT_FULL, s) - hold) * w * L.septHold;
+  }
+  return 1 + k * sph * (1 - BASE_HOLD * hold);
+};
 
 // Mitral annulus centre: posterior to the LV long axis, so the LV outflow tract
 // occupies the anteroseptal base and the A4C plane (apex-mitral-tricuspid)
@@ -136,6 +177,8 @@ const AO = { annR: 1.15, sinusR: 1.65, stjR: 1.4, ascR: 1.5 };
 // d 2.2 cm, running close to the septum.
 const LVOT0 = [-0.95, -2.1, 0.55];
 const LVOT_R = 1.1;
+const LVOT_MUSC = 0.6;      // share of the tract (from its lower end) walled by full-thickness septum
+const LVOT_WALL = 0.85;     // diastolic thickness of that septum (share of the body's wall; it was 0.8, thinning to the root)
 // Angle-dependent mitral annular excursion. The anterior annulus is the fibrous
 // aorto-mitral curtain: it is continuous with the aortic annulus and descends with
 // the root (~55 % of the long-axis shortening), while the muscular posterolateral
@@ -451,11 +494,24 @@ const ARCH_HEADS = 3;                                // brachiocephalic, left ca
 // right toward the right sternoclavicular joint, the left common carotid straight
 // up, the left subclavian up, left and back toward the left thoracic outlet —
 // origins ~0.1 cm left of the midline, 1.2 cm and 2.2 cm left
+// Each is drawn as two capsules: a PROXIMAL part rising from the roof IN the
+// arch (suprasternal) plane, at 'tilt' degrees from the plane's 'up' toward the
+// ascending aorta (the left subclavian tilted toward the sector centre so it
+// stays in view), then a DISTAL part that keeps climbing toward the neck
+// (course in body l, a, s; its cranial share >= 0.75) but leans back, out of the
+// plane on its posterior side, so it passes BEHIND the innominate vein, which
+// crosses in front of and above the proximal parts in the near field.
+// [origin ds, radius, tilt (deg), proximal length, distal course (body l, a, s), distal length]
 const ARCH_BRANCHES = [
-  [-1.6, 0.6, bodyDir(-0.35, 0.1, 1), 3.2],
-  [0.0, 0.38, bodyDir(0.05, 0, 1), 3.4],
-  [1.6, 0.42, bodyDir(0.4, -0.25, 1), 3.2],
+  [-1.6, 0.6, 5, 1.5, [-0.65, -0.05, 0.76], 2.2],  // innominate: up and right toward the right sternoclavicular joint
+  [0.0, 0.38, 0, 1.5, [0.05, -0.65, 0.76], 2.2],  // left common carotid: up into the neck, leaning back
+  [1.6, 0.42, 15, 2.0, [0.55, -0.3, 0.78], 1.8],  // left subclavian: up, left and back toward the thoracic outlet
 ];
+// the arch plane's normal (patient-left side), its 'up' (toward the notch) and
+// its forward (toward the ascending aorta)
+const ARCH_N = (() => { const n = unit(cross(sub(AO_ASC_TOP, AO_ARCH_MID), sub(DTA_TOP, AO_ARCH_MID))); return dot(n, BL) < 0 ? mul(n, -1) : n; })();
+const ARCH_UP = unit(sub(BS, mul(ARCH_N, dot(BS, ARCH_N))));
+const ARCH_FWD = (() => { const f = sub(AO_ASC_TOP, DTA_TOP); return unit(sub(f, mul(ARCH_UP, dot(f, ARCH_UP)))); })();
 // the point of the arch centreline at arc length s from the ascending top
 const ARCH_CUM = (() => { const p = ARCH_CURVE.pts, c = [0]; for (let i = 1; i < p.length; i++) c.push(c[i - 1] + Math.hypot(...sub(p[i], p[i - 1]))); return c; })();
 function archAt(s) {
@@ -467,6 +523,19 @@ function archAt(s) {
 }
 // arc length of the summit (the arch's most cranial point)
 const ARCH_SUMMIT_S = (() => { const p = ARCH_CURVE.pts; let k = 0; for (let i = 1; i < p.length; i++) if (dot(p[i], BS) > dot(p[k], BS)) k = i; return ARCH_CUM[k]; })();
+// head and neck vessels: origins spread along the upper convexity of the arch
+// (cumulative arc length), centred on its summit; [proximal, distal] capsules each
+const ARCH_BRANCH_SEGS = (() => {
+  const centre = lerp3(lerp3(AO_ASC_TOP, DTA_TOP, 0.5), AO_ARCH_MID, 0.5);
+  return ARCH_BRANCHES.map(([ds, r, tilt, len, dc, dlen]) => {
+    const p = archAt(ARCH_SUMMIT_S + ds);
+    const o = mad(p, unit(sub(p, centre)), 0.5);
+    const t = tilt * Math.PI / 180;
+    const e = mad(o, unit(mad(mul(ARCH_UP, Math.cos(t)), ARCH_FWD, Math.sin(t))), len);
+    const u = bodyDir(dc[0], dc[1], dc[2]);
+    return [[o, e, r], [e, mad(e, u, dlen), r]];
+  });
+})();
 const ARCH_SEGS = (() => {
   const pts = ARCH_CURVE.pts;
   const segs = [];
@@ -477,11 +546,9 @@ const ARCH_SEGS = (() => {
   // head and neck vessels: origins spread along the upper convexity of the arch
   // (cumulative arc length), centred on its summit
   const centre = lerp3(lerp3(AO_ASC_TOP, DTA_TOP, 0.5), AO_ARCH_MID, 0.5);
-  for (const [ds, r, dir, len] of ARCH_BRANCHES) {
-    const p = archAt(ARCH_SUMMIT_S + ds);
-    const o = mad(p, unit(sub(p, centre)), 0.5);
-    segs.push([o, mad(o, dir, len), r]);
-  }
+  // the head and neck vessels as [origin, END, radius] (their overall course,
+  // last in ARCH_SEGS); their lumens are the ARCH_BRANCH_SEGS capsules
+  for (const b of ARCH_BRANCH_SEGS) segs.push([b[0][0], b[1][1], b[0][2]]);
   return segs;
 })();
 // The suprasternal descending-aorta PW gate: in the proximal descending aorta
@@ -498,38 +565,37 @@ const DTA_PW = (() => {
 // and neck branches and just above the arch, to join the right one at the top of
 // the SVC — the vein in the near field of the suprasternal view. Built against the
 // live SVC top; its course is pushed forward until it clears every arch segment.
-const BCV_R = 0.5, BCV_UP = 2.2, BCV_PUSH = 0.5, BCV_RUN = 2.8;       // d ~1 cm; height above the arch summit; in-plane run
+const BCV_R = 0.5, BCV_UP = 2.8, BCV_PUSH = 0.5, BCV_RUN = 3.9;       // d ~1 cm; height above the arch summit; in-plane run
+const BCV_GAP = 0.2, BCV_LIFT = 0.6, BCV_FWD = 3.1;    // guard: least tissue kept from the arch and its branches (the design keeps ~0.23, so it never fires); extra rise allowed; forward offset of the crossing (toward the ascending aorta, so the branches climb behind its in-plane run)
 function buildBCV(svc) {
   const top = svc.c || svc.b;                               // the SVC top
   // the suprasternal (arch) plane: it crosses it in the near field, above the
-  // ascending limb and in front of the brachiocephalic trunk, then runs out of the
-  // plane to the patient's left
-  let n = unit(cross(sub(AO_ASC_TOP, AO_ARCH_MID), sub(DTA_TOP, AO_ARCH_MID)));
-  if (dot(n, BL) < 0) n = mul(n, -1);
-  const up = unit(sub(BS, mul(n, dot(BS, n))));
-  const fwd = unit(sub(sub(AO_ASC_TOP, DTA_TOP), mul(up, dot(sub(AO_ASC_TOP, DTA_TOP), up))));
-  let mid = mad(mad(AO_ARCH_MID, up, BCV_UP), fwd, 0.8);
-  // over the arch it runs ALONG the suprasternal plane for BCV_RUN cm, rising
-  // gently toward the patient's left (the horizontal near-field tube of the
-  // suprasternal long-axis view, crossing in front of the head-vessel origins),
-  // then turns out of the plane toward the left sternoclavicular joint
-  let m2 = mad(mad(mid, fwd, -BCV_RUN), up, 0.25);
+  // head and neck branches (which bend out of the plane behind it), then runs
+  // out of the plane to the patient's left
+  const n = ARCH_N, up = ARCH_UP, fwd = ARCH_FWD;
+  let mid = mad(mad(AO_ARCH_MID, up, BCV_UP), fwd, BCV_FWD);
+  // over the arch it runs ALONG the suprasternal plane for BCV_RUN cm, level
+  // (the horizontal near-field tube of the suprasternal long-axis view, crossing
+  // in front of and above the head-vessel origins), then turns out of the plane
+  // toward the left sternoclavicular joint
+  let m2 = mad(mad(mid, fwd, -BCV_RUN), up, 0.05);
   let left = mad(mad(m2, n, 3.0), up, 0.4);
   // it meets the SVC top from above (the confluence with the right vein)
   const hi = mad(top, BS, 1.4);
+  const arts = ARCH_SEGS.slice(0, -ARCH_HEADS).concat(ARCH_BRANCH_SEGS.flat());
   const clear = () => {
     let g = 1e9;
-    for (const [p, q] of [[top, hi], [hi, mid]]) for (let t = 0; t <= 1.001; t += 0.1) {
+    for (const [p, q, rv] of [[top, hi, BCV_R], [hi, mid, BCV_R], [mid, m2, BCV_R], [m2, left, BCV_R * 0.9]]) for (let t = 0; t <= 1.001; t += 0.05) {
       const c = lerp3(p, q, t);
-      for (const [a, b, r] of ARCH_SEGS) g = Math.min(g, sdCapsule(c[0], c[1], c[2], a[0], a[1], a[2], b[0], b[1], b[2], r));
+      for (const [a, b, r] of arts) g = Math.min(g, sdCapsule(c[0], c[1], c[2], a[0], a[1], a[2], b[0], b[1], b[2], r) - rv);
     }
     return g;
   };
-  let it = 0;
-  // clear the head vessels by moving forward along the arch, but at most
-  // BCV_PUSH: further would carry the crossing out of the suprasternal sector
-  // (the vein then lies just in front of the brachiocephalic trunk's origin)
-  for (; it < BCV_PUSH * 10 && clear() < BCV_R + 0.08; it++) { mid = mad(mid, fwd, 0.1); m2 = mad(m2, fwd, 0.1); left = mad(left, fwd, 0.1); }
+  // keep BCV_GAP of tissue from the arch and every branch: rise first (at most
+  // BCV_LIFT), then move forward along the arch (at most BCV_PUSH: further
+  // would carry the crossing out of the suprasternal sector)
+  for (let it = 0; it < BCV_LIFT * 10 && clear() < BCV_GAP; it++) { mid = mad(mid, up, 0.1); m2 = mad(m2, up, 0.1); left = mad(left, up, 0.1); }
+  for (let it = 0; it < BCV_PUSH * 10 && clear() < BCV_GAP; it++) { mid = mad(mid, fwd, 0.1); m2 = mad(m2, fwd, 0.1); left = mad(left, fwd, 0.1); }
   return [{ a: top, b: hi, r: BCV_R }, { a: hi, b: mid, r: BCV_R }, { a: mid, b: m2, r: BCV_R }, { a: m2, b: left, r: BCV_R * 0.9 }];
 }
 function dBCV(x, y, z, A) {
@@ -549,6 +615,11 @@ function dBCV(x, y, z, A) {
 // The standard A4C is aimed A4C_TILT cm posterior (heart -z) of the crux, off
 // the LVOT and aortic root (views.js uses the same tilt).
 const A4C_TILT = 0.15;
+// ... its apical end is aimed A4C_APEX_FWD cm in front (heart +z) of the true apex,
+// and as the aortic root descends in systole the plane is tilted back by
+// A4C_ROOT_TRACK cm per cm of descent (views.js a4cProbe / a4cTrack explain why).
+// They are kept here because the moderator band is seated on that image plane.
+const A4C_APEX_FWD = 0.5, A4C_ROOT_TRACK = 0.25;
 const DIAPH_N = unit(add(BODY_AX.I, mul(BODY_AX.A, 0.0)));  // central tendon: near-horizontal
 // Diaphragm height along DIAPH_N: just below the heart's most inferior
 // epicardium (computed once from the ED geometry, so it follows the heart's
@@ -577,6 +648,27 @@ const GASTRIC = (() => {
   const n = unit([0.1, 0, 1]);
   return { n, p: mad([0, -3.6, 0], n, -4.6), t: 0.45 };
 })();
+// The rest of the stomach (review 13, TEE-4; body l / a / s, cm, as bodyAt): the
+// hiatus, where the oesophagus (views.js TEE_GEJ) meets the cardia at the
+// diaphragm, left of the midline in front of the descending aorta; the cardia, a
+// tube from just below it into the fundus; the body, from the fundus down and
+// forward along the greater curvature, then up into a rounded lumen (deep) on the
+// LVOT axis continued beyond the apex, its upper surface deep.t cm from the aortic
+// valve (~2.4 cm beyond the apical endocardium: the apical wall, the diaphragm and
+// the gastric wall between); the deep transgastric probe rests there, its beam up
+// the LV and LVOT to the valve. gap: the body lumen stays this far below the
+// lifted diaphragm sheet; k: blend radius; gas: depth of the fundal gas cap.
+const GASTRIC_BODY = (() => {
+  const ax = unit(sub(A0, LVOT0)), deepT = 11.4, deepR = 1.9;
+  const c = mad(A0, ax, -(deepT + deepR)), low = mad(A0, ax, -(deepT + deepR + 0.8));
+  const hiatus = bodyAt(1.4, -3.0, -7.85), F = bodyAt(4.6, -0.3, -8.6), B = bodyAt(6.6, 2.6, -8.1);
+  return {
+    hiatus, ax, deepT,
+    cardia: [mad(hiatus, BODY_AX.I, 0.35), bodyAt(3.2, -1.0, -8.4), 0.85, 1.1], fundus: bodyAt(3.6, -0.4, -7.5),
+    tube: [[F, B, 1.8, 1.6], [B, low, 1.6, 1.5]], low,
+    deep: { c, r: deepR }, k: 0.8, gap: 0.55, gas: 1.2,
+  };
+})();
 // How far the diaphragm rises to meet the sac (cm): it lies flat under the heart's
 // diaphragmatic surface and does not climb its sides, so the liver stays below the
 // RV and RA instead of riding up beside them into the parasternal far field.
@@ -589,7 +681,7 @@ export const LM = {
   LV: LVP, apex: [0, LVP.apexY, 0],
   LA_ROOF, RA_ROOF, A_LA, A_RA, LA_FLOOR0, RA_FLOOR0, LA_ES, RA_ES,
   IAS_P, IAS_N, IAS, AO_STJ, AO_ASC_TOP, AO_ARCH_MID, DTA_P, DTA_TOP, DTA_BOT, DTA_R, DTA_PW,
-  GASTRIC, DIAPH_N, A4C_TILT, ANT_HEART: _ANT0, A4C_Z: (x, y) => onA4C(x, y), MIDLINE, MAPSE_REF, TAPSE_REF, TV_SEPT_FRAC,
+  GASTRIC, GASTRIC_BODY, DIAPH_N, A4C_TILT, A4C_APEX_FWD, A4C_ROOT_TRACK, ANT_HEART: _ANT0, A4C_Z: (x, y) => onA4C(x, y), MIDLINE, MAPSE_REF, TAPSE_REF, TV_SEPT_FRAC,
 };
 
 // Coarse per-chamber sizes kept for the flow/measurement proxies in
@@ -615,8 +707,55 @@ function onA4C(x, y) {
   const { n, p } = A4C_N;
   return p[2] - (n[0] * (x - p[0]) + n[1] * (y - p[1])) / n[2];
 }
-// moderator band's free-wall insertion (anterior papillary muscle base)
+// The four-chamber IMAGE plane (the A4C view's own plane at end-diastole: the same
+// crux, the apical end A4C_APEX_FWD in front of the apex), as z(x, y). a4cViewDz
+// is how far along z the view's tracking has moved it at this instant: with the
+// apical window (apexShift, cm along y) and back with the root's descent (rootDy).
+const A4C_VIEW_N = (() => {
+  const ap = [0, LVP.apexY - LVP.wall * LVP.apexWallFrac, A4C_APEX_FWD];
+  const crux = add(mul(add(M0, T0), 0.5), [0, 0, -A4C_TILT]);
+  return { n: unit(cross(sub(crux, ap), sub(M0, T0))), p: ap };
+})();
+function onA4Cview(x, y) {
+  const { n, p } = A4C_VIEW_N;
+  return p[2] - (n[0] * (x - p[0]) + n[1] * (y - p[1])) / n[2];
+}
+const a4cViewDz = (apexShift, rootDy) => apexShift * A4C_VIEW_N.n[1] / A4C_VIEW_N.n[2] + A4C_ROOT_TRACK * rootDy;
+// moderator band's free-wall insertion (anterior papillary muscle base) and
+// septal end (on the septomarginal trabeculation), end-diastolic x/y; z on the
+// four-chamber plane. MOD_FW_K: the insertion's systolic apical excursion per cm
+// of TAPSE (anatomyParams).
 const MOD_FW = [-6.2, -4.75, onA4C(-6.2, -4.75)];
+const MOD_SEPT = [-2.9, -5.3];
+const MOD_FW_K = 0.4;
+// RV anterior papillary muscle (review 13, TTE-4 / ANA-9). It rises from the
+// anterior (sternal) wall of the apical RV toward the anterior tricuspid leaflet;
+// the moderator band meets it APM_BAND cm along the band from its septal end and
+// runs on to the parietal wall (Ho and Nihoyannopoulos, Heart 2006: the band
+// crosses "to the anterior papillary muscle and the parietal wall"). The muscle's
+// axis lies in the RV inflow plane, which crosses the band 0.66-0.81 cm from its
+// nominal septal end through the cycle (0.54-0.89 over the twelve cases), so that
+// view shows the muscle rising from the anterior wall with its chordae and the
+// band joining it; the junction is measured from the nominal end, so it stays in
+// that plane when the band is run on to a shifted septum. (The muscle used to
+// start at the band's free-wall end, 0.7-2.4 cm off that plane: only its tip was
+// cut, and the band's own section floated in the RV as a round 0.34-0.61 cm2
+// 'mass'. No RV inflow plane that spares the septum misses the band: rolls
+// 10-38 / tilts 2-22 / CS weights 0.4-0.8 all cross it, or cut 6-15 % of septum.)
+// APM_TIP: the chordae fan out this share of the way from the band to the point
+// under the anterior leaflet the old tip reached (a head ~0.75 cm long above the
+// band: at 0.4 its tip crossed the papillary short-axis plane at end-diastole in
+// PH, MS and tamponade, a free 0.16-0.18 cm2 dot in the RV); the root runs back
+// along the same line to the wall (seatRvPapillary). APM_R: radius at the root
+// and the tip.
+const APM_BAND = 0.72, APM_TIP = 0.22, APM_AIM = [-4.6, -2.5, 2.0], APM_R = [0.36, 0.18];
+// RV posterior (inferior) papillary muscle: a short, broad muscle standing on the
+// diaphragmatic wall near its septal junction, ~2 cm below the posterior annulus
+// and leaning toward the posteroseptal commissure. PPM_E: its base as a direction
+// on the RV body ellipsoid (it rides the wall); PPM_LEN: its length from the wall;
+// PPM_LEAN: share of the lean toward the commissure against the wall normal.
+const PPM_E = [-0.107, 0.089, -0.976], PPM_LEN = 1.15, PPM_LEAN = 0.4, PPM_R = [0.42, 0.24];
+const RV_WEB = 0.4;                                   // thickness of the band-to-muscle web (cm)
 // tricuspid annulus: in-plane direction from the septal toward the lateral (free-wall) rim
 const TV_LAT = (() => {
   const n0 = unit(sub(T0, [-2.3, CFG.rvBody.c[1] - CFG.rvBody.r[1] + 0.6, 1.9]));
@@ -780,6 +919,7 @@ const gradeKey = (path) => (path.grade === 'mild' || path.grade === 'moderate' ?
 // tamponade: inspiratory diastolic septal flattening (fraction of the LV radius;
 // 0.4: an end-diastolic PSAX eccentricity index ~1.14 in inspiration, ~0.97 in expiration)
 const TAMP_SEPT_BOW = 0.4;
+const PH_SEPT = [0.48, 0.12], PH_WIDEN = 0.04, PH_FWOUT = 0.11, PH_FWIN = 0.025;
 export function rightHeartLoad(path = {}) {
   const g = gradeKey(path);
   const msPH = path.mitralStenosis && g === 'severe';           // secondary (post-capillary) PH
@@ -799,11 +939,28 @@ export function rightHeartLoad(path = {}) {
   // LV in diastole and it swings back in systole and on expiration (the
   // inspiratory share of a breath: hemodynamics respPath, 'insp' or a 'mix' blend)
   const insp = path.tamponade ? (path.resp === 'insp' ? 1 : path.resp === 'mix' ? path.respW || 0 : 0) : 0;
-  const septum = path.rvpo ? (kR) => 0.34 + 0.22 * kR   // (review 12: 0.34 at ED — the RV drawn at its solved size is a little smaller than the old fixed 1.3x)
+  // pressure overload flattens the septum through the whole cycle (review 13,
+  // PAT-7): PH_SEPT[0] = 0.48 of the LV radius at end-diastole (it was 0.34: an
+  // end-diastolic eccentricity index of 1.14, below the volume-overload cases;
+  // Ryan 1985: 1.26 +/- 0.11) and 0.60 at end-systole (0.56: index ~1.45-1.5)
+  const septum = path.rvpo ? (kR) => PH_SEPT[0] + PH_SEPT[1] * kR
     : msPH ? (kR) => 0.06 + 0.12 * kR
     : vol ? (kR) => (path.asd ? 0.55 : 0.46) * vol * (1 - kR)   // (the ASD's larger diastolic RV load)
     : insp > 0 ? (kR) => TAMP_SEPT_BOW * insp * (1 - kR) : null;
-  return { rvC, rvL, septum, msPH, trVol };
+  // (widen: the D-shaped LV keeps its end-diastolic volume by bulging away from
+  // the septum - the share of the LV radius added at end-diastole, none at
+  // end-systole where the septal shift is unchanged)
+  // (fwOut: the RV takes the space the flattened septum hands over in diastole at
+  // its solved end-diastolic size - basal diameter 49 mm, dilated; pulling the
+  // free wall in at end-diastole to give that volume back made it 45 mm, a normal
+  // size in the report. The pressure-loaded free wall shortens less instead: at
+  // end-systole it stands out by this share of the transverse semi-axis, which
+  // holds the drawn area change and ejection fraction at the solved values)
+  // (fwIn: with the diastolic tricuspid-rim shaping of the circulation round the
+  // RV reached 193 mL at end-diastole, 6 % above its size before the septal
+  // change; the end-diastolic free wall stands in by this share of the transverse
+  // semi-axis, 188 mL, RVD1 still 49 mm; none at end-systole)
+  return { rvC, rvL, septum, msPH, trVol, widen: path.rvpo ? PH_WIDEN : 0, fwOut: path.rvpo ? PH_FWOUT : 0, fwIn: path.rvpo ? PH_FWIN : 0 };
 }
 // Anterior systolic swing of the aortic root above its annulus (cm): gain x the LA reservoir filling
 // (0 at its minimum, 1 at its maximum, from the atrial curve) x the reservoir
@@ -811,7 +968,15 @@ export function rightHeartLoad(path = {}) {
 // systolic descent of the root, the PLAX M-mode root excursion is ~1 cm normally
 // and under 0.6 cm in DCM or MS. (gain: the swing at the sino-tubular junction)
 const ROOT_SWING = { gain: 0.5 };
-const SINUS_SHEAR = 0.6;    // the root shears over its first 0.6 cm above the annulus
+const SINUS_SHEAR = 0.45;   // the sinuses shear over the first 0.45 cm above the annulus
+// (review 13, ANA-3: the cusp hinge ring itself stays on the fibrous skeleton. The
+// shear starts SINUS_SHEAR0 above the hinge plane, and the sinuses flare only above
+// SINUS_FLARE.h0, at no more than SINUS_FLARE.k cm of radius per cm of height: at
+// the hinge plane the lumen is the annulus at every phase. The sinus spheres
+// reached 0.18 cm below the hinge plane and, slid forward by the whole swing,
+// 0.4 cm beyond the right coronary hinge at end-systole.)
+const SINUS_SHEAR0 = 0.05;
+const SINUS_FLARE = { h0: 0.05, k: 1.5, tol: 0.02 };   // (tol: the lumen at the hinge plane is never inside the hinge ring)
 export function aorticRootSwing(phase, amp = null, tm = null) {
   const lo = atrialFill(0, amp, tm), f = atrialFill(phase, amp, tm);
   const fill = A_PEAK - lo > 1e-6 ? Math.max(0, Math.min(1, (f - lo) / (A_PEAK - lo))) : 0;
@@ -824,51 +989,62 @@ const PM_ROOT = { ang: -2.7, up: 0.3, rb: 0.6, rt: 0.4 };
 // LV papillary muscles (end-diastole). Each runs from its base, buried in the
 // trabeculated wall at the apical-mid junction, to a free head ~2 cm below its
 // commissure: [base, tip] radial distance from the LV long axis (cm) and angle
-// (rad, as papAt), base radius rb and head radius rt (cm). Above the base the
-// muscle stands free in the cavity, ~1-1.4 cm across with a 2-5 mm blood gap
-// from the free wall: the landmark of the mid-papillary short axis (TTE PSAX,
-// TEE TG mid SAX). The anterolateral muscle rises from ~3 o'clock in PSAX and
-// leans forward so its head lies under its commissure; the posteromedial one
-// rises from ~7.4 o'clock and leans toward the inferior wall, its head clear of
-// the (posteriorly tilted) A4C plane, which shows the anterolateral muscle
-// alongside the lateral wall rather than an island in the mid cavity. The heads
-// move in with the wall in systole by tipK of the short-axis shortening (they
-// hang on the chordae under the commissures, which move in less than the wall).
-// Broad bases (review 12): the lower 40-45 % of each muscle is filleted into the
-// endocardium (fillet: blend width, cm; filTop: share of the base-to-head
-// height up to which it is full, fading over filFade), so oblique long-axis cuts (A4C, A2C, ME commissural)
-// show the base rising from the wall with no blood crevice beside it. Above
-// that the body stands free: at the mid-papillary short axis (TG mid SAX, ~0.57
-// of the height) the muscle keeps its 2-5 mm cleft from the wall, so a higher
-// fillet or a smaller inward lean closes that cleft (see the audit's TGSAX rows).
-// Anterolateral muscle (review 12 repair): its head sits under the anterolateral
-// commissure (~2.6 o'clock, 1.4 cm off the axis; the head is also shifted by
-// 0.3 x M0, so the nominal 0.45 rad lands at ~0.2 rad) and the body leans in by
-// only ~0.3 cm from a base at ~3.1 o'clock, 1.7 cm out (it ran from 2.1 to
-// 0.97 cm). The A4C plane passes through the base and, tilting posteriorly
-// toward the base of the heart, runs behind the muscle above it, so it cuts only
-// the filleted lower part (free body >= 0.12 cm clear of the plane): the A4C
-// shows a broad mound on the apical lateral wall instead of a finger with a
-// wedge of blood lateral to it. Each muscle keeps its own fillet height (filTop).
-// The posteromedial muscle is unchanged: the ME commissural planes (this one
-// and the ME4C + 60 deg rebuild) run within 0.6 cm of its axis along its whole
-// length, so the mid-body gap the TG mid SAX needs shows there as a channel;
-// moving the muscle trades that channel for a head island, closes the TG mid
-// SAX gap, shifts its 7 o'clock PSAX section (read by the TR eccentricity
-// index) or leaves the PSAX clock range (see the audit's papillary rows).
+// (rad, as papAt), base radius rb and head radius rt (cm). The anterolateral
+// muscle rises from ~3.5 o'clock in PSAX and leans forward so its head lies
+// under its commissure; the posteromedial one rises from ~7.4 o'clock with its
+// head against the inferior wall, clear of the (posteriorly tilted) ME4C and
+// A4C planes, which show the anterolateral muscle alongside the lateral wall
+// rather than an island in the mid cavity. The heads move in with the wall in
+// systole by tipK of the short-axis shortening (they hang on the chordae under
+// the commissures, which move in less than the wall).
+// Broad bases: the lower 45 % of each muscle is filleted into the endocardium
+// (fillet: blend width, cm; filTop: share of the base-to-head height up to
+// which it is full, fading over filFade), and the web (below) carries the
+// fillet up to 0.8-0.9 of the height on one wall-facing sector, so long-axis
+// cuts (A4C, A2C, ME2C, ME commissural) show the body rising from the wall with
+// a short free head, while the mid-papillary short axis (TG mid SAX, ~0.57 of
+// the height; TTE PSAX ~0.7) shows a partial cleft on the other flank.
 // In systole the thickening bodies abut the wall: the fillet rises by filSys of
-// the height at full contraction (the TG mid SAX gap is an end-diastolic
-// landmark), so no systolic plane shows a cleft beside a muscle.
-// (The anterolateral head stands at 0.55 rad, ~1.4 mm further round the wall than
-// the 0.45 rad of the first placement: the two heads, at end-diastole and
-// end-systole, then lie within 0.38 cm of one transgastric two-chamber plane that
-// also holds the mitral valve in the sector (0.41 cm at 0.45 rad). At 0.6 rad the
-// body closes the TG mid SAX gap between the muscle and the wall.)
+// the height at full contraction (the cleft is an end-diastolic landmark), so
+// no systolic plane shows a cleft beside a muscle.
+// (The anterolateral head stands at 0.55 rad: the two heads, at end-diastole
+// and end-systole, then lie within 0.4 cm of one transgastric two-chamber
+// plane that also holds the mitral valve in the sector.)
+// Review 13 (ANA-2, TEE-5, TTE-2): short free heads on wall-attached bodies.
+// Each muscle also has a WEB: on a sector of its wall-facing side (web.off: the
+// sector centre, degrees from the radial direction of the muscle's midpoint,
+// + = counter-clockwise seen from the base; web.half: half-width, degrees,
+// widening from half[0] to half[1] between webT[0] and webT[1] of the height)
+// the fillet rises to web.top of the height, so the body is joined to the wall
+// by a broad trabeculated web there and stands free only on the remaining
+// flank, the partial cleft of the mid-papillary short axis. The posteromedial
+// head moved out toward the inferior wall (1.15 -> 1.67 cm off the axis, at
+// -1.75 rad), 0.8-0.9 cm clear of the ME4C plane; the anterolateral base moved
+// out and round (1.7 cm at -0.05 rad -> 1.8 cm at -0.25 rad) with a slimmer base
+// (rb 0.66) so its ES / ED area in the papillary PSAX stays >= 1. Sweep (scratch
+// script, normal case; ED unless stated; '->' = before -> after):
+//   ME4C PM section with blood on both sides within 0.8 cm, 7 phases  0.41-1.69 -> <= 0.15 cm2
+//   ME4C PM head off the plane ED / ES                                0.38 / 0.36 -> 0.89 / 0.81 cm
+//   ME2C free myocardial island                                       1.20 -> 0 cm2
+//   MECOMM double barrel / lower-70 % cleft, 6 phases 0.65-0.2        0.55-1.00 / 0.25-0.55 -> 0 / 0 cm
+//   A2C lower-70 % cleft; free length AL / PM                         0.35; 2.04 / 2.21 -> 0; 0.82 / 0.94 cm
+//   TG mid SAX cleft share / widest (AL, PM)                          ringed (100 %) -> 19 % / 0.25, 18 % / 0.23 cm
+//   PSAX ED sections ringed by blood; wall contact AL / PM            2 -> 0; 0 / 0 -> 21 / 35 % of the perimeter
+//   PSAX AL area ES / ED                                              1.26 -> 1.02
+//   unturned ME4C + 45..60 deg: trident / double barrel / LV pool     1.0-1.5 / 1.5-2.05 / 0.92 -> 0.25-0.45 / 0.35-1.0 / 0.85-0.93
+// Trade-offs: a wider or higher anterolateral web (or a wider fillet that
+// fills its 0.4-0.75 cm flank gap) closes the + 55-60 deg channel but raises the
+// ED PSAX area (ES / ED < 1) and closes the TG mid SAX cleft; a posteromedial
+// head at 1.7 cm touches the inferior wall (free length = head radius), at
+// 1.65 cm the ME2C cuts it as an island unless the web covers the plane's
+// side (-50 deg) above 0.6 of the height, which in turn closes the TG mid SAX
+// cleft unless the web is narrower below webT[0].
 const PAP = {
-  alpm: { r: [1.7, 1.4], ang: [-0.05, 0.55], rt: 0.5, filTop: 0.45 },
-  pmpm: { r: [1.95, 1.15], ang: [-2.3, -1.8], rt: 0.46, filTop: 0.4 },
+  alpm: { r: [1.8, 1.55], ang: [-0.25, 0.55], rt: 0.5, rb: 0.66, filTop: 0.45, web: { top: 0.9, half: [31, 31], off: 34 } },
+  pmpm: { r: [1.85, 1.67], ang: [-2.3, -1.75], rt: 0.46, filTop: 0.45, web: { top: 0.82, half: [35, 55], off: -10 } },
   rb: 0.72, tipK: 0.5,
   fillet: 0.8, filTop: 0.4, filFade: 0.08, filSys: 0.4,
+  webT: [0.6, 0.72], webEdge: 0.35,
 };
 export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   // Remodelling: when coupled to the circulation the LV size follows the modelled
@@ -931,7 +1107,8 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   const rootSwing = mul(AO_LA_DIR, -aorticRootSwing(phase, mech && mech.laAmp));
   // the LVOT's lower end is part of the contracting LV body, so its offset from
   // the long axis follows the short-axis scaling (the basal septum moves in)
-  const LVOTlive = [LVOT0[0] * sS, axialMap(LVOT0[1]), LVOT0[2] * sS];
+  const lvotIn = sS * Math.min(1, lvScale);              // (an under-filled LV: the septum comes in under the root)
+  const LVOTlive = [LVOT0[0] * lvotIn, axialMap(LVOT0[1]), LVOT0[2] * lvotIn];
 
   // RV: apex-anchored too. The tricuspid annulus HINGES rather than translating:
   // its lateral rim descends toward the RV apex by TAPSE (~2.4 cm) while the
@@ -949,12 +1126,17 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   const rvC = mech && mech.rvC != null ? mech.rvC : RH.rvC;
   const rvL = mech && mech.rvL != null ? mech.rvL : RH.rvL;
   const rvS = 1 - kR * 0.34 * rvC;                         // RV short-axis shortening (FAC ~45-50 % normal)
-  const tapse = TAPSE_REF * kR * rvL;
+  // (the longitudinal share: mech.kRVlong, the RV's own diastolic recoil from
+  // tricuspid opening, review 13 MOT-1; kR until then)
+  const kRl = mech && mech.kRVlong != null ? mech.kRVlong : kR;
+  const tapse = TAPSE_REF * kRl * rvL;
   const septFlat = RH.septum ? RH.septum(kR) : 0;          // phase-dependent septal flattening
+  const septHold = lvScale > 1 ? SEPT_HOLD : 0;                    // a remodelled, dilated LV: its inlet septum stays on the skeleton (lvGrow)
+  if (RH.widen) lvScale *= 1 + RH.widen * (1 - kR);        // (the flattened LV bulges away from the septum in diastole)
   // tricuspid rims: septal on the fibrous skeleton (the septal mitral hinge's
   // descent, LV clock); lateral = septal + the free wall's own shortening (RV clock)
   const tvSep = -TV_SEPT_W * dM;
-  const tvLatDrop = tvSep + TV_FW * kR * rvL;
+  const tvLatDrop = tvSep + TV_FW * kRl * rvL;
   const tvDrop = 0.5 * (tvSep + tvLatDrop);                // annulus-centre (and RA floor) descent
   const Tlive = [T0[0], T0[1] - tvDrop, T0[2]];
   // The infundibulum and the pulmonary valve ride with the aortic root: they
@@ -976,7 +1158,7 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   const rvW = rvpoScale * (1 + (lvScale - 1) * 0.35);
   const rv = {
     c: [rvB.c[0] - (rvpoScale - 1) * 1.2 + rvDir[0] * push, rvApexY + rvCreep + rvRy, rvB.c[2] + (rvpoScale - 1) * 0.6 + rvDir[2] * push],
-    r: [rvB.r[0] * rvS * rvW, rvRy, rvB.r[2] * rvS * rvW],
+    r: [rvB.r[0] * rvS * rvW * (1 + RH.fwOut * kR) * (1 - RH.fwIn * (1 - kR)), rvRy, rvB.r[2] * rvS * rvW],
   };
   // annulus normal, facing the RA, tilted by the lateral-minus-septal excursion
   const tvN = unit(mad(unit(sub(Tlive, [-2.3, rvApexY + 0.6, 1.9])), TV_LAT, (tvLatDrop - tvSep) / (2 * TV_R)));
@@ -1041,9 +1223,30 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
     // the tip descends with the annular sector above it (mvWeight at its angle)
     const tx = ct * rt + M0[0] * 0.3 - M0[0], tz = st * rt + M0[2] * 0.3 - M0[2];
     const w = mvWeight((tx * MV_AP[0] + tz * MV_AP[2]) / Math.hypot(tx, tz));
+    // Radial positions in a remodelled cavity. An under-filled LV scales them with
+    // the cavity. A DILATED one carries the muscles out with its wall (review 13
+    // repair, TTE-2): the wall moves out by its own radius times the remodelling
+    // scale there, and each muscle with it, PAP_FOLLOW of the way from 'axis radius
+    // scaled' (0) through 'distance from the endocardium as in the normal heart'
+    // (1); at 1.4 the cleft is 0.4 of the dilatation narrower than normal (DCM 12 %).
+    // Scaling the axis radius alone left a cleft 0.2-0.35 cm wider than the fillet
+    // and the web bridge, and the muscle is 25 % longer in DCM, so the short-axis
+    // planes cut it at 0.84-0.88 of its height (0.7 in the normal heart): both
+    // muscles were free balls in the PSAX and TG mid SAX of DCM, the anterolateral
+    // one in MR and VSD. PSAX wall contact at ED (share of the section's perimeter,
+    // anterolateral / posteromedial): DCM 23 / 31 % (0 / 0), MR 25 / 35 (0 / 15),
+    // VSD 23 / 35 (0 / 30); at PAP_FOLLOW 1.0: 0 / 15, 0 / 23, 0 / 33; at 1.2:
+    // 22 / 22, 19 / 28, 19 / 34.
+    let ra = rb * sS * lvScale, rtip = rt * sT * lvScale;
+    if (lvScale > 1) {
+      const Rn = (sp) => LVP.b * Math.sqrt(Math.max(0, 1 - ((sp - LVP.sEq) / LVP.sEq) ** 2));
+      const sA = papY0 - (lvLong - 1) * 1.5 - LVP.apexY, sB = papY1 - LVP.apexY, G = { lvScale };
+      ra += PAP_FOLLOW * (Rn(sA) * (lvGrow(G, sA) - 1) * sS - rb * sS * (lvScale - 1));
+      rtip += PAP_FOLLOW * (Rn(sB) * (lvGrow(G, sB) - 1) * sS - rt * sT * (lvScale - 1));
+    }
     return {
-      a: [c * (rb * sS * lvScale + out), axialMap(papY0 - (lvLong - 1) * 1.5), s * (rb * sS * lvScale + out)],
-      b: [ct * rt * sT * lvScale + M0[0] * 0.3, apexY + (papY1 - LVP.apexY) * lvLong + w * dM, st * rt * sT * lvScale + M0[2] * 0.3],
+      a: [c * (ra + out), axialMap(papY0 - (lvLong - 1) * 1.5), s * (ra + out)],
+      b: [ct * rtip + M0[0] * 0.3, apexY + (papY1 - LVP.apexY) * lvLong + w * dM, st * rtip + M0[2] * 0.3],
       drop: w * dM,                                         // the head's systolic descent (<= 0)
     };
   };
@@ -1051,6 +1254,11 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   // and of the septal-lateral PSAX diameter, which the eccentricity index uses)
   const papOf = (m) => papAt(m.ang[0], m.r[0], m.r[1], m.ang[1]);
   const alpm = papOf(PAP.alpm), pmpm = papOf(PAP.pmpm);
+  // web sector of each muscle (see PAP): centre direction in the short-axis plane
+  const webOf = (m, q) => {
+    const th = Math.atan2(q.a[2] + q.b[2], q.a[0] + q.b[0]) + m.web.off * Math.PI / 180;
+    return { top: m.web.top + papSys, half: m.web.half.map((h) => h * Math.PI / 180), u: [Math.cos(th), Math.sin(th)] };
+  };
   // The posteromedial base is broad (often several roots): a second, septal root
   // (PM_ROOT: angle, share of the muscle's height, radii) runs into the inferoseptal
   // wall, filling the trabeculated recess there that the RV inflow plane, passing
@@ -1061,7 +1269,7 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   const lvLive = {
       c: [0, apexY + LVP.len * lvLong * lsy * 0.5, 0],
       ax: 0, az: 0, apexY,
-      sR: sS * lvScale, sL: sL * lvLong, sS, lvScale,
+      sR: sS * lvScale, sL: sL * lvLong, sS, lvScale, septHold,
       radBoost: RAD_BOOST * Math.max(0, 1 - sS),          // regional (inferolateral) radial emphasis
       sRDia: lvScale, sLDia: lvLong,
       wall: lvWall,
@@ -1149,8 +1357,27 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
         collapse: ivcS.collapse },
     };
   })();
-  // the band's free-wall end moves in with the RV free wall (short-axis shortening)
-  const modFW = [rvB.c[0] + (MOD_FW[0] - rvB.c[0]) * rvS, MOD_FW[1] + tapse * 0.4, MOD_FW[2]];
+  // The band's free-wall end rides on the shortening free wall: it moves in with
+  // the short-axis shortening (rvS) and toward the apex with the free wall's
+  // longitudinal shortening, by MOD_FW_K of TAPSE (less than the annulus, which
+  // descends by the full TAPSE), so it stays at about half the annulus-to-apex
+  // height and the band keeps crossing the apical third from the septum to the
+  // free wall at every phase. (Moving it toward the BASE in systole laid the band
+  // along the free wall at end-systole and split the RV into two channels.)
+  // Both ends are seated on the four-chamber IMAGE plane at their live x/y, where
+  // the A4C view holds it at this instant (its apical end in front of the apex, and
+  // its tracking of the apical window and the root): on the anatomical plane the
+  // band lay 0.2-0.3 cm behind the image at end-diastole, a thin trace that broke
+  // up - leaving the anterior papillary muscle's section free - in the cases whose
+  // window or root sits elsewhere (pulmonary hypertension, tamponade).
+  const modDz = a4cViewDz(apexY - LVP.apexY, Alive[1] - A0[1]);
+  const modX = rvB.c[0] + (MOD_FW[0] - rvB.c[0]) * rvS, modY = MOD_FW[1] - tapse * MOD_FW_K;
+  const modFW = [modX, modY, onA4Cview(modX, modY) + modDz];
+  const modSep = [MOD_SEPT[0], axialMap(MOD_SEPT[1]), onA4Cview(MOD_SEPT[0], axialMap(MOD_SEPT[1])) + modDz];
+  // anterior papillary muscle: through the band APM_BAND cm from its septal end,
+  // toward the point under the anterior leaflet (its root is seated on the wall below)
+  const apmJ = lerp3(modSep, modFW, APM_BAND / Math.hypot(modFW[0] - modSep[0], modFW[1] - modSep[1], modFW[2] - modSep[2]));
+  const apmTip = lerp3(apmJ, [APM_AIM[0], APM_AIM[1] - tapse * 0.6, APM_AIM[2]], APM_TIP);
   const params = {
     k, kick, contract, phase,
     lv: lvLive,
@@ -1176,7 +1403,7 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
     // junction, ascending aorta, arch and descending thoracic aorta (one vessel).
     ao: aoLive,
     // epicardial coronary arteries in their grooves (LM, LAD, LCx, RCA, PDA)
-    cor: buildCoronaries(lvLive, aoLive, Tlive, tvN),
+    cor: null,                             // (built below, against the assembled chambers)
     pa: {
       pv: PVlive,
       main: { a: mad(PVlive, U_PA, -0.1), b: PA_BIF, r1: 1.1 * (1 + (path.rvpo ? 0.35 : 0)), r2: 1.05 * (1 + (path.rvpo ? 0.35 : 0)) },
@@ -1187,17 +1414,18 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
       mitral: { c: Mlive }, aortic: { c: Alive }, tricuspid: { c: Tlive, n: tvN, lat: tvLat }, pulmonic: { c: PVlive },
     },
     pap: [
-      { a: alpm.a, b: alpm.b, r: 0.5, rb: PAP.rb * papBase, rt: PAP.alpm.rt * papThick, drop: alpm.drop, filTop: PAP.alpm.filTop + papSys },
-      { a: pmpm.a, b: pmpm.b, r: 0.5, rb: PAP.rb * papBase, rt: PAP.pmpm.rt * papThick, root: pmRoot, drop: pmpm.drop, filTop: PAP.pmpm.filTop + papSys },
+      { a: alpm.a, b: alpm.b, r: 0.5, rb: (PAP.alpm.rb ?? PAP.rb) * papBase, rt: PAP.alpm.rt * papThick, drop: alpm.drop, filTop: PAP.alpm.filTop + papSys, web: webOf(PAP.alpm, alpm) },
+      { a: pmpm.a, b: pmpm.b, r: 0.5, rb: PAP.rb * papBase, rt: PAP.pmpm.rt * papThick, root: pmRoot, drop: pmpm.drop, filTop: PAP.pmpm.filTop + papSys, web: webOf(PAP.pmpm, pmpm) },
     ],
     // moderator band: crosses the lower third of the RV from the septum to the
     // base of the anterior papillary muscle on the free wall.
     // It lies in the four-chamber plane (the A4C / subcostal landmark for the
     // morphological RV and a classic pseudo-mass), so z is taken on that plane.
-    mod: { a: [-2.9, axialMap(-5.3), onA4C(-2.9, -5.3)], b: modFW, r: 0.3 },
-    // RV anterior papillary muscle — continuous with the moderator band, rising
-    // toward the tricuspid, whose anterior-leaflet chordae it anchors.
-    rvPap: { a: modFW, b: [-4.3, -2.7 - tapse * 0.6, 1.2], r: 0.33 },
+    mod: { a: modSep, b: modFW, r: 0.3 },
+    // RV anterior papillary muscle: from the anterior wall (a, set by
+    // seatRvPapillary) through the moderator band (j) toward the tricuspid, whose
+    // anterior-leaflet chordae it anchors (b). r / rt: radius at the root and tip.
+    rvPap: { a: apmJ, j: apmJ, b: apmTip, r: APM_R[0], rt: APM_R[1] },
     axial: { apexY, lsy: lsy * lvLong },
     trab: !path.noTrab,
   };
@@ -1206,7 +1434,66 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   params.eustachian = params.eustachianRim[EUST_RIM.n >> 1];
   params.crista = buildCrista(params);
   seatRidge(params);
+  seatRvPapillary(params);
+  params.cor = buildCoronaries(lvLive, aoLive, Tlive, tvN, params);
   return params;
+}
+// Seats the moderator band and the RV papillary muscles on the live walls, so
+// that no standard plane cuts one of them as a section floating in the cavity
+// (review 13 repair: with a shifted septum or a dilated RV the band's ends stood
+// 0.3-0.9 cm clear of the walls, and the anterior muscle's root was a free column).
+// The band: each end runs on along the band's own line, in the four-chamber image
+// plane, until it is MOD_BURY cm inside the wall. The anterior muscle's root runs
+// back from the band along the muscle's own axis to the anterior wall, 0.15 cm
+// into it (1.9 cm at end-diastole, 0.8 cm at end-systole, when the apical cavity
+// below the band is nearly obliterated); a muscular web (rvWeb, drawn by dMod)
+// fills the angle between that root and the band's septal part out to the wall:
+// the body of the septomarginal trabeculation, from which the band and the muscle
+// arise. The posterior muscle lies on the diaphragmatic wall and leans toward the
+// posteroseptal commissure; its tip's axis stays within PPM_PROUD cm of the wall.
+const MOD_BURY = 0.1, PPM_PROUD = 0.2, PPM_FILLET = 0.25;
+function seatRvPapillary(A) {
+  const m = A.mod;
+  const seat = (e, o) => {
+    if (dRVlumen(e[0], e[1], e[2], A) >= MOD_BURY) return e;
+    const u = unit(sub(e, o)), at = (t) => dRVlumen(e[0] + u[0] * t, e[1] + u[1] * t, e[2] + u[2] * t, A);
+    let t0 = 0, t1 = 0.1;
+    for (; t1 < 3.5 && at(t1) < MOD_BURY; t1 += 0.1) t0 = t1;
+    for (let k = 0; k < 6; k++) { const t = 0.5 * (t0 + t1); if (at(t) < MOD_BURY) t0 = t; else t1 = t; }
+    return add(e, mul(u, t1));
+  };
+  const ma = seat(m.a, m.b), mb = seat(m.b, m.a);
+  m.a = ma; m.b = mb;
+  const p = A.rvPap, u = unit(sub(p.j, p.b));
+  let s = 0.3;
+  for (; s < 3.2; s += 0.08) if (dRVlumen(p.j[0] + u[0] * s, p.j[1] + u[1] * s, p.j[2] + u[2] * s, A) > 0.15) break;
+  p.a = add(p.j, mul(u, s));
+  {
+    const ws = sub(m.a, p.j), wr = sub(p.a, p.j), ls = Math.hypot(ws[0], ws[1], ws[2]), lr = Math.hypot(wr[0], wr[1], wr[2]);
+    const es = mul(ws, 1 / ls), er = mul(wr, 1 / lr), c = dot(es, er);
+    A.rvWeb = { j: p.j, s: es, r: er, n: unit(cross(es, er)), c, k: 1 / (1 - c * c), sin: Math.sqrt(1 - c * c), lim: Math.max(ls, lr) + 0.25 };
+  }
+  const rv = A.rv, T = A.valves.tricuspid;
+  const nIn = unit([-PPM_E[0] / rv.r[0], -PPM_E[1] / rv.r[1], -PPM_E[2] / rv.r[2]]);          // inward wall normal
+  let b0 = [rv.c[0] + 0.75 * rv.r[0] * PPM_E[0], rv.c[1] + 0.75 * rv.r[1] * PPM_E[1], rv.c[2] + 0.75 * rv.r[2] * PPM_E[2]];
+  for (let k = 0; k < 40 && dRVlumen(b0[0], b0[1], b0[2], A) < 0.15; k++) b0 = add(b0, mul(nIn, -0.06));
+  // posteroseptal commissure: the annular point on the diaphragmatic (-z) side
+  const com = add(T.c, mul(unit([T.n[0] * T.n[2], T.n[1] * T.n[2], T.n[2] * T.n[2] - 1]), TV_R));
+  const ax = unit(add(mul(nIn, 1 - PPM_LEAN), mul(unit(sub(com, b0)), PPM_LEAN)));
+  // (in a dilated RV the commissure lies further in: the tip is brought back to the
+  // wall, so the muscle stays a ridge on it rather than a post in the cavity)
+  let tip = add(b0, mul(ax, PPM_LEN + 0.15));
+  for (let k = 0; k < 4; k++) {
+    const d = dRVlumen(tip[0], tip[1], tip[2], A);
+    if (d >= -PPM_PROUD) break;
+    const e = 0.03, g = [dRVlumen(tip[0] + e, tip[1], tip[2], A) - dRVlumen(tip[0] - e, tip[1], tip[2], A),
+      dRVlumen(tip[0], tip[1] + e, tip[2], A) - dRVlumen(tip[0], tip[1] - e, tip[2], A),
+      dRVlumen(tip[0], tip[1], tip[2] + e, A) - dRVlumen(tip[0], tip[1], tip[2] - e, A)];
+    const gl = Math.hypot(g[0], g[1], g[2]);
+    if (gl < 1e-6) break;
+    tip = add(tip, mul(g, (-PPM_PROUD - d) / gl));
+  }
+  A.rvPapP = { a: b0, b: tip, r: PPM_R[0], rt: PPM_R[1] };
 }
 
 // Left atrial appendage: an oval ostium on the anterolateral LA opening into a
@@ -1222,25 +1509,31 @@ function laaSegs(la) {
   // carried 0.4 cm across it by the filling LA wall at end-systole.)
   const u = unit(add(add(mul(la.e1, 0.55), mul(la.e2, 0.75)), mul(la.a, -0.45)));
   const w = laWall(la, laIn(la), u);
-  // The neck (1.3 cm, narrowing to 1.35 cm) leaves the LA body square to its
-  // anterior wall, so the appendage stands off the body (its own wall between
-  // them); the body (1.4 cm long, ~1.5 cm wide) and the tapering tip then turn
-  // forward and down along the left AV groove, under the LV base and 0.3 cm or
-  // more clear of the pulmonary trunk: a tubular, finger-like pouch ~3.8 cm long
-  // at the screen-right of the LA, beside the anterior mitral annulus, in the
-  // TTE A2C and the ME2C. (The tip runs forward more than down: it ends at the
-  // AV-groove level, above the mitral leaflets, so the PSAX mitral-level plane
-  // stays clear of it.)
+  // The neck leaves the LA body square to its anterior wall, so the appendage
+  // stands off the body (its own wall between them); the body and the hooked,
+  // tapering tip then turn forward and down along the left AV groove, under the LV
+  // base and 0.3 cm or more clear of the pulmonary trunk: a trabeculated pouch
+  // ~4 cm long at the screen-right of the LA, beside the anterior mitral annulus,
+  // in the TTE A2C and the ME2C.
   const o = mad(w, u, -0.1);
-  const p1 = mad(o, [0.3445, 0, 0.9388], 1.3);
-  const p2 = mad(p1, [0.3424, -0.6971, 0.63], 1.4);
-  const p3 = mad(p2, [0.2403, -0.7413, 0.6267], 1.1);
+  // Review 13 (ANA-4): a narrow junction (r 0.62 at 0.75 cm from the ostium,
+  // which itself keeps its 1.6 cm mouth), a broader trabeculated body (r ~0.9 over
+  // 1.4 cm) and a hooked tip bending LAA_HOOK deg down (toward the apex) and
+  // forward along the AV groove, tapering to r LAA_TIP over its last ~0.7 cm.
+  const d0 = [0.3445, 0, 0.9388], d1 = [0.3424, -0.6971, 0.63];
+  const q1 = mad(o, d0, 0.75), q2 = mad(o, d0, 1.3), q3 = mad(q2, d1, 1.4);
+  const hv = add([0, -1, 0], BODY_AX.A), hp = unit(mad(hv, d1, -dot(hv, d1)));
+  const bend = (a) => unit(add(mul(d1, Math.cos(a * Math.PI / 180)), mul(hp, Math.sin(a * Math.PI / 180))));
+  const q4 = mad(q3, bend(LAA_HOOK * 0.5), 0.6), q5 = mad(q4, bend(LAA_HOOK), 0.7);
   return [
-    { a: o, b: p1, r1: 0.8, r2: 0.67, w },
-    { a: p1, b: p2, r1: 0.67, r2: 0.78 },
-    { a: p2, b: p3, r1: 0.78, r2: 0.49 },
+    { a: o, b: q1, r1: 0.8, r2: 0.55, w },
+    { a: q1, b: q2, r1: 0.55, r2: 0.85 },
+    { a: q2, b: q3, r1: 0.85, r2: 0.7 },
+    { a: q3, b: q4, r1: 0.7, r2: 0.42 },
+    { a: q4, b: q5, r1: 0.42, r2: LAA_TIP },
   ];
 }
+const LAA_HOOK = 50, LAA_TIP = 0.08;                // deg, cm
 // Right atrial appendage: BROAD-BASED and triangular, wide-mouthed — the key
 // discriminator from the narrow-necked LAA — lying anterior over the aortic root.
 // (RAA2: the second lobe's base `down` cm below the SVC orifice along the SVC
@@ -1529,12 +1822,17 @@ function buildAorta(A, path, swing = null) {
   // (swing: the systolic anterior displacement of the sinuses and the STJ; the
   // annulus stays on the fibrous skeleton, so the root shears just above it)
   const stj = swing ? add(mad(A, U_AO, 2.1), swing) : mad(A, U_AO, 2.1);
-  const sw = (h) => (swing ? mul(swing, Math.min(1, h / SINUS_SHEAR)) : [0, 0, 0]);
+  // (the sinuses are held in the root's own unswung frame: dAOroot shears the
+  // point back, between SINUS_SHEAR0 and SINUS_SHEAR above the hinge plane, so the
+  // hinge ring stays put and the sinuses above move with the STJ; the root cone
+  // leans from the fixed annulus to the swung STJ)
+  const swLen = swing ? Math.hypot(swing[0], swing[1], swing[2]) : 0;
   return {
     valve: A,
-    sinus: cuspDirs.map((d) => add(mad(mad(A, U_AO, sinusH), d, sinusOff), sw(sinusH))),
+    swing: swLen > 1e-6 ? swing : null, swingLen: swLen,
+    sinus: cuspDirs.map((d) => mad(mad(A, U_AO, sinusH), d, sinusOff)),
     sinusR: sinusR * dil, sinusOff, sinusH,
-    root: { a: mad(A, U_AO, -0.05), b: stj, r1: AO.annR, r2: AO.stjR * dil },
+    root: { a: A, b: stj, r1: AO.annR, r2: AO.stjR * dil },
     // the sino-tubular ridge: a ring round the root axis at the STJ (moving with it)
     ridge: { c: stj, R: (STJ_RIDGE.inR + STJ_RIDGE.r) * dil, r: STJ_RIDGE.r * dil },
     asc: { a: stj, b: AO_ASC_TOP, r1: AO.stjR * dil, r2: AO.ascR * dil },
@@ -1555,7 +1853,7 @@ function buildAorta(A, path, swing = null) {
       const r = (k) => (AO.stjR + (AO.ascR - AO.stjR) * k / n) * dil * post(k);
       return P.slice(1).map((b, i) => ({ a: P[i], b, r1: r(i), r2: r(i + 1) }));
     })(),
-    arch: ARCH_SEGS,
+    arch: ARCH_SEGS, archBranch: ARCH_BRANCH_SEGS.flat(),
     dta: { a: DTA_P, b: DTA_BOT, r: DTA_R, top: DTA_TOP, mid: DTA_MID },
     wall: 0.2,
   };
@@ -1570,8 +1868,7 @@ function lvRadiusAt(y, L) {
   let r;
   if (s <= LVP.sEq) { const q = (s - LVP.sEq) / LVP.sEq; r = LVP.b * Math.sqrt(Math.max(0, 1 - q * q)); }
   else { const u = Math.min(1, (s - LVP.sEq) / (LVP.sTop - LVP.sEq)); r = LVP.b - (LVP.b - LVP.rTop) * Math.pow(u, 2.5); }
-  const grow = L.lvScale === 1 ? 1 : 1 + (L.lvScale - 1) * (1 - smoothstep(LVP.sEq - 0.5, LVP.sTop, s));
-  return r * L.sS * grow;
+  return r * L.sS * lvGrow(L, s);
 }
 function lvEpiRadiusAt(y, L) {
   const s = (y - L.apexY) / L.sL;
@@ -1587,7 +1884,25 @@ function lvEpiRadiusAt(y, L) {
 // ~10-11 o'clock off the right cusp). Calibres: LM ~4.5 mm, LAD / RCA ~3.5 mm.
 export const LM_OSTIUM_DEG = 300;
 const CONUS_LIFT = 2.3;                 // conus branch: distance off the RVOT axis (cm)
-function buildCoronaries(L, ao, T, tvN) {
+// Fat round an epicardial coronary, from its lumen surface (cm): the groove
+// vessels (LM, LAD, LCx, RCA, PDA, conus) lie in a 4.5 mm sheath of groove fat;
+// the free-wall branches (diagonals, obtuse marginals) are subepicardial, under
+// the visceral layer, in a thin one (review 13, TTE-10: with the groove sheath
+// and a 2.4 mm lift each made an 11-12 mm round pad that the parietal line ringed).
+const COR_SHEATH = 0.45, COR_SHEATH_FREE = 0.12;
+const COR_ENV_K = 0.3;                  // smooth union of the epicardium and the sheaths under the parietal layer (cm)
+// Deepest a centre may lie under the whole-heart myocardial surface (myoDist)
+// after the chamber-clearance push: groove vessels / free-wall branches (cm)
+const COR_CLR_GROOVE = -0.02, COR_CLR_FREE = -0.09, COR_HI_FREE = -0.05;   // (free-wall: centre held in [-0.09, -0.05])
+const COR_LIFT_FREE = -0.03;           // free-wall branch centre off the LV epicardium (cm)
+// groove vessels (LCx, PDA) off the LV epicardium: low, so the 4.5 mm groove-fat
+// sheath does not stand proud of the heart (they were lifted 2.4-2.8 mm)
+const COR_LIFT_GROOVE = 0.08;
+// proximal RCA: forward (E_ANT) share of its first leg, and the length kept on
+// that course from the ostium (cm). (Steered more anterior, it ran into the RVOT
+// lumen: the infundibulum lies directly in front of the right sinus here.)
+const COR_RCA_ANT = 0.15, COR_PROX = 1.0;
+function buildCoronaries(L, ao, T, tvN, A = null) {
   const segs = [];
   // Each vessel is a Catmull-Rom curve through its control points, subdivided so
   // it follows the curved grooves smoothly instead of cutting chords across them.
@@ -1597,17 +1912,93 @@ function buildCoronaries(L, ao, T, tvN) {
     return [0, 1, 2].map((k) => 0.5 * (2 * p1[k] + (p2[k] - p0[k]) * t +
       (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t2 + (3 * p1[k] - p0[k] - 3 * p2[k] + p3[k]) * t3));
   };
-  const chain = (ctl, r0, r1, name) => {
-    const pts = [ctl[0]];
+  // Chamber clearance (review 13, ANA-5): the control points are placed off the
+  // LV or the tricuspid annulus, which knows nothing of the RV, the atria or the
+  // appendage, and the classifier lets chamber blood win, so a vessel that dipped
+  // into a lumen vanished from the 2D image. Every curve point is therefore pushed
+  // out along the gradient of the whole-heart myocardial field (myoDist: the four
+  // chambers' walls, the appendages, veins and CS) until its centre is no deeper
+  // than `clr` under that surface. Groove vessels ride in their groove fat
+  // (clr -0.02); the free-wall branches lie just under the visceral layer.
+  const COR_STEP = 0.25, COR_ITER = 12, H = 0.02, COR_MAXSEG = 0.5, COR_ROUNDS = 2;
+  // (the aortic root and the pulmonary trunk are in the field too: without them a
+  // point pushed out of the infundibular wall went into the root's lumen)
+  const av = A.ao.valve, pv = A.pa.pv;
+  const field = (x, y, z) => {
+    let f = myoDist(x, y, z, A);
+    // (bounded: both are costly and matter only near the root and the trunk)
+    if ((x - av[0]) ** 2 + (y - av[1]) ** 2 + (z - av[2]) ** 2 < 9) f = Math.min(f, dAOroot(x, y, z, A) - A.ao.wall);
+    if ((x - pv[0]) ** 2 + (y - pv[1]) ** 2 + (z - pv[2]) ** 2 < 9) f = Math.min(f, dPAlumen(x, y, z, A) - A.pa.wall);
+    return f;
+  };
+  const lift = (q, clr, bias, hi = Infinity) => {
+    for (let it = 0; it < COR_ITER; it++) {
+      const m0 = field(q[0], q[1], q[2]);
+      if (m0 >= clr && m0 <= hi) break;
+      const sg = m0 < clr ? 1 : -1;
+      const g = [field(q[0] + H, q[1], q[2]) - m0, field(q[0], q[1] + H, q[2]) - m0, field(q[0], q[1], q[2] + H) - m0];
+      if (bias) { const gn = Math.hypot(g[0], g[1], g[2]) || 1; for (let k = 0; k < 3; k++) g[k] += bias[k] * gn; }
+      const gl = Math.hypot(g[0], g[1], g[2]) || 1;
+      const st = sg * Math.min(COR_STEP, sg > 0 ? clr - m0 + 0.01 : m0 - hi + 0.01);
+      q = [q[0] + g[0] / gl * st, q[1] + g[1] / gl * st, q[2] + g[2] / gl * st];
+    }
+    return q;
+  };
+  const chain = (ctl, r0, r1, name, o = {}) => {
+    let pts = [ctl[0]];
     for (let i = 0; i < ctl.length - 1; i++) {
       const p0 = ctl[Math.max(0, i - 1)], p3 = ctl[Math.min(ctl.length - 1, i + 2)];
       for (let j = 1; j <= SUB; j++) pts.push(cr(p0, ctl[i], ctl[i + 1], p3, j / SUB));
     }
+    if (A) {
+      // (long chords are split so that no segment can cut a corner through a
+      // chamber between two cleared points; split, push and smooth twice, since
+      // neighbouring points pushed across a ridge can part)
+      const split = (P) => {
+        const out = [P[0]];
+        for (let i = 1; i < P.length; i++) {
+          const a = P[i - 1], b = P[i], n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / COR_MAXSEG);
+          for (let j = 1; j <= n; j++) out.push(j === n ? b : [0, 1, 2].map((k) => a[k] + (b[k] - a[k]) * j / n));
+        }
+        return out;
+      };
+      const k0 = o.fixed ?? 0, clr = o.clr ?? COR_CLR_GROOVE;
+      for (let round = 0; round < COR_ROUNDS; round++) {
+        pts = split(pts);
+        const near = (p) => o.keep && Math.hypot(p[0] - o.keep[0], p[1] - o.keep[1], p[2] - o.keep[2]) < o.keepR;
+        for (let i = k0; i < pts.length; i++) if (!near(pts[i])) pts[i] = lift(pts[i], clr, o.bias, o.hi);
+        const P = pts;
+        pts = P.map((p, i) => (i < Math.max(1, k0) || i === P.length - 1 || near(p)) ? p : lift(p.map((v, k) => 0.25 * P[i - 1][k] + 0.5 * v + 0.25 * P[i + 1][k]), clr, o.bias, o.hi));
+      }
+      // a chord between two cleared points can still dip under a crease of the
+      // surface (the LV base under the AV groove): the deepest of its quarter points,
+      // if deeper than 0.1 cm (or 0.02 under clr), is lifted and inserted (twice at
+      // most per chord)
+      for (let pass = 0; pass < 2; pass++) {
+        const out = [pts[0]];
+        for (let i = 1; i < pts.length; i++) {
+          const a = pts[i - 1], b = pts[i];
+          let mp = null, mf = Math.min(clr - 0.02, -0.1);
+          for (const t of [0.25, 0.5, 0.75]) {
+            const q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+            if (i <= k0 || (o.keep && Math.hypot(q[0] - o.keep[0], q[1] - o.keep[1], q[2] - o.keep[2]) < o.keepR)) continue;
+            const f = field(q[0], q[1], q[2]);
+            if (f < mf) { mf = f; mp = q; }
+          }
+          if (mp) out.push(lift(mp, clr, o.bias, o.hi));
+          out.push(b);
+        }
+        pts = out;
+      }
+    }
+    const sh = o.sheath ?? COR_SHEATH;
     for (let i = 0; i < pts.length - 1; i++) {
       const f0 = i / (pts.length - 1), f1 = (i + 1) / (pts.length - 1);
       const a = pts[i], b = pts[i + 1], ra = r0 + (r1 - r0) * f0, rb = r0 + (r1 - r0) * f1;
       const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
-      segs.push({ a, b, r1: ra, r2: rb, m, R: Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 2 + Math.max(ra, rb), name });
+      const sa = Array.isArray(sh) ? sh[0] + (sh[1] - sh[0]) * (f0 + f1) / 2 : sh;
+      const prox = !!o.keep && Math.hypot(a[0] - o.keep[0], a[1] - o.keep[1], a[2] - o.keep[2]) < o.keepR;
+      segs.push({ a, b, r1: ra, r2: rb, m, R: Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 2 + Math.max(ra, rb), name, sh: sa, prox });
     }
   };
   const onLV = (angDeg, y, lift) => {
@@ -1622,25 +2013,28 @@ function buildCoronaries(L, ao, T, tvN) {
   // at 330 deg it read 3.2 o'clock, and 0.15 cm clear of the sinus wall)
   const lmO = mad(axis, dirAt(LM_OSTIUM_DEG), ao.sinusOff + ao.sinusR - 0.12);
   const bif = mad(lmO, unit(add(add(mul(E_SCR, 0.75), mul(E_ANT, 0.45)), mul(U_AO, -0.25))), 1.1);
-  chain([lmO, bif], 0.23, 0.22);
+  chain([lmO, bif], 0.23, 0.22, 'LM', { fixed: 1 });
   const yb = L.base;
   // LAD: anterior interventricular groove (RV anterior insertion, ~75 deg) to the apex
   const lad = [bif, onLV(72, yb - 0.9, 0.25)];
   for (const f of [0.22, 0.45, 0.68, 0.86]) lad.push(onLV(74 + 8 * f, yb + (L.apexY - yb) * f, 0.24));
   lad.push(onLV(88, L.apexY + 0.5, 0.2));
-  chain(lad, 0.2, 0.11);
+  chain(lad, 0.2, 0.11, 'LAD', { sheath: [COR_SHEATH, COR_SHEATH_FREE] });
   // first-order branches a commercial trainer shows: two diagonals off the LAD over
   // the anterolateral wall, two obtuse marginals off the circumflex down the lateral
   // wall, and the conus branch off the proximal RCA over the RVOT
   const lf = (f) => yb + (L.apexY - yb) * f;
-  chain([lad[2], onLV(58, lf(0.36), 0.24), onLV(38, lf(0.52), 0.22), onLV(28, lf(0.66), 0.2)], 0.13, 0.09, 'D1');
-  chain([lad[3], onLV(62, lf(0.6), 0.23), onLV(46, lf(0.76), 0.21)], 0.12, 0.08, 'D2');
+  const FW = { sheath: COR_SHEATH_FREE, clr: COR_CLR_FREE, hi: COR_HI_FREE }, fl = COR_LIFT_FREE;
+  chain([lad[2], onLV(58, lf(0.36), fl), onLV(38, lf(0.52), fl), onLV(28, lf(0.66), fl)], 0.13, 0.09, 'D1', FW);
+  chain([lad[3], onLV(62, lf(0.6), fl), onLV(46, lf(0.76), fl)], 0.12, 0.08, 'D2', FW);
   // circumflex: left AV groove, lateral then posterolateral
   const cx = [bif];
-  for (const ang of [50, 25, 0, -25, -50]) cx.push(onLV(ang, yb - 0.25, 0.28));
-  chain(cx, 0.18, 0.12);
-  chain([cx[2], onLV(18, lf(0.22), 0.26), onLV(12, lf(0.42), 0.24), onLV(8, lf(0.6), 0.22)], 0.13, 0.09, 'OM1');
-  chain([cx[4], onLV(-32, lf(0.22), 0.26), onLV(-38, lf(0.42), 0.24), onLV(-42, lf(0.56), 0.22)], 0.12, 0.08, 'OM2');
+  for (const ang of [50, 25, 0, -25, -50]) cx.push(onLV(ang, yb - 0.25, COR_LIFT_GROOVE));
+  // (it passes BENEATH the appendage, toward the AV groove: the push out of the
+  // LAA wall is biased caudally, whatever the appendage's shape)
+  chain(cx, 0.18, 0.12, 'LCx', { bias: [0, -0.8, 0], sheath: [COR_SHEATH, 0.3] });
+  chain([cx[2], onLV(18, lf(0.22), fl), onLV(12, lf(0.42), fl), onLV(8, lf(0.6), fl)], 0.13, 0.09, 'OM1', FW);
+  chain([cx[4], onLV(-32, lf(0.22), fl), onLV(-38, lf(0.42), fl), onLV(-42, lf(0.56), fl)], 0.12, 0.08, 'OM2', FW);
   // RCA from the right-coronary sinus (anterior, 90 deg: ~12 o'clock in PSAX-AV
   // with the root frame on the body axes), round the right AV groove
   const rcaO = mad(axis, dirAt(90), ao.sinusOff + ao.sinusR - 0.12);
@@ -1648,10 +2042,14 @@ function buildCoronaries(L, ao, T, tvN) {
   const el = unit(sub([-1, 0, 0], mul(tvN, dot([-1, 0, 0], tvN))));        // lateral (right)
   const rg = TV_R + 0.75;
   const groove = (deg) => { const a = deg * Math.PI / 180; return mad(mad(mad(T, ea, Math.cos(a) * rg), el, Math.sin(a) * rg), tvN, 0.2); };
-  const rca = [rcaO, mad(rcaO, unit(add(mul(E_ANT, 0.55), mul(E_SCR, -0.8))), 1.0), groove(15), groove(60), groove(105), groove(150)];
+  // (review 13: the first centimetre leaves the right sinus forward, in the
+  // PSAX-AV plane, through the fat between the root and the infundibulum: it is
+  // kept on that course, not pushed, and the classifier gives it its fat corridor
+  // through the infundibular wall field that abuts the sinus, COR_PROX)
+  const rca = [rcaO, mad(rcaO, unit(add(mul(E_ANT, COR_RCA_ANT), mul(E_SCR, -Math.sqrt(1 - COR_RCA_ANT * COR_RCA_ANT)))), 1.0), groove(15), groove(60), groove(105), groove(150)];
   const crux = onLV(-128, yb - 0.9, 0.3);
   rca.push(crux);
-  chain(rca, 0.19, 0.15);
+  chain(rca, 0.19, 0.15, 'RCA', { fixed: 1, keep: rcaO, keepR: COR_PROX });
   // conus: up and leftward over the RV infundibulum, toward the pulmonary valve
   const cn0 = mad(rcaO, unit(sub(rca[1], rcaO)), 0.35);
   // (each point lifted off the RVOT axis onto its epicardial surface)
@@ -1664,9 +2062,28 @@ function buildCoronaries(L, ao, T, tvN) {
   chain([cn0, onRvot(mad(cn0, toPV, 0.8)), onRvot(mad(cn0, toPV, 1.6))], 0.11, 0.08, 'conus');
   // PDA down the inferior interventricular groove
   const pda = [crux];
-  for (const f of [0.25, 0.5, 0.7]) pda.push(onLV(-126, yb + (L.apexY - yb) * f, 0.24));
-  chain(pda, 0.13, 0.09);
+  for (const f of [0.25, 0.5, 0.7]) pda.push(onLV(-126, yb + (L.apexY - yb) * f, COR_LIFT_GROOVE));
+  chain(pda, 0.13, 0.09, 'PDA');
   return segs;
+}
+// Distance to the nearest coronary lumen (dc) and to the nearest coronary's fat
+// sheath surface (dsh, each segment's own sheath: groove vessels thick, free-wall
+// branches thin), in one pass; exact only below `reach`.
+const _corD = { dc: 1e9, dsh: 1e9, prox: false };
+function dCorSheath(x, y, z, A, reach) {
+  let d = 1e9, dsh = 1e9, prox = false;
+  const c = A.cor;
+  for (let i = 0; i < c.length; i++) {
+    const s = c[i];
+    const mx = x - s.m[0], my = y - s.m[1], mz = z - s.m[2], rr = s.R + reach;
+    if (mx * mx + my * my + mz * mz > rr * rr) continue;
+    const e = sdCapsule(x, y, z, s.a[0], s.a[1], s.a[2], s.b[0], s.b[1], s.b[2], s.r1, s.r2);
+    if (e < d) d = e;
+    if (e - s.sh < dsh) dsh = e - s.sh;
+    if (e < d + 1e-9 && e === d) prox = s.prox;
+  }
+  _corD.dc = d; _corD.dsh = dsh; _corD.prox = prox;
+  return _corD;
 }
 // Distance to the nearest coronary; segments farther than `reach` are skipped
 // (bounding sphere), so the result is exact only below `reach`.
@@ -1758,6 +2175,20 @@ function lvProfile(rho, s) {
 // coarse ones; on echo they break up the endocardial border near the apex (and
 // are why apical thrombus / non-compaction are judged there). A cheap bounded
 // ridge pattern perturbs the cavity surface only close to it.
+// RV: muscle columns of even height (trabeculae carneae) winding obliquely up
+// the wall, laid out in wall coordinates - the angle about the LV long axis (no
+// RV wall comes near it, so the columns never crowd) and the height along the RV,
+// riding with the wall - so that every long-axis and every short-axis cut crosses
+// full-height crests, ~1.3 cm apart across the columns (a pattern in x/y/z left
+// whole walls bare in some planes). 0 between columns, 1 on a crest.
+// TRAB_RV: column height (cm) on the septal surface and on the free wall; turns
+// about the axis (an integer: the pattern closes on itself) and along it.
+const TRAB_RV = [0.1, 0.38, 18, 14];
+const TRAB_INLET = [2.3, 3.1];                        // columns fade in over this depth below the tricuspid annular plane (cm)
+function trabecularRV(x, y, z, A) {
+  const a = Math.sin(TRAB_RV[2] * Math.atan2(z, x) + TRAB_RV[3] * (y - A.rv.c[1]) / A.rv.r[1]);
+  return a > 0.35 ? (a - 0.35) / 0.65 : 0;
+}
 function trabecular(x, y, z, amp) {
   const a = Math.sin(x * 5.3 + y * 1.7) * Math.sin(z * 4.9 - y * 2.3) + 0.5 * Math.sin(y * 6.1 + x * 2.9 + z * 3.3);
   return amp * (a > 0.35 ? (a - 0.35) : 0);
@@ -1790,9 +2221,9 @@ function lvBody(x, y, z, A, g, flat = true) {
   // base stays put (an akinetic segment does not thicken)
   const dA = L.apexLift * (1 - g);
   const s = (y - L.apexY - dA) / (sL - dA / LVP.len);
-  // remodelling scale is full from the equator down and fades to 1 at the base,
-  // which the fibrous skeleton holds (the annuli do not balloon with the cavity)
-  const grow = L.lvScale === 1 ? 1 : 1 + (L.lvScale - 1) * (1 - smoothstep(LVP.sEq - 0.5, LVP.sTop, s));
+  // remodelling scale: full up to the leaflet tips; only the fibrous annulus
+  // holds back (lvGrow)
+  const grow = lvGrow(L, s, x, z);
   let sR = L.sS * grow;
   if (g > 0) { sR += (grow - sR) * g; sL += (L.sLDia - sL) * g; }
   const rho = Math.sqrt(x * x + z * z) / sR;
@@ -1810,6 +2241,7 @@ function dLVlumen(x, y, z, A) {
   if (f !== 1) return dLVlumenS(x / f, y, z / f, A, g) * f;
   return dLVlumenS(x, y, z, A, g);
 }
+const MV_INFLOW_HOLD = 0.6;                  // share of the mitral inflow's axis that keeps its lower radius
 function dLVlumenS(x, y, z, A, g) {
   let d = lvBody(x, y, z, A, g);
   const L = A.lv, M = L.M, Av = L.A, lo = L.lvot;
@@ -1818,7 +2250,15 @@ function dLVlumenS(x, y, z, A, g) {
     const ym = y - mitralLift(x, y, z, A);                  // angle-dependent annular level
     // (the funnel reaches 0.1 cm past the annulus, so it abuts the LA's clip at the
     // annular plane across the open orifice: no sliver of wall between the labels)
-    d = smin(d, sdFrustum(x, ym, z, M[0] * L.sS, M[1] - 1.3, (M[2] + 0.2) * L.sS, M[0], M[1] + 0.1, M[2], 1.8 * L.sS, L.mvR), 0.4);
+    // The inflow keeps its lower radius over the lower MV_INFLOW_HOLD of its axis and
+    // widens to the annulus only above (review 13 repair, MOT-5): a single frustum
+    // widening from its lower end stood 0.2 cm proud of the contracted body in
+    // systole on a fixed cursor 2.4 cm below the end-diastolic mitral centre, which
+    // thinned the posterior wall there (30 % thickening); the end-diastolic shape
+    // is unchanged, the body being wider than the funnel at that level.
+    const ax = M[0] * L.sR, ay = M[1] - 1.3, az = (M[2] + 0.2) * L.sR, ra = 1.8 * L.sR, H = MV_INFLOW_HOLD;
+    const px = ax + (M[0] - ax) * H, py = ay + (M[1] + 0.1 - ay) * H, pz = az + (M[2] - az) * H;
+    d = smin(d, smin(sdFrustum(x, ym, z, ax, ay, az, px, py, pz, ra, ra), sdFrustum(x, ym, z, px, py, pz, M[0], M[1] + 0.1, M[2], ra, L.mvR), 0.1), 0.4);
     d = smin(d, sdFrustum(x, y, z, lo[0], lo[1], lo[2], Av[0] + U_AO[0] * 0.03, Av[1] + U_AO[1] * 0.03, Av[2] + U_AO[2] * 0.03, L.lvotR, AO.annR * 0.97), 0.35);
   }
   // apical trabeculation roughens the endocardium in the apical third
@@ -1856,10 +2296,31 @@ function lvEpiS(x, y, z, A, g, ws, flat = true) {
   const w = lvWallAt(y, A, g, x, z) * ws;
   let d = lvBody(x, y, z, A, g, flat) - w;
   if (y > L.apexY + LVP.len * L.sL - 3.6) {
-    const wb = L.wall * 0.8 * ws;
+    // Basal septum round the outflow tract (review 13, MOT-5): LVOT_WALL of the
+    // diastolic wall plus the WHOLE systolic increment of the wall beside it
+    // (regional, and none where a segment is akinetic), so it thickens with the
+    // body. The muscular septum keeps that thickness over the lower LVOT_MUSC of
+    // the tract and thins to the root wall (the membranous septum) only below
+    // the aortic annulus: a fixed cursor 2.4-2.8 cm below the end-diastolic
+    // mitral centre, which the descending base carries into the outflow tract in
+    // systole, then still reads a thickening septum (it read 0 % and 20 % when
+    // the wall thinned linearly from the tract's lower end).
+    // (the wall round the mitral inflow: 0.8 of the live wall at the funnel's lower
+    // end, thinning linearly to the annulus. A fixed cursor 2.4 cm below the
+    // end-diastolic mitral centre lies 0.57 of the way up the funnel's leaning axis
+    // at end-systole, where the funnel lumen stands 0.2 cm proud of the contracted
+    // body with only the body's wall behind it: the posterior wall thickens 30 %
+    // there. Review 13 repair trial: a full-thickness wall over the lower 0.75 of the
+    // funnel gives 44 % but leaves a 0.9 cm shelf at the AV groove, which the
+    // effusion's parietal line follows as a step (PLAX, end-systole) and which moves
+    // the report's effusion depth from 2.3 to 2.5 cm; not adopted)
+    const wb = L.wall * 0.8 * ws, wo = w - (1 - LVOT_WALL) * L.wallDia * ws;
     const ym = y - mitralLift(x, y, z, A);
-    d = smin(d, sdFrustum(x, ym, z, M[0] * L.sS, M[1] - 1.3, (M[2] + 0.2) * L.sS, M[0], M[1] + 0.12, M[2], 1.8 * L.sS + wb, L.mvR + 0.3), 0.5);
-    d = smin(d, sdFrustum(x, y, z, lo[0], lo[1], lo[2], Av[0], Av[1], Av[2], L.lvotR + wb, AO.annR + 0.3), 0.5);
+    d = smin(d, sdFrustum(x, ym, z, M[0] * L.sR, M[1] - 1.3, (M[2] + 0.2) * L.sR, M[0], M[1] + 0.12, M[2], 1.8 * L.sR + wb, L.mvR + 0.3), 0.5);
+    const T = LVOT_MUSC, mx = lo[0] + (Av[0] - lo[0]) * T, my = lo[1] + (Av[1] - lo[1]) * T, mz = lo[2] + (Av[2] - lo[2]) * T;
+    const rm = L.lvotR + (AO.annR * 0.97 - L.lvotR) * T + wo;
+    d = smin(d, sdFrustum(x, y, z, lo[0], lo[1], lo[2], mx, my, mz, L.lvotR + wo, rm), 0.5);
+    d = smin(d, sdFrustum(x, y, z, mx, my, mz, Av[0], Av[1], Av[2], rm, AO.annR + 0.3), 0.5);
   }
   return d;
 }
@@ -1894,6 +2355,7 @@ function rvBodyD(x, y, z, A, inflate) {
 function dRVlumen(x, y, z, A) {
   let d = rvBodyD(x, y, z, A, 0);
   if (d > 1.2) return d;
+  const dBody = d;                                  // (the RV body before the septum is carved out: ~0 at the free wall)
   // the RV ends at the tricuspid annular plane: above it (within the annulus
   // footprint) is right atrium
   const T = A.valves.tricuspid.c, n = A.valves.tricuspid.n;
@@ -1922,7 +2384,27 @@ function dRVlumen(x, y, z, A) {
   // the muscular outlet (infundibular) septum, ~0.5 cm in all
   d = ssub(d, dAOroot(x, y, z, A) - A.ao.wall - 0.35, 0.2);
   // coarse RV trabeculation toward the apex
-  if (A.trab && d > -0.3 && d < 0.3 && y < A.rv.c[1] - 1.0) d += trabecular(x * 0.7, y * 0.7, z * 0.7, 0.2);
+  // (review 13, ANA-9: coarse on the free wall of the apical third and of the
+  // inflow below the annulus - muscle columns TRAB_RV[1] cm proud of the wall,
+  // ~1.3 cm apart - and a faint relief on the septal surface; none in the
+  // outflow, which is smooth-walled. One-sided bumps, so always wall-attached.)
+  if (A.trab && d > -0.55 && d < 0.3) {
+    const cy = A.rv.c[1], cz = A.rv.c[2];
+    const wAp = 1 - smoothstep(cy - 1.6, cy - 0.6, y);
+    // (inflow: the diaphragmatic wall; the lateral wall at mid level, where the
+    // four-chamber free-wall caliper sits, stays compact, and the columns die out
+    // toward the tip of the apex, which the RV length is measured to)
+    const wIn = (1 - smoothstep(cy - 0.6, cy + 1.0, y)) * (1 - smoothstep(cz - 1.6, cz - 0.4, z));
+    // (... and none on the free-wall side within the reach of the open anterior
+    // leaflet, TRAB_INLET cm below the annular plane: the inlet under it is smooth,
+    // and the leaflet lying open on the wall would otherwise be drawn across the
+    // root of a column. The septal half, where the posterior papillary muscle
+    // stands among the columns of the diaphragmatic wall, keeps them.)
+    const tl = A.valves.tricuspid.lat, sLat = (tx * (tl[0] - T[0]) + ty * (tl[1] - T[1]) + tz * (tl[2] - T[2])) / TV_R;
+    const inlet = smoothstep(-0.5, 0.5, sLat) * (1 - smoothstep(TRAB_INLET[0], TRAB_INLET[1], -h));
+    const w = Math.max(wAp, wIn) * smoothstep(cy - A.rv.r[1] + 0.3, cy - A.rv.r[1] + 1.6, y) * (1 - inlet);
+    if (w > 0) d += w * (TRAB_RV[0] + (TRAB_RV[1] - TRAB_RV[0]) * smoothstep(-0.9, -0.3, dBody)) * trabecularRV(x, y, z, A);
+  }
   return d;
 }
 
@@ -2033,7 +2515,7 @@ function dAppendage(x, y, z, segs, k) {
 // trabeculated appendage, against the smooth-walled LA body), ramping in over the
 // first lobe
 const LAA_LIP = 0.8;
-const LAA_PECT = { period: 0.65, h: 0.22, from: 0.45, clear: 0.25, blend: 0.1 };
+const LAA_PECT = { period: 0.65, h: 0.22, from: 0.585, clear: 0.25, blend: 0.1 };   // from: cm along the axis
 // (The position along the appendage is a distance-weighted mean over the lobes'
 // axes, not the arc length at the single nearest axis point: on the inside of a
 // bend the nearest point jumps from one lobe to the next, the arc length with it,
@@ -2057,7 +2539,7 @@ function laaPectinate(x, y, z, segs) {
   let sw = 0, sArc = 0;
   for (let i = 0; i < rs.length; i++) { const w = Math.exp(-(rs[i] - best) / LAA_PECT.blend); sw += w; sArc += w * ss[i]; }
   sArc /= sw;
-  const s0 = LAA_PECT.from * Math.hypot(...sub(segs[0].b, segs[0].a));
+  const s0 = LAA_PECT.from;
   if (sArc <= s0) return 0;
   const ramp = Math.min(1, (sArc - s0) / 0.6);
   return LAA_PECT.h * ramp * Math.max(0, Math.sin(2 * Math.PI * (sArc - s0) / LAA_PECT.period));
@@ -2330,9 +2812,40 @@ function dCS(x, y, z, A, inflate) {
 
 // ---- great vessels ---------------------------------------------------------
 function dAOroot(x, y, z, A) {
-  const ao = A.ao;
+  const ao = A.ao, v = ao.valve;
+  // the root (cone and sinuses) in its own unswung frame: the systolic swing
+  // shears it between SINUS_SHEAR0 and SINUS_SHEAR above the hinge plane
+  let px = x, py = y, pz = z, sc = 1;
+  if (ao.swing) {
+    const h = (x - v[0]) * U_AO[0] + (y - v[1]) * U_AO[1] + (z - v[2]) * U_AO[2];
+    const u = Math.max(0, Math.min(1, (h - SINUS_SHEAR0) / (SINUS_SHEAR - SINUS_SHEAR0))), t = u * u * (3 - 2 * u);
+    px -= ao.swing[0] * t; py -= ao.swing[1] * t; pz -= ao.swing[2] * t;
+    if (u > 0 && u < 1) {
+      // (the shear steepens the sinuses' field on the walls that face the swing:
+      // rescale it to a distance there, so the wall keeps its thickness through the band)
+      const hq = (px - v[0]) * U_AO[0] + (py - v[1]) * U_AO[1] + (pz - v[2]) * U_AO[2];
+      const rx = px - v[0] - hq * U_AO[0], ry = py - v[1] - hq * U_AO[1], rz = pz - v[2] - hq * U_AO[2];
+      const rl = Math.hypot(rx, ry, rz);
+      const c = rl > 1e-6 ? (rx * ao.swing[0] + ry * ao.swing[1] + rz * ao.swing[2]) / rl : 0;
+      const g = 6 * u * (1 - u) / (SINUS_SHEAR - SINUS_SHEAR0) * c;
+      sc = 1 / Math.sqrt(1 + g * g);
+    }
+  }
   let d = sdRoundCone(x, y, z, ao.root.a[0], ao.root.a[1], ao.root.a[2], ao.root.b[0], ao.root.b[1], ao.root.b[2], ao.root.r1, ao.root.r2);
-  for (let i = 0; i < 3; i++) { const s = ao.sinus[i]; d = smin(d, sdSphere(x, y, z, s[0], s[1], s[2], ao.sinusR), 0.3); }
+  for (let i = 0; i < 3; i++) {
+    const s = ao.sinus[i], e = sdSphere(px, py, pz, s[0], s[1], s[2], ao.sinusR);
+    // (rescaled near the surface only: farther out the field is the plain distance again)
+    d = smin(d, sc < 1 ? e * (sc + (1 - sc) * smoothstep(0, 0.6, Math.abs(e))) : e, 0.3);
+  }
+  {
+    // the sinuses flare only above the cusp hinge line
+    const hq = (px - v[0]) * U_AO[0] + (py - v[1]) * U_AO[1] + (pz - v[2]) * U_AO[2];
+    if (hq < 0.6) {
+      const rad = Math.hypot(px - v[0] - hq * U_AO[0], py - v[1] - hq * U_AO[1], pz - v[2] - hq * U_AO[2]);
+      const lim = (rad - ao.root.r1 - SINUS_FLARE.tol - SINUS_FLARE.k * Math.max(0, hq - SINUS_FLARE.h0)) / Math.sqrt(1 + SINUS_FLARE.k * SINUS_FLARE.k);
+      d = smax(d, lim, 0.04);
+    }
+  }
   let da = 1e9;
   for (const s of ao.ascSegs) da = Math.min(da, sdRoundCone(x, y, z, s.a[0], s.a[1], s.a[2], s.b[0], s.b[1], s.b[2], s.r1, s.r2));
   d = smin(d, da, 0.4);
@@ -2348,21 +2861,20 @@ function dAOarchDTA(x, y, z, A) {
   // its calibre; the head and neck branches flare into it with a small fillet)
   let d = 1e9;
   const nArch = ao.arch.length - ARCH_HEADS;
-  for (let i = 0; i < ao.arch.length; i++) {
+  for (let i = 0; i < nArch; i++) {
     const s = ao.arch[i];
-    const c = sdCapsule(x, y, z, s[0][0], s[0][1], s[0][2], s[1][0], s[1][1], s[1][2], s[2]);
-    d = i < nArch ? Math.min(d, c) : smin(d, c, 0.3);
+    d = Math.min(d, sdCapsule(x, y, z, s[0][0], s[0][1], s[0][2], s[1][0], s[1][1], s[1][2], s[2]));
   }
+  d = dArchBranches(x, y, z, ao, d);
   return smin(d, dDTA(x, y, z, A), 0.6);
 }
-function dAOlumen(x, y, z, A) { return Math.min(dAOroot(x, y, z, A), dAOarchDTA(x, y, z, A)); }
-// the arch tube alone, without its head and neck branches
-function dArchTube(x, y, z, A) {
-  const ao = A.ao, nArch = ao.arch.length - ARCH_HEADS;
-  let d = 1e9;
-  for (let i = 0; i < nArch; i++) { const s = ao.arch[i]; d = Math.min(d, sdCapsule(x, y, z, s[0][0], s[0][1], s[0][2], s[1][0], s[1][1], s[1][2], s[2])); }
+// the head and neck branches (proximal and distal capsules, ao.archBranch)
+// flaring into the arch tube with a small fillet
+function dArchBranches(x, y, z, ao, d) {
+  for (const s of ao.archBranch) d = smin(d, sdCapsule(x, y, z, s[0][0], s[0][1], s[0][2], s[1][0], s[1][1], s[1][2], s[2]), 0.3);
   return d;
 }
+function dAOlumen(x, y, z, A) { return Math.min(dAOroot(x, y, z, A), dAOarchDTA(x, y, z, A)); }
 function dPAlumen(x, y, z, A) {
   const pa = A.pa;
   let d = sdRoundCone(x, y, z, pa.main.a[0], pa.main.a[1], pa.main.a[2], pa.main.b[0], pa.main.b[1], pa.main.b[2], pa.main.r1, pa.main.r2);
@@ -2381,7 +2893,13 @@ function dPap(x, y, z, A, dlv = null) {
     if (dm < PAP.fillet && PAP.fillet > 0) {
       const ab = [p.b[0] - p.a[0], p.b[1] - p.a[1], p.b[2] - p.a[2]];
       const t = ((x - p.a[0]) * ab[0] + (y - p.a[1]) * ab[1] + (z - p.a[2]) * ab[2]) / (ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2]);
-      const ft = p.filTop ?? PAP.filTop;
+      let ft = p.filTop ?? PAP.filTop;
+      const wb = p.web;
+      if (wb) {                                                 // the web: a higher fillet on one wall-facing sector
+        const ox = x - (p.a[0] + ab[0] * t), oz = z - (p.a[2] + ab[2] * t), on = Math.hypot(ox, oz);
+        const hw = wb.half[0] + (wb.half[1] - wb.half[0]) * smoothstep(PAP.webT[0], PAP.webT[1], t);
+        if (on > 1e-6) ft += (wb.top - ft) * smoothstep(Math.cos(hw + PAP.webEdge), Math.cos(hw), (ox * wb.u[0] + oz * wb.u[1]) / on);
+      }
       const kf = PAP.fillet * (1 - smoothstep(ft, ft + PAP.filFade, t));
       if (kf > 0.02) {
         if (dlv == null) dlv = dLVlumen(x, y, z, A);
@@ -2396,11 +2914,35 @@ function dPap(x, y, z, A, dlv = null) {
   }
   return d;
 }
-function dMod(x, y, z, A) {
+function dMod(x, y, z, A, drv) {
   const m = A.mod;
   let d = sdCapsule(x, y, z, m.a[0], m.a[1], m.a[2], m.b[0], m.b[1], m.b[2], m.r);
   const p = A.rvPap;
-  if (p) d = smin(d, sdCapsule(x, y, z, p.a[0], p.a[1], p.a[2], p.b[0], p.b[1], p.b[2], p.r, p.r * 0.6), 0.35);
+  if (p) d = smin(d, sdCapsule(x, y, z, p.a[0], p.a[1], p.a[2], p.b[0], p.b[1], p.b[2], p.r, p.rt ?? p.r * 0.6), 0.35);
+  // the web between the band's septal part and the anterior muscle's root: a sheet
+  // RV_WEB cm thick in their plane, inside the angle they make at the junction
+  const w = A.rvWeb;
+  if (w) {
+    const px = x - w.j[0], py = y - w.j[1], pz = z - w.j[2];
+    const h = Math.abs(px * w.n[0] + py * w.n[1] + pz * w.n[2]) - RV_WEB * 0.5;
+    if (h < 0.4) {
+      const ps = px * w.s[0] + py * w.s[1] + pz * w.s[2], pr = px * w.r[0] + py * w.r[1] + pz * w.r[2];
+      const al = (ps - w.c * pr) * w.k, be = (pr - w.c * ps) * w.k;       // along the band / along the root
+      d = smin(d, Math.max(h, -al * w.sin, -be * w.sin, Math.hypot(px, py, pz) - w.lim), 0.2);
+    }
+  }
+  const q = A.rvPapP;
+  if (q) {
+    // (filleted to the wall it lies on, as the LV muscles are: the blend fills the
+    // cleft under its flank up to ~PPM_FILLET / 2 wide, so a plane that skims the
+    // muscle shows a hill on the wall and not a detached sliver)
+    let dq = sdCapsule(x, y, z, q.a[0], q.a[1], q.a[2], q.b[0], q.b[1], q.b[2], q.r, q.rt);
+    if (drv < 0 && dq < PPM_FILLET) {
+      const h = Math.max(PPM_FILLET - Math.abs(dq + drv), 0) / PPM_FILLET;
+      dq = Math.min(dq, -drv) - h * h * PPM_FILLET * 0.25;
+    }
+    d = Math.min(d, dq);
+  }
   return d;
 }
 
@@ -2536,12 +3078,11 @@ export function visceralDist(x, y, z, A) {
 function dArchHeads(x, y, z, A) {
   const ao = A.ao, nArch = ao.arch.length - ARCH_HEADS;
   let d = 1e9;
-  for (let i = 0; i < ao.arch.length; i++) {
+  for (let i = 0; i < nArch; i++) {
     const s = ao.arch[i];
-    const c = sdCapsule(x, y, z, s[0][0], s[0][1], s[0][2], s[1][0], s[1][1], s[1][2], s[2]);
-    d = i < nArch ? Math.min(d, c) : smin(d, c, 0.3);
+    d = Math.min(d, sdCapsule(x, y, z, s[0][0], s[0][1], s[0][2], s[1][0], s[1][1], s[1][2], s[2]));
   }
-  return d;
+  return dArchBranches(x, y, z, ao, d);
 }
 // the posterior mediastinal bed behind the atria that the oesophagus occupies
 // (POST_BED_TOP down to the aorta behind the LA), right of and in front of the
@@ -2693,12 +3234,36 @@ export function diaphragmBelow(x, y, z) { return belowDiaphragm(x, y, z) + diaph
 // h is measured below the dome sheet WITHOUT its local lift round the sac (that
 // drape falls off steeply beside the heart and would bend the organ into a
 // straight-sided wedge); the stomach is classified only below the lifted sheet.
-function dStomach(l, p, h) {
+// Review 13 (TEE-4): the fundus ellipsoid (which carries the TG mid contact under
+// the inferior wall) is joined smoothly to the cardia, a short tube from the
+// hiatus where the oesophagus ends (GASTRIC_BODY.hiatus, views.js TEE_GEJ), and to
+// the gastric body (GASTRIC_BODY.tube), which runs down and forward along the
+// greater curvature and rises into a rounded lumen beneath the LV apex on the
+// continued LVOT axis (GASTRIC_BODY.deep): the deep transgastric station. The body
+// lumen keeps GASTRIC_BODY.gap below the (lifted) diaphragm sheet, so the gastric
+// wall and then the diaphragm lie between the probe and the heart.
+// (x, y, z omitted: the fundus alone, for the liver's gastric impression of old.)
+function dStomach(l, p, h, x, y, z) {
   const S = LIV_LOBE.stomach;
-  return sdEllipsoid(l, p, h, S.c[0], S.c[1], S.c[2], S.r[0], S.r[1], S.r[2]);
+  let d = sdEllipsoid(l, p, h, S.c[0], S.c[1], S.c[2], S.r[0], S.r[1], S.r[2]);
+  if (x === undefined) return d;
+  const G = GASTRIC_BODY;
+  let b = 1e9;
+  for (const [a, c, ra, rc] of G.tube) b = Math.min(b, sdCapsule(x, y, z, a[0], a[1], a[2], c[0], c[1], c[2], ra, rc));
+  b = smin(b, sdSphere(x, y, z, G.deep.c[0], G.deep.c[1], G.deep.c[2], G.deep.r), G.k);
+  if (b < 3) b = Math.max(b, G.gap - (h + diaphragmLift(x, y, z)));
+  d = smin(d, b, G.k);
+  const [ca, cb, cr0, cr1] = G.cardia;
+  return smin(d, sdCapsule(x, y, z, ca[0], ca[1], ca[2], cb[0], cb[1], cb[2], cr0, cr1), 0.5);
+}
+// the gas bubble: only the non-dependent cap of the fundus (the top GASTRIC_BODY.gas
+// cm of the ellipsoid); the rest of the lumen holds fluid, which the beam crosses
+function stomachGas(l, p, h) {
+  const S = LIV_LOBE.stomach;
+  return h < S.c[2] - S.r[2] + GASTRIC_BODY.gas && sdEllipsoid(l, p, h, S.c[0], S.c[1], S.c[2], S.r[0], S.r[1], S.r[2]) < 0;
 }
 export function stomachDist(x, y, z) {
-  return dStomach(x * BL[0] + y * BL[1] + z * BL[2] - MIDLINE, x * BP[0] + y * BP[1] + z * BP[2], belowDiaphragm(x, y, z));
+  return dStomach(x * BL[0] + y * BL[1] + z * BL[2] - MIDLINE, x * BP[0] + y * BP[1] + z * BP[2], belowDiaphragm(x, y, z), x, y, z);
 }
 
 // Liver: right-upper-quadrant solid organ beneath the diaphragm whose left lobe
@@ -2725,7 +3290,7 @@ function dLiver(x, y, z, h, hRaw) {
   // windows as a straight wall of liver). All faces are curved, so no imaging
   // plane cuts them in a straight line.
   const Q = LIV_LOBE, lp = l > 0 ? l : 0;
-  const stom = dStomach(l, p, hRaw) - GASTRIC.t - 0.25;            // outside the wall and a gap
+  const stom = dStomach(l, p, hRaw, x, y, z) - GASTRIC.t - 0.25;   // outside the wall and a gap
   const pk = l < 0 ? Q.pkR : Q.pk;
   const back = (p + pk * l + Q.pc * lp * lp - Q.p0) / Math.hypot(1, pk + 2 * Q.pc * lp);
   const low = (h + Q.hk * l + Q.hc * lp * lp - Q.h0) / Math.hypot(1, Q.hk + 2 * Q.hc * lp);
@@ -2792,7 +3357,6 @@ export const BODY = {
 // epicardium by a virtual space (which an effusion opens up). Epicardial fat sits
 // in the AV and interventricular grooves.
 export const PERI = { gap: 0.1, thick: 0.15 };
-const COR_SHEATH = 0.45;                                 // fat round an epicardial coronary, from its lumen surface (cm)
 const PERI_SINUS = 1.4;                                  // widest gap between an atrium and a great artery with no parietal layer in it (cm)
 
 // Classify a point as blood / myocardium / vessel / surrounding tissue (valves &
@@ -2806,7 +3370,7 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
 
   // papillary muscles & moderator band read as muscle inside the blood pool
   if (dlv < 0.2 && dPap(x, y, z, A, dlv) < 0) return bc(BODY.PAP, 0.7);
-  if (drv < 0.2 && dMod(x, y, z, A) < 0) return bc(BODY.PAP, 0.66);
+  if (drv < 0.2 && dMod(x, y, z, A, drv) < 0) return bc(BODY.PAP, 0.66);
 
   const dla = dLAlumen(x, y, z, A);
   const dra = dRAlumen(x, y, z, A);
@@ -2834,9 +3398,8 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
   if (dao < best) { best = dao; code = BODY.AO; }
   if (dpa < best) { best = dpa; code = BODY.AO; }
   if (dcs < best) { best = dcs; code = BODY.RA; }
-  // the innominate vein passes IN FRONT of the head and neck branches where it
-  // crosses them over the arch: there the branch runs behind it (vein shown)
-  if (code === BODY.AO && best === dao && dao > -0.8 && dBCV(x, y, z, A) < 0 && dArchTube(x, y, z, A) > 0.1 && dAOroot(x, y, z, A) > 0) return bc(BODY.VEIN, 0.03);
+  // (the innominate vein crosses above and in front of the head and neck
+  // branches with tissue between: buildBCV keeps it clear, so no lumen is shared)
   if (code !== BODY.OUT) return bc(code, 0.03);
   // the innominate vein (outside every cardiac lumen; it ends in the SVC)
   const dbv = dBCV(x, y, z, A);
@@ -2847,14 +3410,19 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
   const m = myoParts(x, y, z, A);
   // epicardial coronary arteries: arterial lumen, bright wall, a sheath of fat
   let dsh = 1e9;                                           // to the surface of a coronary's fat sheath
-  if (m.all < 1.5 && m.all > -0.35) {
-    const dc = dCoronary(x, y, z, A, 0, COR_SHEATH + 0.3);
-    if (dc < COR_SHEATH) {
-      if (dc < 0) return bc(BODY.AO, 0.03);
-      if (dc < 0.06) return bc(BODY.VESSELWALL, 0.5);
-      if (m.all > -0.05) return bc(BODY.FAT, 0.5);
+  // (deeper than -0.35 only round the root, where the proximal RCA's corridor is)
+  if (m.all < 1.5 && (m.all > -0.35 || (m.all > -1.2 && (x - A.ao.valve[0]) ** 2 + (y - A.ao.valve[1]) ** 2 + (z - A.ao.valve[2]) ** 2 < 9))) {
+    const cd = dCorSheath(x, y, z, A, COR_SHEATH + 0.3), dc = cd.dc;
+    // (the proximal RCA's corridor, COR_PROX, runs through the infundibular wall
+    // field where it abuts the right sinus: there lumen, wall and fat win)
+    if (m.all > -0.35 || cd.prox) {
+      dsh = cd.dsh;
+      if (dsh < 0) {
+        if (dc < 0) return bc(BODY.AO, 0.03);
+        if (dc < 0.06) return bc(BODY.VESSELWALL, 0.5);
+        if (m.all > -0.05 || cd.prox) return bc(BODY.FAT, 0.5);
+      }
     }
-    dsh = dc - COR_SHEATH;
   }
   // venous tubes (SVC, IVC, pulmonary veins, CS) have thin fibrous walls, not
   // muscle: a grazing cut through one must read as a faint line, not a solid mass
@@ -2865,7 +3433,10 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
       // stands out between the thick superior and inferior limbus
       if (dla < 0.4 && dra < 0.4) {
         const s = iasAt(x, y, z, A);
-        if (s.f < 0.35 && Math.abs(s.s) < s.t + 0.15) return bc(BODY.VESSELWALL, 0.35);
+        // (echo 0.1: the renderer's own value for the fossa membrane, FOSSA_ECHO in
+        // echo.js - a weak diffuse echo; its interface echo carries it, so it drops
+        // out where the apical beam runs along it)
+        if (s.f < 0.35 && Math.abs(s.s) < s.t + 0.15) return bc(BODY.VESSELWALL, 0.1);
       }
       return bc(BODY.MYO, 0.55);
     }
@@ -2930,7 +3501,15 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
     // in the imaging plane the pericardium had a gap, which opened and closed as
     // the vessel moved through the plane with the beat.)
     const sp = periOff === 0 ? dsh - PERI.gap : 1e9;       // (to the parietal surface over a sheath)
-    if (sp < PERI.thick && !squeezed) {
+    // (review 13, TTE-10) The sac does not ring each sheath: near a coronary the
+    // layer follows a smooth envelope of the bare epicardium and the sheaths (a
+    // smooth union, COR_ENV_K), so it passes over a vessel as one gentle swell
+    // instead of a bead with its own ring.
+    if (sp < PERI.thick + COR_ENV_K && !squeezed && epi > 0) {
+      const env = smin(epi / epiGrad(x, y, z, A, epi) - off, sp, COR_ENV_K);
+      if (env > -0.02 && env < PERI.thick) return bc(BODY.PERI, 0.3);
+      if (env <= -0.02 && sp < COR_ENV_K * 0.5) return bc(BODY.FAT, 0.5);   // (the swell is filled with fat)
+    } else if (sp < PERI.thick && !squeezed) {
       if (sp > -0.02 && (epi >= off + PERI.thick || epi / epiGrad(x, y, z, A, epi) > off - 0.02)) return bc(BODY.PERI, 0.3);
     } else if (epi > 0 && epi < off + PERI.thick && !squeezed) {
       const en = periOff > 0 ? epi : epi / epiGrad(x, y, z, A, epi);
@@ -2948,8 +3527,9 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
       // the stomach, outside the liver and left of the midline only
       const lb = x * BL[0] + y * BL[1] + z * BL[2] - MIDLINE;
       if (lb > 0) {
-        const gi = dStomach(lb, x * BP[0] + y * BP[1] + z * BP[2], bRaw);
-        if (gi < 0) return bc(BODY.LUNG, 0.9);                     // swallowed gas in the lumen
+        const pb = x * BP[0] + y * BP[1] + z * BP[2], gi = dStomach(lb, pb, bRaw, x, y, z);
+        if (gi < 0) return stomachGas(lb, pb, bRaw) ? bc(BODY.LUNG, 0.9)   // swallowed gas in the fundal cap
+          : bc(BODY.FAT, 0.06);                                     // gastric fluid elsewhere
         // the gut signature: echogenic mucosa, hypoechoic muscularis, echogenic serosa
         if (gi < GASTRIC.t) return gi < 0.12 || gi > 0.33 ? bc(BODY.VESSELWALL, gi < 0.12 ? 0.55 : 0.65) : bc(BODY.FAT, 0.3);
       }
@@ -2981,8 +3561,10 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
     // right of the RA the middle lobe lies beyond the anterior mediastinal fat and
     // the pericardial reflections over the RA and the caval junctions, not against
     // the RA wall (the ME bicaval far field is RA wall, pericardium and fat)
-    const lbR = x * BL[0] + y * BL[1] + z * BL[2] - MIDLINE;
-    if (lbR < RIGHT_LUNG_L + 1.0) gap = Math.max(gap, LUNG_GAP_RA * smoothstep(RIGHT_LUNG_L + 1.0, RIGHT_LUNG_L - 0.5, lbR));
+    // (only in front of the oesophagus: behind it the right lower lobe wraps the
+    // hilum and fills the paravertebral gutter, out of every TEE and TTE sector)
+    const lbR = x * BL[0] + y * BL[1] + z * BL[2] - MIDLINE, abP = -(x * BP[0] + y * BP[1] + z * BP[2]);
+    if (lbR < RIGHT_LUNG_L + 1.0) gap = Math.max(gap, LUNG_GAP_RA * smoothstep(RIGHT_LUNG_L + 1.0, RIGHT_LUNG_L - 0.5, lbR) * smoothstep(-6.5, -4.5, abP));
     // (the mediastinal pleura follows the sac at a distance that varies with the
     // pericardial fat: the same lobulation as the rest of the lung margin)
     gap = Math.max(0.15, gap + LUNG_LOBE.sac * lungLobulation(lbR, -(x * BP[0] + y * BP[1] + z * BP[2]), x * BS[0] + y * BS[1] + z * BS[2]));
@@ -3012,8 +3594,56 @@ const LUNG_WINDOWS = (() => {
   const crux = lerp3(M0, T0, 0.5);
   const wa = mad(apex, unit(sub(apex, crux)), 2.5);                   // apical window (skin)
   const wp = mad([-0.35, 0.3, 0.35], BODY_AX.A, 7.0);                 // left parasternal window
-  return [wa, wp].map((w) => ({ w, u: unit(sub(_HC, w)), tan: Math.tan(32 * Math.PI / 180) }));
+  return [wa, wp].map((w) => ({ w, u: unit(sub(_HC, w)), tan: Math.tan(32 * Math.PI / 180), len: null }));
 })();
+// The window cones are acoustic windows onto the heart, not holes through the
+// chest (review 13, ANA-8): each ends LUNG_SHAPE.capBehind cm behind the posterior
+// epicardium along its own axis (W.len, from the end-diastolic heart), and
+// neither reaches behind the body-coronal plane at LUNG_SHAPE.postA (cm anterior of
+// the heart origin), so the lower lobes fill both paravertebral gutters behind
+// the heart. Unbounded, the apical cone's axis (right, posterior and superior
+// through the heart) removed the whole right posterior hemithorax and the
+// parasternal one most of the left lower lobe. Both caps are rounded
+// (capK), the two cones join smoothly (coneK) and the right lung's anterior
+// region joins the rest smoothly (joinK): a hard max of two ruled surfaces is a
+// crease, which a plane cuts as a cusp in the pleural line. (A coneK much above
+// 0.6 pulls the lateral lung off the posterolateral LV, where the PSAX at the
+// mitral level ends its pleural line inside the sector.)
+export const LUNG_SHAPE = { capBehind: 4.0, capK: 1.5, postA: -6.0, joinK: 2.0, coneK: 0.6 };
+// the share of b in smin(a, b, k) (for blending what goes with each value)
+const smixW = (a, b, k) => Math.max(0, Math.min(1, 0.5 + 0.5 * (a - b) / k));
+function lungWindowLen() {
+  if (LUNG_WINDOWS[0].len !== null) return;
+  const A = anatomyParams(0, 0, {}, null, 0);
+  for (const W of LUNG_WINDOWS) {
+    let last = 0;
+    for (let al = 0; al < 30; al += 0.05) { const p = mad(W.w, W.u, al); if (epiDist(p[0], p[1], p[2], A) < 0) last = al; }
+    W.len = last + LUNG_SHAPE.capBehind;
+  }
+}
+// The posterior mediastinum (oesophagus, descending aorta, azygos and the front
+// of the vertebral bodies) holds no lung: a rounded slab (body l from MED_KO.r to
+// MED_KO.l, anterior coordinate from MED_KO.back, in front of the vertebral
+// bodies, forward to behind the heart; corner radius rc), which keeps the TEE
+// probe's near field lung-free (>= 1.5 cm from the oesophageal path), and the
+// vertebral column itself (thorax3d SKEL: midline l0, radius 1.6, a ~ -8.3) with
+// a margin. Behind the slab the lungs wrap the sides of the vertebral bodies:
+// the paravertebral gutters. Value > 0 inside (cm).
+const MED_KO = { r: -3.1, l: 2.5, front: -1.0, back: -7.3, rc: 1.0, k: 0.8 };
+const SPINE_LUNG = { l0: -1.0, a: -8.3, r: 1.6 + 0.14 + 0.3 };
+// (the vertebral column: bodies of radius up to 1.74 cm, and a margin)
+function spineKeepOut(lb, ab, sb) {
+  // (the column tapers back with the chest wall above s 4, as thorax3d spineDist)
+  const k = sb > 4 ? Math.sqrt(Math.max(0.02, 1 - ((sb - 4) / 12) ** 2)) : 1;
+  const va = -1.5 - 8 * (0.55 + 0.45 * k) + 1.2;
+  return SPINE_LUNG.r - Math.hypot(lb - SPINE_LUNG.l0, ab - va);
+}
+function medKeepOut(lb, ab, sb) {
+  const hw = 0.5 * (MED_KO.l - MED_KO.r), ha = 0.5 * (MED_KO.front - MED_KO.back);
+  const qx = Math.abs(lb - 0.5 * (MED_KO.l + MED_KO.r)) - (hw - MED_KO.rc), qy = Math.abs(ab - 0.5 * (MED_KO.front + MED_KO.back)) - (ha - MED_KO.rc);
+  const slab = MED_KO.rc - (Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0));
+  return Math.max(slab, spineKeepOut(lb, ab, sb));
+}
 // Lobulation of the visceral pleura where it borders the acoustic windows and the
 // posterior mediastinum: a smooth field (cm; body left / anterior / superior
 // coordinates) added to the lung boundary, so that no plane cuts it in a straight
@@ -3023,7 +3653,18 @@ const LUNG_WINDOWS = (() => {
 // pleura's distance from the sac varies by LUNG_LOBE.sac of the same field.
 // (sac 0.45: at 0.8 the mediastinal pleura undulated through +-70 deg of incidence
 // within 4 cm, which no pleural reflection shows, and its line was dim throughout.)
-export const LUNG_LOBE = { wl: 2.8, amp: 0.3, sac: 0.45, fine: 0.5 };
+// Over the front of the heart (the anterior margins of both lungs and the cardiac
+// notch, which the transgastric beams reach through the heart) the margin is
+// smoother: the field falls by antCut (finer octave by antFine) in front of body
+// anterior antA (+-1 cm) and right of body left antL (+-1 cm). Lateral to the
+// upper heart (behind body anterior tgA, left of body left tgL and above body
+// superior tgS, each +-1 cm: the lingula and upper lobe beside the LA, LAA and PA,
+// which the transgastric two-chamber and long-axis beams meet almost along their
+// own direction) the field falls by tgCut and has no finer octave. (At full
+// amplitude the transgastric far fields cut it as a zig-zag of lung fingers, a
+// garland of cusps in the pleural line, and a staircase where the margin runs
+// along the beams; review 13, TEE-10 and PHY-7.)
+export const LUNG_LOBE = { wl: 2.8, amp: 0.3, sac: 0.45, fine: 0.5, antCut: 0.5, antFine: 1.0, antA: 5.5, antL: 5.0, tgCut: 0.4, tgA: 3.5, tgL: 3.5, tgS: 5.0 };
 const _LOBE_W = (() => {
   const f = (1 + Math.sqrt(5)) / 2, n = Math.hypot(1, f);
   return [[0, 1, f], [0, 1, -f], [1, f, 0], [1, -f, 0], [f, 0, 1], [-f, 0, 1]].map((d, i) =>
@@ -3033,13 +3674,16 @@ const _LOBE_W = (() => {
 const LOBE_REACH = 6 * LUNG_LOBE.amp * (1 + LUNG_LOBE.fine) * 1.01;
 function lungLobulation(l, a, s) {
   const k = 2 * Math.PI / LUNG_LOBE.wl;
+  const ant = smoothstep(LUNG_LOBE.antA - 1, LUNG_LOBE.antA + 1, a) * smoothstep(LUNG_LOBE.antL + 1, LUNG_LOBE.antL - 1, l);
+  const tg = smoothstep(LUNG_LOBE.tgA + 1, LUNG_LOBE.tgA - 1, a) * smoothstep(LUNG_LOBE.tgL - 1, LUNG_LOBE.tgL + 1, l) * smoothstep(LUNG_LOBE.tgS - 1, LUNG_LOBE.tgS + 1, s);
+  const fine = LUNG_LOBE.fine * (1 - LUNG_LOBE.antFine * ant) * (1 - tg);
   let v = 0;
   for (const w of _LOBE_W) {
     const ph = k / w[3] * (l * w[0] + a * w[1] + s * w[2]);
     // (with a finer octave: an irregular margin has no long inflections)
-    v += Math.sin(ph + w[4]) + LUNG_LOBE.fine * Math.sin(2.13 * ph + 1.7 * w[4]);
+    v += Math.sin(ph + w[4]) + fine * Math.sin(2.13 * ph + 1.7 * w[4]);
   }
-  return LUNG_LOBE.amp * v;
+  return LUNG_LOBE.amp * (1 - LUNG_LOBE.antCut * ant) * (1 - LUNG_LOBE.tgCut * tg) * v;
 }
 function isLung(x, y, z) {
   const lb = x * BL[0] + y * BL[1] + z * BL[2] - MIDLINE;
@@ -3052,12 +3696,19 @@ function isLung(x, y, z) {
   // would also vary across the surface and, where it is steep, pinch detached
   // islands of lung off the margin; a normal displacement cannot.)
   const sb = x * BS[0] + y * BS[1] + z * BS[2];
+  // (the right lung's anterior region, below, joins the rest of the lung
+  // smoothly: gR < 0 is lung)
+  let gR = 1e9;
   {
     const m1 = RIGHT_LUNG_L - lb, m2 = ab - RIGHT_LUNG_A;
     const m = Math.min(m1, m2);
-    if (m > -LOBE_REACH && m + (m1 < m2 ? lungLobulation(lb + m, ab, sb) : lungLobulation(lb, ab - m, sb)) > 0) return true;
     if (m >= LOBE_REACH) return true;
+    if (m > -LOBE_REACH - LUNG_SHAPE.joinK) gR = -(m + (m1 < m2 ? lungLobulation(lb + m, ab, sb) : lungLobulation(lb, ab - m, sb)));
+    if (gR < 0) return true;
   }
+  // (no lung in the posterior mediastinum, whatever the windows say)
+  const ko = medKeepOut(lb, ab, sb);
+  if (ko > MED_KO.k) return false;
   // the pleura keeps AORTA_PLEURA of mediastinal fat off the wall of the upper
   // descending aorta along its real (bowed) course from the isthmus to the level
   // behind the LA, not only round the straight axis used below: otherwise the left
@@ -3069,33 +3720,42 @@ function isLung(x, y, z) {
         sdCapsule(x, y, z, DTA_MID[0], DTA_MID[1], DTA_MID[2], DTA_P[0], DTA_P[1], DTA_P[2], rr) < 0) return false;
   }
   // general lung boundary (negative = aerated): everywhere outside the two
-  // acoustic-window cones and, posteriorly, outside the posterior mediastinum
+  // acoustic-window cones (each capped behind the heart) and the posterior
+  // mediastinum; the cones join smoothly, and the lobulation is read at the
+  // foot of the perpendicular on the joined surface (feet blended as the values)
+  lungWindowLen();
   let g = -1e9, fl = lb, fa = ab, fs = sb;                              // boundary value; foot of the perpendicular (body coordinates)
-  if (ab < 0) {                                                        // posterior mediastinum (rounded)
-    const m = Math.min(0, ab + 1.5), h = Math.hypot(lb, m);
-    g = 2.8 - h;
-    if (h > 1e-6) { fl = lb + g * lb / h; fa = ab + g * m / h; }
-  }
   for (const W of LUNG_WINDOWS) {
     const vx = x - W.w[0], vy = y - W.w[1], vz = z - W.w[2];
     const al = vx * W.u[0] + vy * W.u[1] + vz * W.u[2];
     if (al <= 0) continue;
     const px = vx - W.u[0] * al, py = vy - W.u[1] * al, pz = vz - W.u[2] * al;
     const pr = Math.sqrt(px * px + py * py + pz * pz);
-    const c = al * W.tan + 1.2 - pr;
-    if (c > g) {
-      g = c;
-      // gradient of the cone's boundary value: tan along the axis, -1 radially
-      const ir = pr > 1e-6 ? 1 / pr : 0, k = c / (1 + W.tan * W.tan);
-      const gx = W.tan * W.u[0] - px * ir, gy = W.tan * W.u[1] - py * ir, gz = W.tan * W.u[2] - pz * ir;
-      fl = lb - k * (gx * BL[0] + gy * BL[1] + gz * BL[2]);
-      fa = ab + k * (gx * BP[0] + gy * BP[1] + gz * BP[2]);
-      fs = sb - k * (gx * BS[0] + gy * BS[1] + gz * BS[2]);
-    }
+    const c0 = al * W.tan + 1.2 - pr;
+    // gradient of the cone's boundary value: tan along the axis, -1 radially
+    const ir = pr > 1e-6 ? 1 / pr : 0, kc = c0 / (1 + W.tan * W.tan);
+    const gx = W.tan * W.u[0] - px * ir, gy = W.tan * W.u[1] - py * ir, gz = W.tan * W.u[2] - pz * ir;
+    let cl = lb - kc * (gx * BL[0] + gy * BL[1] + gz * BL[2]), ca = ab + kc * (gx * BP[0] + gy * BP[1] + gz * BP[2]), cs = sb - kc * (gx * BS[0] + gy * BS[1] + gz * BS[2]);
+    // the caps: behind the heart along the axis, and the coronal plane postA
+    const e1 = W.len - al, e2 = ab - LUNG_SHAPE.postA;
+    const e = smin(e1, e2, LUNG_SHAPE.capK), we = smixW(e1, e2, LUNG_SHAPE.capK);         // weight of e2
+    const el = lb + e1 * (W.u[0] * BL[0] + W.u[1] * BL[1] + W.u[2] * BL[2]) * (1 - we);
+    const ea = ab - e1 * (W.u[0] * BP[0] + W.u[1] * BP[1] + W.u[2] * BP[2]) * (1 - we) - e2 * we;
+    const es = sb + e1 * (W.u[0] * BS[0] + W.u[1] * BS[1] + W.u[2] * BS[2]) * (1 - we);
+    const c = smin(c0, e, LUNG_SHAPE.capK), wc = smixW(c0, e, LUNG_SHAPE.capK);         // weight of the cap
+    cl += (el - cl) * wc; ca += (ea - ca) * wc; cs += (es - cs) * wc;
+    if (g < -1e8) { g = c; fl = cl; fa = ca; fs = cs; continue; }
+    const wj = 1 - smixW(g, c, LUNG_SHAPE.coneK);                                  // (smooth max: weight of c)
+    g = smax(g, c, LUNG_SHAPE.coneK);
+    fl += (cl - fl) * wj; fa += (ca - fa) * wj; fs += (cs - fs) * wj;
   }
   // the lung's edge is a lobulated margin (the lingula, the cardiac notch, the
   // fissures), not the ruled surface of a cone: the boundary undulates
   if (g > -LOBE_REACH && g < LOBE_REACH) g += lungLobulation(fl, fa, fs);
+  // the posterior mediastinum (no lobulation: the oesophagus stays clear), and
+  // the right lung's anterior region, both joined smoothly
+  g = smax(g, ko, MED_KO.k);
+  if (gR < 1e8) g = smin(g, gR, LUNG_SHAPE.joinK);
   if (ab < 0) {
     // the left pleura/lung wraps the descending aorta posterolaterally: aerated lung
     // from AORTA_PLEURA behind the aortic wall (the bright pleural line behind it
@@ -3107,7 +3767,11 @@ function isLung(x, y, z) {
     const od = Math.hypot(ox, oy, oz);
     const pl = ox * (BL[0] * 0.5 + BP[0] * 0.85) + oy * (BL[1] * 0.5 + BP[1] * 0.85) + oz * (BL[2] * 0.5 + BP[2] * 0.85);
     const s1 = Math.max(DTA_R + AORTA_PLEURA - od, 0.45 * od - pl, od - 6);
-    return smin(s1, g, 2.5) < 0;
+    // (and nowhere nearer the aortic wall than AORTA_PLEURA: since the window cones
+    // end behind the heart, the general boundary also reaches the aorta below the
+    // level of the LA, and the mediastinal fat round it keeps the pleura off it)
+    // (nor inside the vertebral column, which the shell behind the aorta reaches)
+    return smax(smin(s1, g, 2.5), Math.max(-sdCapsule(x, y, z, DTA_P[0], DTA_P[1], DTA_P[2], DTA_BOT[0], DTA_BOT[1], DTA_BOT[2], DTA_R + AORTA_PLEURA), spineKeepOut(lb, ab, sb)), 0.3) < 0;
   }
   return g < 0;
 }

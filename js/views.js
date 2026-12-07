@@ -15,7 +15,7 @@
 // A probe is { pos, dir, lat, normal, target }: dir = beam centre, lat = screen
 // right, normal = dir x lat (right-handed). Depths are real clinical settings.
 
-import { LM, BODY_AX, BODY, anatomyParams, epiDist, lumenDist, bodyClassify, PERI, stomachDist } from './anatomy.js';
+import { LM, BODY_AX, BODY, anatomyParams, epiDist, lumenDist, bodyClassify, PERI, stomachDist, diaphragmBelow } from './anatomy.js';
 import { norm, vadd, vsub, vscale, vdot, vcross, vrot } from './mathutils.js';
 import { VALVE_DEFS, geometryAt } from './cardiac-model.js';
 
@@ -26,6 +26,32 @@ export function probeFrom(target, dir, right, standoff) {
   const lat = norm(vsub(right, vscale(d, vdot(right, d))));
   const normal = vcross(d, lat);
   return { pos: vsub(target, vscale(d, standoff)), dir: d, lat, normal, target: target.slice() };
+}
+// Views that follow a moving landmark give its offset o = view.track(A) from where
+// it lies at end-diastole. By default the transducer slides with it (the apical
+// windows, the TEE tip in the oesophagus). With trackMode 'pivot' the transducer
+// stays on its window and the plane is turned about it, by the smallest rotation
+// that takes the landmark (probe.target) onto target + o: a parasternal view
+// follows the root by tilting, as a sonographer does, and does not slide its
+// near field under the lung (review 13, TTE-7).
+function pivotTo(probe, target) {
+  const a = norm(vsub(probe.target, probe.pos)), b = norm(vsub(target, probe.pos));
+  const ax = vcross(a, b), s = Math.hypot(ax[0], ax[1], ax[2]), c = vdot(a, b);
+  if (s < 1e-9) return { ...probe, target };
+  const k = vscale(ax, 1 / s);
+  const rot = (v) => vadd(vadd(vscale(v, c), vscale(vcross(k, v), s)), vscale(k, vdot(k, v) * (1 - c)));
+  return { ...probe, dir: rot(probe.dir), lat: rot(probe.lat), normal: rot(probe.normal), target };
+}
+export function applyTrack(probe, view, A) {
+  if (!view || !view.track || !A) return probe;
+  const o = view.track(A), target = probe.target && vadd(probe.target, o);
+  return view.trackMode === 'pivot' && target ? pivotTo(probe, target) : { ...probe, pos: vadd(probe.pos, o), target };
+}
+// the probe such a view has at another instant of the cycle (Aref), from its live one (at A)
+export function retrack(probe, view, A, Aref) {
+  if (!view || !view.track || !A || !Aref) return probe;
+  const d = vsub(view.track(Aref), view.track(A)), target = probe.target && vadd(probe.target, d);
+  return view.trackMode === 'pivot' && target ? pivotTo(probe, target) : { ...probe, pos: vadd(probe.pos, d), target };
 }
 // Parasternal windows look through ~2 cm of chest wall (skin, fat, pectoralis,
 // intercostal muscle) before the first cardiac structure. Rather than a fixed
@@ -83,7 +109,7 @@ const A4C_TILT = LM.A4C_TILT;
 // to the crux runs behind the mid-cavity and through the posterior papillary
 // heads (a slit-like end-systolic cavity crossed by a muscle bar); this one cuts
 // the mid and apical LV through its long axis, as the A2C and A3C do.
-const A4C_APEX_FWD = 0.5;                        // cm, heart +z (anterior)
+const A4C_APEX_FWD = LM.A4C_APEX_FWD;            // cm, heart +z (anterior)
 const A4C_APEX_LAT = 1.2;                        // cm, toward screen-right
 function a4cProbe() {
   const CRUX = vadd(CRUX0, [0, 0, -A4C_TILT]);
@@ -275,7 +301,13 @@ const APICAL_TRACK = (A) => [0, A.lv.apexShift || 0, 0];
 // probe on. The probe also slides `lat` of the descent toward screen-right along
 // the chest wall, so the far field of the sector does not dip below the heart into
 // the liver as the plane moves apically. (Kept small: a larger slide puts the
-// window over the lung edge, a larger track shows the liver.)
+// window over the lung edge, a larger track shows the liver.) Review 13 repair
+// trial: at k 0.3 the plane lies 0.41 cm beyond the posteromedial head's tip
+// centre at end-systole (that head sits on the inferior wall, where the tilted
+// plane lies higher) and cuts its cap (ES / ED area 0.41); k 0.45 / 0.55 / 0.65
+// give 0.74 / 0.87 / 0.97, but 0.65 puts 5.1 % liver and stomach in the ES
+// sector (limit 2.5), shortens the PH straight septal edge to 1.35 cm (>= 1.5)
+// and takes the VSD jet out of the plane; kept at 0.3.
 function papTrack(probe, k, lat = 0) {
   let pr = null;
   return (A) => {
@@ -288,7 +320,7 @@ function papTrack(probe, k, lat = 0) {
 // A4C: as the root descends in systole the sonographer's small posterior tilt
 // keeps the plane off it (as at end-diastole), so the root-clearance shell of the
 // atria is never brought into the upper septum as a false crux 'mass'
-const A4C_ROOT_TRACK = 0.25;                         // cm of posterior tilt per cm of root descent
+const A4C_ROOT_TRACK = LM.A4C_ROOT_TRACK;            // cm of posterior tilt per cm of root descent
 let _a4cN = null;
 function a4cTrack(A) {
   if (!_a4cN) _a4cN = a4cProbe().normal;
@@ -301,7 +333,8 @@ export const TTE_VIEWS = {
   // (14.5 cm deep: the PA bifurcation and both branch origins and the LA body
   // behind the root; the sector's far-left corner, low on the patient's right,
   // stops short of the liver dome)
-  PSAX_AV: { probe: psaxAvProbe, depth: 14.5, track: (A) => [0, 0.8 * (A.lv.A[1] - A0.lv.A[1]), 0] },   // follows the root's descent
+  // follows the root's descent by tilting the plane about the transducer (trackMode 'pivot', applyTrack)
+  PSAX_AV: { probe: psaxAvProbe, depth: 14.5, track: (A) => [0, 0.8 * (A.lv.A[1] - A0.lv.A[1]), 0], trackMode: 'pivot' },
   A4C: { probe: a4cProbe, depth: 17, track: a4cTrack },
   // (15 cm deep: the LA and its roof; the PA bifurcation and the right PA lie
   // just beyond the LA roof in this plane and run along the beam to 17 cm)
@@ -326,6 +359,18 @@ export const TTE_VIEWS = {
 // great artery in the far field (rolled 35 / tilted 15 it cuts ~9 cm2 of the
 // aortic root). The IVC, near vertical, crosses this tilted long-axis plane at
 // ~40 deg (as it crosses the PLAX): its mouth is cut, not a length of tube.
+// (Review 13, TTE-4: the round echo that floated in the RV on this plane was the
+// moderator band cut across its middle. A re-search over rolls 10-38, tilts 2-22
+// and CS weights 0.4-0.8 (144 planes) found no plane that spares the septum and
+// misses the band: the band section vanishes only where the plane passes on the
+// septal side of the band's septal end, and then 6-15 % of the sector is septum
+// and LV. The plane is therefore unchanged and the anatomy carries the fix: the
+// anterior papillary muscle runs through the band where this plane crosses it
+// (anatomy.js APM_BAND, 0.57-0.79 cm from the septal end over the cycle) and on
+// to the anterior wall, so the plane cuts the muscle along its length with its
+// chordae. The window also lies at the lung edge - first lung at 2.05 cm in five
+// cases: no roll, tilt or CS weight clears it, and the 60 deg swing that does
+// meets the tricuspid inflow at 23 deg; that is the parasternal lung window's.)
 // Within it the beam runs posteriorly from the chest wall, swung RVIT_SWING
 // toward the inflow axis (the probe angled inferomedially toward the right hip),
 // so the beam crosses the valve from the RV into the RA, meeting the tricuspid
@@ -512,34 +557,41 @@ function teeClear(pr) {
 // defect with some margin: with the station at r 1.5 / 1.8 / 2.0 / 2.2 the fossa
 // lies 40 / 38 / 37 / 35 deg left of the beam, against the 45 deg sector edge,
 // and the defect's LA-RA lumen contact in the ME4C reads 0.2 / 0.4 / 0.6 / 0.8 cm.)
-// Below the gastro-oesophageal junction (s = TEE_GEJ) the path
-// enters the stomach: the fundus contact under the inferior wall (the transgastric
-// views) and, further on toward the apex, the deep transgastric position.
-const TEE_PATH_KNOTS = [[-6, 0], [-4, 0.6], [-2, 1.7], [-0.5, 2.2], [2.5, 2.2], [4.5, 1.6], [7.0, 1.4], [9.0, 0.6], [11, 0]];
-export const TEE_GEJ = -6;
+// Below the LA the oesophagus swings left and forward, in front of the descending
+// aorta, to the hiatus (review 13, TEE-4: anatomy.js GASTRIC_BODY.hiatus, at the
+// diaphragm), where it ends: the gastro-oesophageal junction, s = TEE_GEJ.
+// TEE_PATH_POST: the same kind of knots for its posterior offset (0 above s = -5,
+// so the path behind the heart is as before). Below the junction the path runs on
+// through the stomach (teePathAt: the cardia, the fundus under the TG mid contact,
+// the body along the greater curvature, the deep transgastric lumen).
 const _S = BODY_AX.S, _ER = norm(vsub(BODY_AX.R, vscale(_S, vdot(BODY_AX.R, _S))));
+const _EP = norm(vcross(_ER, _S)), _EPs = vdot(_EP, BODY_AX.P) > 0 ? 1 : -1;
+const _HIA = vsub(LM.GASTRIC_BODY.hiatus, ESO);
+export const TEE_GEJ = vdot(_HIA, _S);
+const TEE_PATH_KNOTS = [[TEE_GEJ, vdot(_HIA, _ER)], [-6.6, 0], [-6, 0], [-4, 0.6], [-2, 1.7], [-0.5, 2.2], [2.5, 2.2], [4.5, 1.6], [7.0, 1.4], [9.0, 0.6], [11, 0]];
+const TEE_PATH_POST = [[TEE_GEJ, _EPs * vdot(_HIA, _EP)], [-5, 0]];
 // Fritsch-Butland slopes of the monotone cubic through the knots (flat at both ends)
-const _KM = (() => {
-  const K = TEE_PATH_KNOTS, n = K.length, d = [], m = new Array(n).fill(0);
+const fbSlopes = (K) => {
+  const n = K.length, d = [], m = new Array(n).fill(0);
   for (let i = 0; i + 1 < n; i++) d.push((K[i + 1][1] - K[i][1]) / (K[i + 1][0] - K[i][0]));
   for (let i = 1; i + 1 < n; i++) {
     const h0 = K[i][0] - K[i - 1][0], h1 = K[i + 1][0] - K[i][0];
     if (d[i - 1] * d[i] > 0) m[i] = 3 * (h0 + h1) / ((2 * h1 + h0) / d[i - 1] + (h1 + 2 * h0) / d[i]);
   }
   return m;
-})();
-function teePathR(s) {
-  const K = TEE_PATH_KNOTS;
+};
+const _KM = fbSlopes(TEE_PATH_KNOTS), _KP = fbSlopes(TEE_PATH_POST);
+function knotCubic(K, KM, s) {
   if (s <= K[0][0]) return K[0][1];
   for (let i = 0; i + 1 < K.length; i++) {
     if (s > K[i + 1][0]) continue;
     const h = K[i + 1][0] - K[i][0], t = (s - K[i][0]) / h, t2 = t * t, t3 = t2 * t;
-    return (2 * t3 - 3 * t2 + 1) * K[i][1] + (t3 - 2 * t2 + t) * h * _KM[i] + (-2 * t3 + 3 * t2) * K[i + 1][1] + (t3 - t2) * h * _KM[i + 1];
+    return (2 * t3 - 3 * t2 + 1) * K[i][1] + (t3 - 2 * t2 + t) * h * KM[i] + (-2 * t3 + 3 * t2) * K[i + 1][1] + (t3 - t2) * h * KM[i + 1];
   }
   return K[K.length - 1][1];
 }
 export function teePathPoint(s) {
-  return vadd(vadd(ESO, vscale(_S, s)), vscale(_ER, teePathR(s)));
+  return vadd(vadd(vadd(ESO, vscale(_S, s)), vscale(_ER, knotCubic(TEE_PATH_KNOTS, _KM, s))), vscale(_EP, _EPs * knotCubic(TEE_PATH_POST, _KP, s)));
 }
 // The mid-oesophageal station: ONE probe position and beam from which the ME
 // four-chamber, commissural, two-chamber and long-axis views are reached by
@@ -558,9 +610,31 @@ export function teePathPoint(s) {
 // four-chamber sector (~35 deg left of the beam), the 2C plane at +90 deg holds
 // the appendage beside the anterior mitral annulus, and the ME LAX holds the
 // LVOT, cusps and root ~29 deg right of the beam.
-const ME_S = 1.0, ME_AIM = 0.65, ME_POST = 0.4;
+// ME_TURN: the shaft turned toward the patient's right (deg, about the
+// oesophageal path tangent, as teeManipulate's rotate) from that aim, shared by
+// the ME four-chamber, commissural, two-chamber and long-axis views, so their
+// 'same transducer and beam' relations hold. It stays 0 (review 13, TEE-6): the
+// four-chamber RA is cut by the left sector edge (RA / LA 0.44 ED, 0.56 ES), and
+// a turn would bring it in, but 10 / 15 / 18 / 20 deg were audited and each
+// breaks rows that hold today: the ME4C LV long axis leaves the beam (> 12 deg),
+// the apex leaves the ME4C + 60 / 90 / 130 deg planes (2.6-3.2 cm), the
+// commissural plane takes 17 cm2 of RV, the two-chamber plane loses the appendage
+// (0-0.7 cm2) and gains RV, the long-axis plane loses root lumen, and the
+// omniplane readout of the four-chamber preset goes negative. Review 13 repair
+// trial (the ME2C, MECOMM and MELAX presets free to be re-derived): 8 / 10 / 12 deg
+// give RA / LA 0.59 / 0.62 / 0.65 at ED and 0.71 / 0.73 / 0.75 at ES, but the beam
+// then misses the LV apex, which stands 1.26-1.66-2.04 / 1.60-2.05-2.49 /
+// 1.39-1.72-2.06 cm off the ME4C + 60 / 90 / 130 deg planes (0.35 / 0.18 / 0.11
+// unturned; row range 0-1): no preset constant can bring it back without undoing
+// the turn, so the turn is not adopted. Other stations
+// (height, aim) on the path do not reach RA / LA 0.7 either. The RA needs the
+// oesophagus-to-RA geometry re-solved (audit rows 'ME4C: RA area / LA area',
+// KNOWN-FAIL).
+const ME_S = 1.0, ME_AIM = 0.65, ME_POST = 0.4, ME_TURN = 0;
 function meBaseProbe() {
-  const pos = teePathPoint(ME_S), tgt = vadd(vadd(M, vscale(vsub(APEX, M), ME_AIM)), [0, 0, -ME_POST]);
+  const pos = teePathPoint(ME_S), tgt0 = vadd(vadd(M, vscale(vsub(APEX, M), ME_AIM)), [0, 0, -ME_POST]);
+  const tan = teePathTangent(teePathParam(pos)), turn = ROT_SIGN * ME_TURN * Math.PI / 180;
+  const tgt = vadd(pos, vrot(vsub(tgt0, pos), tan, turn));
   const dir = norm(vsub(tgt, pos));
   const { lft } = teeFrame(dir);                     // 0 deg: the patient's left on the screen-right
   return teeClear(probeFrom(tgt, dir, lft, Math.hypot(...vsub(tgt, pos))));
@@ -640,7 +714,7 @@ function tgsaxProbe() {
   while (t < 8 && stomachDist(...vsub(c, vscale(n, t))) > 0) t += 0.02;
   return probeFrom(c, n, [1, 0, 0], t);
 }
-// ME LAA (~60-90 deg, turned left): the appendage along its length as a finger
+// ME LAA (~90-110 deg, turned left; see below): the appendage along its length
 // on the screen-right of the LA, the LSPV beside it across the warfarin ridge.
 // The plane holds the oesophagus and the LAA ostium; its roll about that line is
 // the one that lays the most appendage lumen in plane while keeping the LSPV
@@ -668,7 +742,7 @@ function melaaTrack(A) {
 // transducer then slides within that plane to where it crosses the oesophageal
 // path, ~1 cm lower and ~2 cm to the right: the same plane and beam direction,
 // seen from the probe's place in the oesophagus.)
-const MELAA_TURN = [-8, 0, 8], MELAA_TILT = [-16, -8, 0, 8, 16], MELAA_DEPTH = 8;
+const MELAA_TURN = [-8, 0, 8], MELAA_TILT = [-16, -8, 0, 8, 16], MELAA_DEPTH = 6.5;
 function melaaScore(p, A) {
   const c = { laa: 0, la: 0, pv: 0, rv: 0, ao: 0, myo: 0, lvm: 0, out: 0 }, h = 0.3;
   for (let d = h; d < MELAA_DEPTH; d += h) for (let x = -d * 0.75; x <= d * 0.75; x += h) {
@@ -676,9 +750,11 @@ function melaaScore(p, A) {
     const q = vadd(p.pos, vadd(vscale(p.dir, d), vscale(p.lat, x)));
     const k = bodyClassify(q[0], q[1], q[2], A).code;
     if (k === BODY.LA) {
-      if (lumenDist(...q, A, 'LAA') < 0 && lumenDist(...q, A, 'LA_BODY') > 0) c.laa++;
-      else if (lumenDist(...q, A, 'PV') < 0) c.pv++;
-      else c.la++;
+      // beyond the LA body: vein or appendage by the nearer lumen (a vein
+      // lumen inside the LA body is LA, not LSPV)
+      if (lumenDist(...q, A, 'LA_BODY') <= 0) c.la++;
+      else if (lumenDist(...q, A, 'PV') < lumenDist(...q, A, 'LAA')) c.pv++;
+      else c.laa++;
     } else if (k === BODY.RV) c.rv++;
     else if (k === BODY.AO) c.ao++;
     else if (k === BODY.MYO) { c.myo++; if (lumenDist(...q, A, 'LV_EPI') < 0) c.lvm++; }
@@ -687,9 +763,84 @@ function melaaScore(p, A) {
   for (const key in c) c[key] *= h * h;
   return c;
 }
+// (Review 13, TEE-8 / WI14: the named ME LA appendage view (Hahn 2013 #15, ~90-110
+// deg) is taken from the ME station (meBaseProbe): the probe turned left
+// (MELAA_ROT), a little flexed (MELAA_FLEX), withdrawn or advanced up to MELAA_ADV
+// cm and the omniplane in MELAA_OMNI (transducer frame), the plane holding the
+// LSPV ostium and the warfarin ridge within 0.4 cm, the beam within MELAA_BEAM deg
+// of the ME beam, the appendage tip on the screen-right; scored as before
+// (melaaScore at end-diastole and end-systole). The earlier near-transverse plane
+// (~14 deg, 2 cm deeper) is the 0 deg centring step of an LAA sweep.
+// Among those planes the preset takes the one with the largest worst margin over
+// the appendage (>= 2.5 cm2, >= 2.6 cm long), LSPV (>= 0.5 cm2 beyond the LA body)
+// and LV myocardium (<= 2 cm2) at both phases (melaaSection), at 6.5 cm depth: at
+// 90-120 deg the LV base enters below ~6.5 cm as soon as the LSPV is in plane.)
+const MELAA_OMNI = [90, 120], MELAA_ROT = [-20, 0], MELAA_FLEX = [-20, 20], MELAA_ADV = [-1.5, 1.5], MELAA_BEAM = 25;
 function melaaProbe() {
   if (_melaa) return { ..._melaa, pos: _melaa.pos.slice(), target: _melaa.target.slice() };
-  const aa = A0.la.aa, v = A0.pv.veins[0], tip = aa[2].b;
+  const me = meBaseProbe(), aa = A0.la.aa, v = A0.pv.veins[0], tip = aa[aa.length - 1].b;
+  const rg = vscale(vadd(A0.pv.ridge.a, A0.pv.ridge.b), 0.5);
+  const lead = (A) => vscale(vadd(A.la.aa[0].b, A.pv.veins[0].w), 0.5);
+  const shiftES = (p) => ({ ...p, pos: vadd(p.pos, vscale(p.normal, vdot(vsub(lead(A_ES), lead(A0)), p.normal))) });
+  // stage 1: planes holding the LSPV ostium and the ridge, the beam near the ME
+  // beam, the appendage tip right of the beam, some appendage and vein lumen
+  const cands = [];
+  for (let adv = MELAA_ADV[0]; adv <= MELAA_ADV[1]; adv += 0.5) for (let rot = MELAA_ROT[0]; rot <= MELAA_ROT[1]; rot += 5)
+    for (let f = MELAA_FLEX[0]; f <= MELAA_FLEX[1]; f += 5) for (let th = MELAA_OMNI[0]; th <= MELAA_OMNI[1]; th += 5) for (let lf = -30; lf <= 30; lf += 10) {
+      const p = teeManipulate(me, { advance: adv, rotate: rot, flex: f, omni: th, lateral: lf });
+      const n = p.normal, dv = Math.abs(vdot(vsub(v.a, p.pos), n)), dr = Math.abs(vdot(vsub(rg, p.pos), n));
+      const beam = Math.acos(Math.min(1, vdot(p.dir, me.dir))) * 180 / Math.PI;
+      if (dv > 0.4 || dr > 0.4 || beam > MELAA_BEAM || vdot(vsub(tip, p.pos), p.lat) < 1.5) continue;
+      const s = [melaaScore(p, A0), melaaScore(shiftES(p), A_ES)];
+      if (Math.min(s[0].laa, s[1].laa) < 2 || Math.min(s[0].pv, s[1].pv) < 0.4) continue;
+      cands.push(p);
+    }
+  // stage 2: the plane with the largest worst margin, at end-diastole and
+  // end-systole, over appendage lumen >= 2.5 cm2 and >= 2.6 cm long in plane,
+  // LSPV lumen >= 0.5 cm2 and LV myocardium <= 2 cm2 (0.1 cm sampling)
+  let pick = null;
+  for (const p of cands) {
+    const m = Math.min(...[[p, A0], [shiftES(p), A_ES]].map(([q, A]) => {
+      const r = melaaSection(q, A);
+      return Math.min(r.laa - 2.5, r.len - 2.6, 3 * (r.pv - 0.5), 2 - r.lvm);
+    }));
+    if (!pick || m > pick.m) pick = { m, p };
+  }
+  if (pick) { _melaa = pick.p; return melaaProbe(); }
+  return melaaProbeTransverse();
+}
+// The ME LAA section at 0.1 cm across the whole sector: appendage lumen beyond the
+// LA body (area and in-plane length), LSPV lumen beyond the LA body, LV myocardium
+function melaaSection(p, A) {
+  const h = 0.1, laa = []; let pv = 0, lvm = 0;
+  for (let d = h; d < MELAA_DEPTH; d += h) for (let x = -d; x <= d; x += h) {
+    if (Math.hypot(x, d) > MELAA_DEPTH || Math.abs(Math.atan2(x, d)) > TEE_HALF) continue;
+    const q = vadd(p.pos, vadd(vscale(p.dir, d), vscale(p.lat, x)));
+    const k = bodyClassify(q[0], q[1], q[2], A).code;
+    if (k === BODY.LA && lumenDist(...q, A, 'LA_BODY') > 0) { if (lumenDist(...q, A, 'PV') < lumenDist(...q, A, 'LAA')) pv++; else laa.push([x, d]); }
+    else if (k === BODY.MYO && lumenDist(...q, A, 'LV_EPI') < 0) lvm++;
+  }
+  let len = 0;
+  for (let t = 0; t < Math.PI; t += 0.05) {
+    let mn = 1e9, mx = -1e9;
+    for (const [x, d] of laa) { const u = x * Math.cos(t) + d * Math.sin(t); mn = Math.min(mn, u); mx = Math.max(mx, u); }
+    if (laa.length) len = Math.max(len, mx - mn);
+  }
+  return { laa: laa.length * h * h, len, pv: pv * h * h, lvm: lvm * h * h };
+}
+// LV myocardium (cm2) across the whole sector to MELAA_DEPTH
+function lvMyoArea(p, A, h = 0.3) {
+  let n = 0;
+  for (let d = h; d < MELAA_DEPTH; d += h) for (let x = -d; x <= d; x += h) {
+    if (Math.hypot(x, d) > MELAA_DEPTH || Math.abs(Math.atan2(x, d)) > TEE_HALF) continue;
+    const q = vadd(p.pos, vadd(vscale(p.dir, d), vscale(p.lat, x)));
+    if (bodyClassify(q[0], q[1], q[2], A).code === BODY.MYO && lumenDist(...q, A, 'LV_EPI') < 0) n++;
+  }
+  return n * h * h;
+}
+// the earlier near-transverse LAA plane (the fallback when no ME-station plane qualifies)
+function melaaProbeTransverse() {
+  const aa = A0.la.aa, v = A0.pv.veins[0], tip = aa[aa.length - 1].b;
   const rg = vscale(vadd(A0.pv.ridge.a, A0.pv.ridge.b), 0.5);
   const tgt0 = vscale(vadd(aa[0].b, v.w), 0.5);
   const d0 = norm(vsub(tgt0, ESO));
@@ -774,14 +925,25 @@ function meAvSaxProbe() {
 // Eustachian valve or the LA near field (see the TEE path rows). The plane holds
 // the transducer, the SVC axis BICAVAL_T[0] cm above its orifice and the IVC axis
 // BICAVAL_T[1] cm below its orifice: both cavae then run in from the sides as
-// tubes (cut along ~2 cm each), the fossa lies within 0.45 cm of the plane, the
-// septum crosses the image for 3+ cm and the beam passes through the middle of
-// the LA body (not its septal edge), so the LA is a broad, echo-free near field.
+// tubes, the fossa lies within 0.45 cm of the plane, the septum crosses the
+// image for 3+ cm and the beam passes through the middle of the LA body (not its
+// septal edge), so the LA is a broad, echo-free near field.
 // The beam is aimed BICAVAL_AIM of the way from the IVC point to the SVC point.
-const BICAVAL_UP = 2.5;                          // cm withdrawn along the oesophagus
-const BICAVAL_OFF = [-0.3, -0.3];                 // cm: body-posterior, patient's-right share (within the lumen)
+// Review 13 re-aim: from 2.5 cm up with the beam halfway between points 1.5 /
+// 0.75 cm into the cavae the beam ran 33 deg caudally and the caval line sloped
+// 34 deg on screen (IVC 4.4 cm deeper than the SVC). Withdrawn 1.5 cm, with
+// the side offset tripled (BICAVAL_OFF[1] -0.9; the transducer 3.1 cm off the
+// path, was 2.5) and the beam aimed 0.7 of the way toward the SVC point, the
+// caval line slopes ~8 deg (IVC ~1.2 cm deeper) while the fossa, crista,
+// Eustachian valve, RA appendage, IVC tube, a smooth RA far wall and the LA near
+// field stay in plane (with the offset at -0.6 the IVC mouth bulges the RA far
+// wall 2 cm at end-systole).
+// (Grid over withdrawal 0-3 cm, offset, aim 0.3-0.8 and the caval points, review
+// 13: no offset toward the path keeps those rows with the line within 20 deg.)
+const BICAVAL_UP = 1.5;                          // cm withdrawn along the oesophagus
+const BICAVAL_OFF = [-0.3, -0.9];                 // cm: body-posterior, patient's-right share
 const BICAVAL_T = [1.5, 0.75];                   // cm along the SVC / IVC axes from their orifices
-const BICAVAL_AIM = 0.5;
+const BICAVAL_AIM = 0.7;
 let _bicaval = null;
 function meBicavalProbe() {
   if (!_bicaval) {
@@ -880,8 +1042,10 @@ function descAoSaxBuild() {
   }
   if (gap() < DESCAO_GAP) pr.pos = vsub(pr.pos, vscale(pr.dir, DESCAO_GAP - gap()));
   // the shaft turned DESCAO_TURN (to the patient's left) so the edge of the 90 deg
-  // sector clears the left lower pulmonary vein, the aorta still whole in the sector
-  return teeManipulate(pr, { rotate: DESCAO_TURN });
+  // sector clears the left lower pulmonary vein, the aorta still whole in the sector;
+  // omniplane 0 in the transducer frame (the path here runs ~17 deg off the body's
+  // cranial axis, so the body-left screen-right read -13 deg)
+  return teeManipulate(pr, { rotate: DESCAO_TURN, omni: 0 });
 }
 const DESCAO_TURN = -4;                              // deg
 export const TEE_VIEWS = {
@@ -912,47 +1076,102 @@ export const TEE_VIEWS = {
 // cranially — in the oesophagus from the ME4C up into the LVOT and aortic valve
 // (ME 5C), in the stomach up into the heart; - retroflexion: caudally, from the
 // ME4C down to the coronary sinus).
-function teeFrame(dir) {
-  const up = norm(vsub(_S, vscale(dir, vdot(_S, dir))));
+// The omniplane angle is read in the transducer's own frame (review 13, TEE-3 /
+// WI12): 'up' is the tip axis toward the mouth (the path tangent at the probe,
+// carried through turn, flex and advance, perpendicular to the beam), and 0 deg
+// lays the screen-right along up x beam. In the oesophagus that frame is the body's
+// cranial axis to within ~1 deg, with the patient's left on the screen-right at 0
+// deg; in the stomach the sign is the one carried through the gastro-oesophageal
+// junction (TEE_LSIGN_G), not the body's left, which is ill-conditioned there.
+// teeFrame(dir) with no tip axis: the body's cranial axis (oesophageal presets).
+let TEE_LSIGN_G = null;
+function teeFrame(dir, up0 = _S, gastric = false) {
+  const up = norm(vsub(up0, vscale(dir, vdot(up0, dir))));
   let lft = vcross(dir, up);
-  if (vdot(lft, BODY_AX.L) < 0) lft = vscale(lft, -1);
+  if (gastric) {
+    if (TEE_LSIGN_G == null) {
+      // an anterior beam at the junction, the patient's left on the screen-right
+      const t = teePathTangent(TEE_GEJ), d = norm(vsub(BODY_AX.A, vscale(t, vdot(BODY_AX.A, t))));
+      TEE_LSIGN_G = vdot(vcross(d, t), BODY_AX.L) > 0 ? 1 : -1;
+    }
+    lft = vscale(lft, TEE_LSIGN_G);
+  } else if (vdot(lft, BODY_AX.L) < 0) lft = vscale(lft, -1);
   return { up, lft };
 }
-// omniplane angle (deg) of a probe's imaging plane
+// the probe's tip axis (toward the mouth, perpendicular to the beam not required)
+// and whether the transducer lies in the stomach
+const _paramCache = new Map();
+function pathParamC(q) {
+  const key = q.join(',');
+  let u = _paramCache.get(key);
+  if (u === undefined) { if (_paramCache.size > 4000) _paramCache.clear(); u = teePathParam(q); _paramCache.set(key, u); }
+  return u;
+}
+const GASTRIC_U = 0.5;                               // cm below the junction: the gastric frame
+const tipOf = (p) => p.tip || teePathTangent(pathParamC(p.pos));
+const isGastric = (p) => pathParamC(p.pos) < TEE_GEJ - GASTRIC_U;
+// omniplane angle (deg) of a probe's imaging plane, in [-90, 270)
 export function teeOmni(p) {
-  const { up, lft } = teeFrame(p.dir);
-  return Math.atan2(vdot(p.lat, up), vdot(p.lat, lft)) * 180 / Math.PI;
+  const { up, lft } = teeFrame(p.dir, tipOf(p), isGastric(p));
+  const a = Math.atan2(vdot(p.lat, up), vdot(p.lat, lft)) * 180 / Math.PI;
+  return a < -90 ? a + 360 : a;
 }
 // The whole probe path as one coordinate u (cm): u >= TEE_GEJ is the oesophagus
 // (u = s of teePathPoint, + toward the mouth); below the junction u runs on along
-// the gastric polyline (GEJ -> TG SAX contact -> deep TG contact), u = TEE_GEJ
-// minus the distance travelled into the stomach. Advancing the probe lowers u.
+// the gastric centreline, u = TEE_GEJ minus the distance travelled into the
+// stomach. Advancing the probe lowers u. The gastric centreline is a smooth
+// (centripetal Catmull-Rom) curve through lumen points: the cardia, GASTRIC_IN
+// inside the TG mid contact, the fundus, the body along the greater curvature, and
+// GASTRIC_IN_DEEP inside the deep transgastric contact beneath the apex.
+const GASTRIC_IN = 0.45, GASTRIC_IN_DEEP = 0.3, GASTRIC_ARM = [0.65, 1.2], GASTRIC_ARM_IN = 60;
 let _gastric = null;
-function gastricPolyline() {
-  if (!_gastric) _gastric = [teePathPoint(TEE_GEJ), tgsaxProbe().pos, dtg5cProbe().pos];
+function gastricCurve() {
+  if (_gastric) return _gastric;
+  const G = LM.GASTRIC_BODY, tg = tgsaxProbe();
+  // the deep contact: the lumen surface on the continued LVOT axis
+  let t = G.deepT + G.deep.r;
+  while (t > G.deepT - 2 && stomachDist(...vsub(LM.A, vscale(G.ax, t))) < 0) t -= 0.02;
+  // under the TG mid contact the path runs across the beam (so the tip axis, and
+  // the omniplane frame, are well defined there): the contact sits on a convex
+  // edge of the fundus, the lumen lying toward the body (ch) and to one side, so
+  // the path comes in along sd (GASTRIC_ARM_IN deg from the cardia side -ch toward
+  // that side; nearer -ch it leaves the lumen) and leaves along ch (GASTRIC_ARM cm).
+  // The shaft there runs ~28 deg off the LV long axis (TG SAX readout ~28 deg).
+  const tgIn = vsub(tg.pos, vscale(tg.dir, GASTRIC_IN)), e0 = vsub(G.tube[0][1], G.fundus);
+  const ch = norm(vsub(e0, vscale(tg.dir, vdot(e0, tg.dir)))), _g = GASTRIC_ARM_IN * Math.PI / 180, sd = vadd(vscale(ch, -Math.cos(_g)), vscale(vcross(tg.dir, ch), Math.sin(_g)));
+  const pts = [teePathPoint(TEE_GEJ + 1), teePathPoint(TEE_GEJ), vscale(vadd(G.cardia[0], G.cardia[1]), 0.5), G.fundus,
+    vadd(tgIn, vscale(sd, GASTRIC_ARM[0])), tgIn, vadd(tgIn, vscale(ch, GASTRIC_ARM[1])), G.tube[0][1], vadd(G.tube[0][1], vscale(vsub(G.low, G.tube[0][1]), 0.6)), vsub(LM.A, vscale(G.ax, t + GASTRIC_IN_DEEP))];
+  const n = pts.length;
+  pts.push(vadd(pts[n - 1], vsub(pts[n - 1], pts[n - 2])));
+  const out = [pts[1]], cum = [0];
+  const tk = (a, b, t0) => t0 + Math.sqrt(Math.hypot(...vsub(b, a)));
+  for (let i = 1; i + 2 < pts.length; i++) {
+    const [P0, P1, P2, P3] = [pts[i - 1], pts[i], pts[i + 1], pts[i + 2]];
+    const t0 = 0, t1 = tk(P0, P1, t0), t2 = tk(P1, P2, t1), t3 = tk(P2, P3, t2);
+    const L = (a, b, ta, tb, x) => vadd(vscale(a, (tb - x) / (tb - ta)), vscale(b, (x - ta) / (tb - ta)));
+    for (let k = 1; k <= 40; k++) {
+      const x = t1 + (t2 - t1) * k / 40;
+      const A1 = L(P0, P1, t0, t1, x), A2 = L(P1, P2, t1, t2, x), A3 = L(P2, P3, t2, t3, x);
+      const B1 = L(A1, A2, t0, t2, x), B2 = L(A2, A3, t1, t3, x);
+      const q = L(B1, B2, t1, t2, x);
+      cum.push(cum[cum.length - 1] + Math.hypot(...vsub(q, out[out.length - 1]))); out.push(q);
+    }
+  }
+  _gastric = { pts: out, cum };
   return _gastric;
 }
 export const TEE_PATH_TOP = 12;                      // cm: the upper oesophagus, above the arch
-let _pathMin = null;
 export function teePathMin() {
-  if (_pathMin == null) {
-    const g = gastricPolyline();
-    let L = 0;
-    for (let i = 0; i + 1 < g.length; i++) L += Math.hypot(...vsub(g[i + 1], g[i]));
-    _pathMin = TEE_GEJ - L;
-  }
-  return _pathMin;
+  const g = gastricCurve();
+  return TEE_GEJ - g.cum[g.cum.length - 1];
 }
 export function teePathAt(u) {
   if (u >= TEE_GEJ) return teePathPoint(Math.min(u, TEE_PATH_TOP));
-  const g = gastricPolyline();
-  let L = TEE_GEJ - u;
-  for (let i = 0; i + 1 < g.length; i++) {
-    const seg = vsub(g[i + 1], g[i]), l = Math.hypot(...seg);
-    if (L <= l || i + 2 === g.length) return vadd(g[i], vscale(seg, Math.min(L, l) / l));
-    L -= l;
-  }
-  return g[g.length - 1].slice();
+  const g = gastricCurve(), L = Math.min(TEE_GEJ - u, g.cum[g.cum.length - 1]);
+  let lo = 0, hi = g.cum.length - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (g.cum[m] <= L) lo = m; else hi = m; }
+  const f = (L - g.cum[lo]) / Math.max(1e-9, g.cum[hi] - g.cum[lo]);
+  return vadd(g.pts[lo], vscale(vsub(g.pts[hi], g.pts[lo]), f));
 }
 // unit tangent of the path at u, pointing toward the mouth (withdrawal); taken
 // over +/-0.6 cm so the frame turns through the junction rather than jumping
@@ -985,41 +1204,76 @@ function turnWith(v, a, b) {
   if (s < 1e-9) return v.slice();
   return vrot(v, k, Math.atan2(s, c));
 }
-export function teeManipulate(p, { omni = null, advance = 0, rotate = 0, flex = 0 } = {}) {
+// Tip flexion ranges (deg; review 13, TEE-11): the tip bends less in the
+// oesophagus than in the stomach, where anteflexion curls the beam back up
+// through the apex (the deep transgastric views need ~70-90 deg).
+export const TEE_FLEX_ESO = [-45, 45], TEE_FLEX_GASTRIC = [-90, 120], TEE_LFLEX = 45, TEE_TURN = 180;
+export function teeFlexRange(p) { return isGastric(p) ? TEE_FLEX_GASTRIC : TEE_FLEX_ESO; }
+// In the stomach the transducer rests against the wall its beam faces: after a
+// manipulation it is carried along the beam (forward through fluid, or back out of
+// the wall) to the lumen surface, within GASTRIC_SEAT cm.
+const GASTRIC_SEAT = 2.5;
+function gastricSeat(pos, dir) {
+  let sd = stomachDist(...pos);
+  if (sd < -0.02) {
+    for (let t = 0; t < GASTRIC_SEAT && sd < -0.02; t += 0.02) { pos = vadd(pos, vscale(dir, 0.02)); sd = stomachDist(...pos); }
+    return sd < -0.02 ? null : pos;
+  }
+  if (sd > 0) {
+    let q = pos;
+    for (let t = 0; t < GASTRIC_SEAT && sd > 0; t += 0.02) { q = vsub(q, vscale(dir, 0.02)); sd = stomachDist(...q); }
+    return sd > 0 ? null : q;
+  }
+  return pos;
+}
+// omni: the omniplane angle (deg; null keeps the probe's); advance (+) / withdraw
+// (-) along the path (cm); rotate: the shaft turned about the path tangent (+ to
+// the patient's right); flex: + anteflexion (the beam toward the tip axis, i.e.
+// toward the mouth: cranially in the oesophagus, back up into the heart in the
+// stomach), - retroflexion, clamped to the range at the final position; lateral:
+// the tip bent to the patient's right (+) or left (-), the beam swung about the
+// tip axis. The imaging plane keeps its omniplane angle in the transducer frame.
+export function teeManipulate(p, { omni = null, advance = 0, rotate = 0, flex = 0, lateral = 0 } = {}) {
   const om = omni == null ? teeOmni(p) : omni;
   let pos = p.pos.slice(), dir = p.dir.slice();
   let target = (p.target || vadd(p.pos, vscale(p.dir, 5))).slice();
-  if (!rotate && !flex && !advance && omni == null) return { ...p, pos, dir, lat: p.lat.slice(), normal: p.normal.slice(), target };
-  let tan = _S;
-  if (advance || rotate) {
-    const u0 = teePathParam(pos);
-    let u1 = u0;
-    if (advance) {
-      // the transducer moves along the path; the beam (and any offset of the
-      // transducer from the path centreline) turns with the path tangent
-      u1 = Math.max(teePathMin(), Math.min(TEE_PATH_TOP, u0 - advance));
-      const t0 = teePathTangent(u0), t1 = teePathTangent(u1), q0 = teePathAt(u0);
-      const rel = vsub(target, pos);
-      pos = vadd(teePathAt(u1), turnWith(vsub(pos, q0), t0, t1));
-      dir = norm(turnWith(dir, t0, t1)); target = vadd(pos, turnWith(rel, t0, t1));
-    }
-    tan = teePathTangent(u1);
+  if (!rotate && !flex && !advance && !lateral && omni == null) return { ...p, pos, dir, lat: p.lat.slice(), normal: p.normal.slice(), target };
+  let up = tipOf(p);
+  up = norm(vsub(up, vscale(dir, vdot(up, dir))));
+  const moved = !!(advance || rotate || flex || lateral);
+  let u1 = moved ? pathParamC(pos) : null;
+  if (advance) {
+    // the transducer moves along the path; the beam, the tip axis (and any offset
+    // of the transducer from the path centreline) turn with the path tangent
+    const u0 = u1;
+    u1 = Math.max(teePathMin(), Math.min(TEE_PATH_TOP, u0 - advance));
+    const t0 = teePathTangent(u0), t1 = teePathTangent(u1), q0 = teePathAt(u0);
+    const rel = vsub(target, pos);
+    pos = vadd(teePathAt(u1), turnWith(vsub(pos, q0), t0, t1));
+    dir = norm(turnWith(dir, t0, t1)); up = norm(turnWith(up, t0, t1)); target = vadd(pos, turnWith(rel, t0, t1));
   }
-  if (rotate) {
-    const a = ROT_SIGN * rotate * Math.PI / 180;
-    dir = vrot(dir, tan, a); target = vadd(pos, vrot(vsub(target, pos), tan, a));
-  }
+  const rot = (ax, a) => { dir = vrot(dir, ax, a); up = vrot(up, ax, a); target = vadd(pos, vrot(vsub(target, pos), ax, a)); };
+  if (rotate) rot(teePathTangent(u1), ROT_SIGN * rotate * Math.PI / 180);
+  const gas = moved && u1 < TEE_GEJ - GASTRIC_U;
   if (flex) {
-    // about the axis that tips the beam toward the body's cranial axis: +flex
-    // (anteflexion) raises dir.S, -flex (retroflexion) lowers it
-    let k = vcross(dir, _S);
-    if (Math.hypot(...k) < 0.15) k = p.normal;
-    const a = flex * Math.PI / 180;
-    dir = vrot(dir, k, a); target = vadd(pos, vrot(vsub(target, pos), k, a));
+    // about beam x tip axis: + swings the beam toward the tip axis
+    const [lo, hi] = gas ? TEE_FLEX_GASTRIC : TEE_FLEX_ESO;
+    rot(vcross(dir, up), Math.max(lo, Math.min(hi, flex)) * Math.PI / 180);
   }
-  const { up, lft } = teeFrame(dir), t = om * Math.PI / 180;
+  if (lateral) {
+    // about the tip axis: + swings the beam toward the patient's right
+    const { lft } = teeFrame(dir, up, gas), a = Math.max(-TEE_LFLEX, Math.min(TEE_LFLEX, lateral)) * Math.PI / 180;
+    const s = vdot(vcross(up, dir), lft) > 0 ? -1 : 1;
+    rot(up, s * a);
+  }
+  if (gas) {
+    const q = gastricSeat(pos, dir);
+    if (q) { target = vadd(target, vsub(q, pos)); pos = q; }
+  }
+  dir = norm(dir); up = norm(vsub(up, vscale(dir, vdot(up, dir))));
+  const { lft } = teeFrame(dir, up, moved ? gas : isGastric({ pos })), t = om * Math.PI / 180;
   const lat = norm(vadd(vscale(lft, Math.cos(t)), vscale(up, Math.sin(t))));
-  return { pos, dir, lat, normal: vcross(dir, lat), target };
+  return { pos, dir, lat, normal: vcross(dir, lat), target, tip: up };
 }
 // a TEE view as an omniplane preset of another view's probe position and beam
 const omniOf = (probe, omni) => { let c = null; return () => { if (!c) c = teeManipulate(probe(), { omni }); return { ...c, pos: c.pos.slice(), target: c.target.slice() }; }; };
@@ -1058,10 +1312,10 @@ const inPlaneAng = (p, q) => { const w = vsub(q, p.pos); return Math.atan2(vdot(
 // costs TG2C_W[4] times more. (The four head positions (two muscles, ED and ES)
 // are not coplanar: the heads move ~0.3 cm inward in systole. With the valve
 // inside the sector the best common plane holds them within ~0.36 cm; the search
-// settles at 0.37 / 0.38 cm with about half the chordae in plane at end-diastole.)
+// settles at 0.36 / 0.35 cm with half the chordae in plane at both phases.)
 // (From the TG mid station, ~3 cm from the apex,
 // the LV spans more than the 90 deg sector: the apex lies off its left edge.)
-const TG2C_ADV = [-2, 3], TG2C_W = [0.5, 3.0, 0.1, 1.0, 8.0], TG2C_HEAD = 0.3, TG2C_DEPTH = 13;
+const TG2C_OMNI = [90, 110], TG2C_ADV = [-2, 3], TG2C_W = [0.5, 6.0, 0.1, 1.0, 8.0], TG2C_HEAD = 0.3, TG2C_DEPTH = 13;
 let _tg2cG = null;
 const tg2cGeo = () => _tg2cG || (_tg2cG = [geometryAt(0, {}), geometryAt(0.42, {})]);   // end-diastole, end-systole (as A0, A_ES)
 const tg2cProbe = cachedProbe(() => {
@@ -1070,21 +1324,22 @@ const tg2cProbe = cachedProbe(() => {
   const mids = Gs.flatMap((G) => G.A.pap.map((pp) => vscale(vadd(pp.a, pp.b), 0.5)));
   const chords = Gs.flatMap((G) => G.chordae.filter((c) => !c.tv).flatMap((c) => [0, 0.25, 0.5, 0.75, 1].map((t) => vadd(c.a, vscale(vsub(c.b, c.a), t)))));
   let best = null;
-  const tryIt = (adv, th, f, rot) => {
+  const tryIt = (adv, th, f, rot, lf = 0) => {
     if (adv < TG2C_ADV[0] || adv > TG2C_ADV[1]) return;
-    const p = teeManipulate(tg, { omni: th, flex: f, advance: adv, rotate: rot });
+    const p = teeManipulate(tg, { omni: th, flex: f, advance: adv, rotate: rot, lateral: lf });
     const m = Math.max(...heads.map((h) => distToPlane(p, h))), mm = Math.max(...mids.map((h) => distToPlane(p, h)));
     const off = chords.reduce((n, q) => n + (distToPlane(p, q) > 0.3 ? 1 : 0), 0) / chords.length;
     const outside = (q) => { const a = Math.abs(inPlaneAng(p, q)) * 180 / Math.PI, z = vdot(vsub(q, p.pos), p.dir); return Math.max(0, a - 38) / 10 + Math.max(0, 1 - z) + Math.max(0, z - (TG2C_DEPTH - 1)); };
     const s = m + TG2C_W[4] * Math.max(0, m - TG2C_HEAD) + TG2C_W[0] * mm + TG2C_W[1] * off + TG2C_W[2] * Math.max(0, distToPlane(p, APEX) - 0.5)
       + TG2C_W[3] * [...heads, M].reduce((a, q) => a + outside(q), 0)
-      + 0.01 * (Math.abs(adv) + Math.abs(f) / 10 + Math.abs(rot) / 5);
-    if (!best || s < best.s) best = { s, p, k: [adv, th, f, rot] };
+      + 0.01 * (Math.abs(adv) + Math.abs(f) / 10 + Math.abs(rot) / 5 + Math.abs(lf) / 5)
+      + 200 * Math.max(0, gastricPathDist(p.pos) - 0.45) + 0.5 * Math.max(0, TG2C_OMNI[0] + 1 - teeOmni(p)) + 0.5 * Math.max(0, teeOmni(p) - TG2C_OMNI[1] + 1);
+    if (!best || s < best.s) best = { s, p, k: [adv, th, f, rot, lf] };
   };
-  // coarse grid, then a fine one about the best
-  for (let adv = TG2C_ADV[0]; adv <= TG2C_ADV[1]; adv += 0.5) for (let th = 40; th <= 140; th += 4) for (let f = -30; f <= 30; f += 6) for (const rot of [-30, -20, -10, 0, 10, 20, 30]) tryIt(adv, th, f, rot);
-  const [a0, t0, f0, r0] = best.k;
-  for (let adv = a0 - 1; adv <= a0 + 1; adv += 0.5) for (let th = t0 - 4; th <= t0 + 4; th += 1) for (let f = f0 - 6; f <= f0 + 6; f += 2) for (let rot = r0 - 5; rot <= r0 + 5; rot += 2.5) tryIt(adv, th, f, rot);
+  // coarse grid, then a fine one about the best (with lateral flex)
+  for (let adv = TG2C_ADV[0]; adv <= TG2C_ADV[1]; adv += 0.5) for (let th = TG2C_OMNI[0] - 10; th <= TG2C_OMNI[1] + 10; th += 4) for (let f = -30; f <= 30; f += 6) for (const rot of [-30, -20, -10, 0, 10, 20, 30]) for (const lf of [-20, 0, 20]) tryIt(adv, th, f, rot, lf);
+  const [a0, t0, f0, r0, l0] = best.k;
+  for (let adv = a0 - 1; adv <= a0 + 1; adv += 0.5) for (let th = t0 - 4; th <= t0 + 4; th += 1) for (let f = f0 - 6; f <= f0 + 6; f += 2) for (let rot = r0 - 5; rot <= r0 + 5; rot += 2.5) for (let lf = l0 - 10; lf <= l0 + 10; lf += 5) tryIt(adv, th, f, rot, lf);
   return best.p;
 });
 // TG long axis (~120-140 deg): from the TG mid station (the TG SAX contact, the
@@ -1095,23 +1350,40 @@ const tg2cProbe = cachedProbe(() => {
 // field to the screen-right. From this station the beam meets the LVOT flow at
 // ~40 deg (the model's root / LVOT geometry); the deep TG 5C, advanced to the
 // apex, is the window aligned with ejection for the AV CW / LVOT PW pair.
-const TGLAX_ADV = [0, 1.5], TGLAX_OMNI = [90, 160], TGLAX_OMNI_REF = 125;   // (the readout kept near the textbook 120-140 deg)
+// (review 13, TEE-1 / WI13) The plane also holds the LV along its length: the LV
+// axis (endocardial apex -> mitral centre) within TGLAX_LV deg of the plane, the
+// mitral centre within TGLAX_MV cm and the aortic valve within TGLAX_AV cm, the AV
+// inside the sector on the screen-right, the papillary heads off the plane (no free
+// head islands), the transducer on the gastric path; omniplane in the tip frame.
+// (The station lies ~3.5 cm off the apex-MV-AV plane: a compromise plane, the apex
+// near the left sector edge, the MV mid-right, the LVOT and AV far right.)
+const TGLAX_ADV = [0, 3], TGLAX_OMNI = [110, 145], TGLAX_LV = 10, TGLAX_MV = 1.0, TGLAX_AV = 0.8, TGLAX_HEAD = 0.5;
 const tgLaxProbe = cachedProbe(() => {
-  const tg = tgsaxProbe(), ax = norm(vsub(A, LM.LVOT0));
+  const tg = tgsaxProbe(), ax = norm(vsub(A, LM.LVOT0)), lvax = norm(vsub(M, APEX));
+  const heads = tg2cGeo().flatMap((G) => G.A.pap.map((pp) => pp.b));
   let best = null;
-  for (let adv = TGLAX_ADV[0]; adv <= TGLAX_ADV[1]; adv += 0.5) for (let f = -30; f <= 30; f += 3) for (let rot = -30; rot <= 30; rot += 5) {
-    const b = teeManipulate(tg, { advance: adv, flex: f, rotate: rot });
-    for (let th = 0; th < 180; th += 2) {
-      const p = teeManipulate(b, { omni: th }), om = teeOmni(p);
-      if (om < TGLAX_OMNI[0] || om > TGLAX_OMNI[1]) continue;
-      const avOff = distToPlane(p, A), avAng = inPlaneAng(p, A) * 180 / Math.PI;
-      if (avOff > 0.3 || avAng < 3 || avAng > 38) continue;
-      const rootOut = Math.asin(Math.min(1, Math.abs(vdot(LM.U_AO, p.normal)))) * 180 / Math.PI;
-      const beam = Math.acos(Math.min(1, Math.abs(vdot(norm(vsub(A, p.pos)), ax)))) * 180 / Math.PI;
-      const s = Math.max(0, rootOut - 3) + 0.15 * beam + avOff + 0.02 * (Math.abs(f) + Math.abs(rot)) + 0.03 * Math.max(0, Math.abs(om - TGLAX_OMNI_REF) - 10);
-      if (!best || s < best.s) best = { s, p };
-    }
-  }
+  const score = (p, adv, f, rot) => {
+    const om = teeOmni(p);
+    const lvOut = Math.asin(Math.min(1, Math.abs(vdot(lvax, p.normal)))) * 180 / Math.PI;
+    const mv = distToPlane(p, M), av = distToPlane(p, A), avAng = inPlaneAng(p, A) * 180 / Math.PI, mvAng = inPlaneAng(p, M) * 180 / Math.PI;
+    const beam = Math.acos(Math.min(1, Math.abs(vdot(norm(vsub(A, p.pos)), ax)))) * 180 / Math.PI;
+    const hd = Math.min(...heads.map((h) => distToPlane(p, h)));
+    return Math.max(0, lvOut - TGLAX_LV + 2) + 4 * Math.max(0, mv - TGLAX_MV + 0.25) + 4 * Math.max(0, av - TGLAX_AV + 0.1)
+      + 0.5 * Math.max(0, 5 - avAng) + 0.5 * Math.max(0, avAng - 38) + 0.3 * Math.max(0, Math.abs(mvAng) - 32) + 3 * Math.max(0, TGLAX_HEAD + 0.05 - hd)
+      + 0.5 * Math.max(0, TGLAX_OMNI[0] + 2 - om) + 0.5 * Math.max(0, om - TGLAX_OMNI[1] + 2)
+      + 200 * Math.max(0, gastricPathDist(p.pos) - 0.45)
+      + 0.1 * lvOut + 0.5 * (mv + av) + 0.02 * beam + 0.01 * (Math.abs(f) + Math.abs(rot) + 5 * adv);
+  };
+  const tryIt = (adv, f, rot, th) => {
+    if (adv < TGLAX_ADV[0] || adv > TGLAX_ADV[1]) return;
+    const p = teeManipulate(tg, { advance: adv, flex: f, rotate: rot, omni: th }), s = score(p, adv, f, rot);
+    if (!best || s < best.s) best = { s, p, k: [adv, f, rot, th] };
+  };
+  for (let adv = TGLAX_ADV[0]; adv <= TGLAX_ADV[1]; adv += 0.5) for (let f = -30; f <= 60; f += 6) for (let rot = -60; rot <= 60; rot += 10)
+    for (let th = TGLAX_OMNI[0]; th <= TGLAX_OMNI[1]; th += 5) tryIt(adv, f, rot, th);
+  const [a0, f0, r0, t0] = best.k;
+  for (let adv = a0 - 0.5; adv <= a0 + 0.5; adv += 0.25) for (let f = f0 - 6; f <= f0 + 6; f += 2) for (let rot = r0 - 10; rot <= r0 + 10; rot += 2.5)
+    for (let th = t0 - 5; th <= t0 + 5; th += 1) tryIt(adv, f, rot, th);
   return best.p;
 });
 // body-classifier areas (cm2) of a probe's sector at a coarse step (preset searches)
@@ -1129,36 +1401,86 @@ function sectorAreas(p, A, depth, h = 0.3) {
 // anteflexed and turned until the plane cuts the mitral leaflets (within 0.5 cm
 // of the mitral centre, the fish-mouth) across the LV long axis, the most LV and
 // the least atrial / aortic lumen in the sector.
-const tgBasalSaxProbe = cachedProbe(() => {
-  const tg = tgsaxProbe(), axl = norm(vsub(M, APEX));
-  let best = null;
-  for (let adv = -3; adv <= 1; adv += 0.5) for (let f = -10; f <= 50; f += 4) for (const rot of [-10, 0, 10]) {
-    const p = teeManipulate(tg, { advance: adv, flex: f, rotate: rot });
-    const mo = distToPlane(p, M);
-    if (mo > 0.5) continue;
-    const tilt = Math.acos(Math.min(1, Math.abs(vdot(axl, p.normal)))) * 180 / Math.PI;
-    const c = sectorAreas(p, A0, 12, 0.5);
-    const s = -c(BODY.LV) + 3 * mo + 0.2 * Math.max(0, tilt - 15) + 0.3 * (c(BODY.AO) + c(BODY.RA) + c(BODY.LA));
-    if (!best || s < best.s) best = { s, p };
+// (Review 13, WI13: the transducer also faces gastric wall across the sector -- the
+// share of beams meeting the wall shell within the first 0.8 cm, scored below
+// TGB_WALL -- and stays on the gastric path.)
+const TGB_WALL = 0.95;
+function gastricWallShare(p, half = TEE_HALF) {
+  let n = 0, hit = 0;
+  for (let a = -half; a <= half + 1e-9; a += half / 10) {
+    n++; const d = vadd(vscale(p.dir, Math.cos(a)), vscale(p.lat, Math.sin(a)));
+    for (let t = 0; t <= 0.8; t += 0.04) { const sd = stomachDist(...vadd(p.pos, vscale(d, t))); if (sd >= 0.03 && sd <= LM.GASTRIC.t) { hit++; break; } }
   }
+  return hit / n;
+}
+// (Review 13, TGBSAX repair: seated near the cardia the TG SAX contact cannot cut
+// the mitral level square -- the plane through the leaflets from there tilts ~30 deg
+// to the LV axis and loses the RV to the aortic root. The probe is withdrawn up the
+// gastric path toward the cardia, where the transducer lies level with the mitral
+// annulus beneath the base, then anteflexed, turned and the omniplane set so the
+// plane holds the leaflets within TGB_MV cm and lies within TGB_TILT deg of the LV
+// axis at end-diastole and end-systole (the plane tracking the annulus), with the
+// RV in the sector on the screen-left and the least aortic and atrial lumen. The
+// contact is then in the cardia, 0.3-0.4 cm inside the lumen surface with gastric wall
+// on every beam within 0.8 cm; seating it on the wall there would put it ~0.9 cm off
+// the path centreline.)
+const TGB_MV = 0.45, TGB_TILT = 14, TGB_ADV = [-6.5, -4.5], TGB_OMNI = [-5, 25];
+const tgBasalSaxProbe = cachedProbe(() => {
+  const tg = tgsaxProbe(), Ms = [A0.valves.mitral.c, A_ES.valves.mitral.c];
+  const axs = [norm(vsub(Ms[0], APEX)), norm(vsub(Ms[1], APEX))];
+  const tiltOf = (n, a) => Math.acos(Math.min(1, Math.abs(vdot(a, n)))) * 180 / Math.PI;
+  let best = null;
+  const tryIt = (adv, f, rot, lf, om, fine) => {
+    let p = teeManipulate(tg, { advance: adv, flex: f, rotate: rot, lateral: lf });
+    p = teeManipulate(p, { omni: teeOmni(p) + om });
+    const omr = teeOmni(p);
+    if (omr < TGB_OMNI[0] || omr > TGB_OMNI[1]) return;
+    if (gastricPathDist(p.pos) > 0.47 || stomachDist(...p.pos) > 0.05 || diaphragmBelow(...p.pos) < 0.2) return;
+    const mo = distToPlane(p, Ms[0]);
+    if (mo > TGB_MV) return;
+    const n = p.normal, p1 = { ...p, pos: vadd(p.pos, vscale(n, vdot(vsub(Ms[1], Ms[0]), n))) };
+    const tilt = Math.max(tiltOf(n, axs[0]), tiltOf(n, axs[1]));
+    if (tilt > TGB_TILT || gastricWallShare(p) < TGB_WALL) return;
+    const h = fine ? 0.3 : 0.5, c0 = sectorAreas(p, A0, 12, h), c1 = sectorAreas(p1, A_ES, 12, h);
+    const rv = Math.min(c0(BODY.RV), c1(BODY.RV)), lv = Math.min(c0(BODY.LV), c1(BODY.LV));
+    const s = -lv - Math.min(8, rv) + 0.5 * (c0(BODY.AO) + c1(BODY.AO) + c0(BODY.LA) + c1(BODY.LA) + c0(BODY.RA) + c1(BODY.RA))
+      + Math.max(0, tilt - 8) + 3 * mo + 20 * Math.max(0, 4 - rv);
+    if (!best || s < best.s) best = { s, p, k: [adv, f, rot, lf, om] };
+  };
+  for (let adv = TGB_ADV[0]; adv <= TGB_ADV[1]; adv += 0.5) for (let f = -5; f <= 30; f += 5) for (let rot = -40; rot <= 40; rot += 10)
+    for (let lf = -40; lf <= 40; lf += 20) for (let om = -20; om <= 0; om += 10) tryIt(adv, f, rot, lf, om, false);
+  const [a0, f0, r0, l0, o0] = best.k;
+  for (let adv = a0 - 0.25; adv <= a0 + 0.25; adv += 0.25) for (let f = f0 - 4; f <= f0 + 4; f += 2) for (let rot = r0 - 6; rot <= r0 + 6; rot += 3)
+    for (let lf = l0 - 10; lf <= l0 + 10; lf += 10) for (let om = o0 - 5; om <= o0 + 5; om += 5) tryIt(adv, f, rot, lf, om, true);
   return best.p;
 });
-// TG RV inflow (~100-160 deg): the probe at the TG mid station (the TG SAX
+// TG RV inflow (~90-125 deg): the probe at the TG mid station (the TG SAX
 // contact) at the two-chamber angle, turned to the patient's right onto the
-// tricuspid valve (within 0.8 cm of the plane), the omniplane and flex adjusted
-// for the most RV (end-diastole and end-systole) and RA: the RA, the tricuspid
-// leaflets and their chordae, the RV inflow and apex.
+// tricuspid valve, the omniplane and flex adjusted for the RV (end-diastole and
+// end-systole) and the RA at both phases: the RV apex on the screen-left, the
+// tricuspid leaflets and chordae near the centre, the RA on the right throughout
+// the cycle. (Review 13, TEE-9 / WI13: the RA is scored at both phases with a weight
+// comparable to the RV, and the tricuspid centre is held within TGRVIN_TV cm of the
+// plane and TGRVIN_ANG deg of the beam at both phases, so the search cannot push the
+// valve to the sector edge for RV area; the transducer stays on the gastric path.)
+const TGRVIN_OMNI = [90, 125], TGRVIN_TV = 0.5, TGRVIN_ANG = 25;
 const tgRvInProbe = cachedProbe(() => {
-  const b = teeManipulate(tgsaxProbe(), { omni: 90 }), om0 = teeOmni(b);
+  const tg = tgsaxProbe(), Ts = [A0.valves.tricuspid.c, A_ES.valves.tricuspid.c];
   let best = null;
-  for (let rot = 20; rot <= 80; rot += 10) for (let d = 0; d <= 90; d += 15) for (const f of [-25, -10, 5]) {
-    const p = teeManipulate(b, { rotate: rot, omni: om0 + d, flex: f });
-    const tv = distToPlane(p, T);
-    if (tv > 0.8) continue;
-    const c0 = sectorAreas(p, A0, 14, 0.5), c1 = sectorAreas(p, A_ES, 14, 0.5);
-    const s = -Math.min(c0(BODY.RV), 2.5 * c1(BODY.RV)) - 0.5 * Math.min(c0(BODY.RA), 6) + 0.3 * (c0(BODY.LV) + 0.3 * c0(BODY.LUNG)) + 2 * tv;
-    if (!best || s < best.s) best = { s, p };
-  }
+  const tryIt = (rot, th, f, fine) => {
+    const p = teeManipulate(tg, { rotate: rot, omni: th, flex: f });
+    const tv = Math.max(...Ts.map((q) => distToPlane(p, q))), ta = Math.max(...Ts.map((q) => Math.abs(inPlaneAng(p, q)))) * 180 / Math.PI;
+    const om = teeOmni(p), pd = gastricPathDist(p.pos);
+    const pen = 10 * Math.max(0, tv - TGRVIN_TV + 0.05) + Math.max(0, ta - TGRVIN_ANG + 2) + Math.max(0, TGRVIN_OMNI[0] + 2 - om) + Math.max(0, om - TGRVIN_OMNI[1] + 2) + 200 * Math.max(0, pd - 0.45);
+    if (!fine && pen > 3) return;
+    const h = fine ? 0.3 : 0.5, c0 = sectorAreas(p, A0, 14, h), c1 = sectorAreas(p, A_ES, 14, h);
+    const s = -Math.min(c0(BODY.RV), 2.5 * c1(BODY.RV)) - 3 * Math.min(c0(BODY.RA), 8) - 3 * Math.min(c1(BODY.RA), 8)
+      + 0.3 * (c0(BODY.LV) + 0.3 * c0(BODY.LUNG)) + 2 * tv + 5 * pen;
+    if (!best || s < best.s) best = { s, p, k: [rot, th, f] };
+  };
+  for (let rot = 0; rot <= 90; rot += 10) for (let th = TGRVIN_OMNI[0]; th <= TGRVIN_OMNI[1]; th += 5) for (let f = -30; f <= 30; f += 10) tryIt(rot, th, f, false);
+  const [r0, t0, f0] = best.k; best = null;
+  for (let rot = r0 - 5; rot <= r0 + 5; rot += 2.5) for (let th = t0 - 4; th <= t0 + 4; th += 2) for (let f = f0 - 5; f <= f0 + 5; f += 2.5) tryIt(rot, th, f, true);
   return best.p;
 });
 // ME ascending-aortic short axis (~0-40 deg): the probe withdrawn up the
@@ -1195,7 +1517,7 @@ const meAscLaxProbe = cachedProbe(() => { const p = meAscSaxProbe(); return teeM
 // steeply from the isthmus to the summit here, so the plane tips a little toward
 // it); UE arch short axis: the same probe at +90 deg, the arch in cross-section.
 // (From the arch landmarks, so they follow the arch.)
-const UE_ARCH_DROP = 1.0, UE_ARCH_OMNI = [0, 20], UE_ARCH_DEPTH = 8;
+const UE_ARCH_DROP = 1.0, UE_ARCH_OMNI = [0, 10], UE_ARCH_DEPTH = 8;
 const ueArchLaxProbe = cachedProbe(() => {
   const s = vdot(vsub(LM.AO_ARCH_MID, ESO), _S) - UE_ARCH_DROP;
   const pos = teePathPoint(Math.min(TEE_PATH_TOP, s)), tgt = LM.AO_ARCH_MID;
@@ -1216,18 +1538,79 @@ const ueArchLaxProbe = cachedProbe(() => {
   }
   return best.p;
 });
-const ueArchSaxProbe = cachedProbe(() => { const p = ueArchLaxProbe(); return teeManipulate(p, { omni: teeOmni(p) + 90 }); });
-// Deep transgastric five-chamber (0 deg): the probe advanced from the fundus
-// into the gastric body beneath the apex and anteflexed, so the beam runs up the
-// LV long axis through the LVOT to the aortic valve — aligned with ejection,
-// the TEE window for the aortic-valve gradient (CW). The probe rests DTG_BACK cm
-// beyond the apex on the LVOT axis.
-const DTG_BACK = 2.2;
-function dtg5cProbe() {
-  const ax = norm(vsub(A, APEX)), pos = vsub(APEX, vscale(ax, DTG_BACK));
-  const dir = norm(vsub(A, pos));
-  return probeFrom(A, dir, vsub(vsub(M, T), vscale(dir, vdot(vsub(M, T), dir))), Math.hypot(...vsub(A, pos)));
+// UE arch short axis (Hahn 2013, ~70-90 deg; review 13, TEE-7 / WI14): from the UE
+// arch station, the omniplane in UE_SAX_OMNI, retroflexed (the beam level or a
+// little caudal rather than up at the arch summit), turned and advanced a little,
+// so the plane holds the arch round in the near field, the main pulmonary artery in
+// long axis on the screen-left and the pulmonic valve in the far field: the valve
+// within UE_SAX_PV cm of the plane (end-diastole and end-systole), within
+// UE_SAX_PVANG deg of the central beam and UE_SAX_PVD cm deep, >= UE_SAX_TRUNK cm
+// of the trunk centreline in plane -- the window for PV CW / PA PW Doppler.
+const UE_SAX_DEPTH = 12, UE_SAX_OMNI = [65, 95], UE_SAX_PV = 0.5, UE_SAX_PVANG = 35, UE_SAX_PVD = 10, UE_SAX_TRUNK = 3;
+function trunkInPlane(p, pv, h = 0.5) {
+  let n = 0; const L = Math.hypot(...vsub(LM.PA_BIF, pv)), st = 0.1;
+  for (let t = 0; t <= L; t += st) if (distToPlane(p, vadd(pv, vscale(norm(vsub(LM.PA_BIF, pv)), t))) <= h) n++;
+  return n * st;
 }
+const ueArchSaxProbe = cachedProbe(() => {
+  const lax = ueArchLaxProbe(), pvs = [A0.valves.pulmonic.c, A_ES.valves.pulmonic.c];
+  const archIn = (p) => {
+    // arch lumen within the first 4 cm (cm2, coarse)
+    let n = 0; const h = 0.25;
+    for (let d = h; d < 4; d += h) for (let x = -d; x <= d; x += h) if (lumenDist(...vadd(p.pos, vadd(vscale(p.dir, d), vscale(p.lat, x))), A0, 'AO') < 0) n++;
+    return n * h * h;
+  };
+  let best = null;
+  const tryIt = (k) => {
+    const [adv, f, rot, th] = k;
+    if (th < UE_SAX_OMNI[0] || th > UE_SAX_OMNI[1]) return;
+    const p = teeManipulate(lax, { advance: adv, flex: f, rotate: rot, omni: th });
+    let s = 0.01 * (Math.abs(adv) + Math.abs(f) / 5 + Math.abs(rot) / 5);
+    for (const pv of pvs) {
+      const off = distToPlane(p, pv), ang = Math.abs(inPlaneAng(p, pv)) * 180 / Math.PI, dep = vdot(vsub(pv, p.pos), p.dir), tr = trunkInPlane(p, pv);
+      s += 4 * Math.max(0, off - UE_SAX_PV + 0.1) + 0.3 * Math.max(0, ang - UE_SAX_PVANG + 3) + 2 * Math.max(0, dep - UE_SAX_PVD + 0.5) + 2 * Math.max(0, UE_SAX_TRUNK + 0.3 - tr) + 0.5 * off + 0.01 * ang;
+    }
+    const ai = archIn(p);
+    s += 0.5 * Math.max(0, 2.5 - ai) + 0.1 * Math.max(0, 72 - th);
+    if (!best || s < best.s) best = { s, p, k };
+  };
+  for (let adv = -1; adv <= 1; adv += 0.5) for (let f = -40; f <= 10; f += 5) for (let rot = -60; rot <= 60; rot += 10) for (let th = UE_SAX_OMNI[0]; th <= UE_SAX_OMNI[1]; th += 5) tryIt([adv, f, rot, th]);
+  const [a0, f0, r0, t0] = best.k;
+  for (let adv = a0 - 0.25; adv <= a0 + 0.25; adv += 0.25) for (let f = f0 - 4; f <= f0 + 4; f += 2) for (let rot = r0 - 5; rot <= r0 + 5; rot += 2.5) for (let th = t0 - 4; th <= t0 + 4; th += 2) tryIt([adv, f, rot, th]);
+  return best.p;
+});
+// Deep transgastric five-chamber (0-20 deg): the TG SAX probe advanced along the
+// gastric body to the deep transgastric lumen beneath the apex (review 13, TEE-4:
+// the probe rests there against the gastric wall, the diaphragm and the apical
+// wall between it and the LV) and anteflexed and turned until the beam runs up the
+// LV long axis through the LVOT to the aortic valve: aligned with ejection, the
+// TEE window for the aortic-valve gradient (CW). The controls are searched
+// (advance over DTG_ADV cm, flex, turn) for the beam on the valve and along the
+// LVOT axis; the omniplane within DTG_OMNI then lays the mitral and tricuspid
+// valve centres nearest the plane (the five chambers: the LVOT and root, the LV
+// with the mitral valve on the screen-right, the RV and tricuspid on the left).
+const DTG_ADV = [7, 14], DTG_OMNI = [0, 20];
+const dtg5cProbe = cachedProbe(() => {
+  const tg = tgsaxProbe(), ax = norm(vsub(A, LM.LVOT0));
+  const err = (p) => { const toA = norm(vsub(A, p.pos)); return Math.acos(Math.min(1, vdot(p.dir, toA))) * 180 / Math.PI + Math.acos(Math.min(1, vdot(toA, ax))) * 180 / Math.PI; };
+  let best = null;
+  const tryIt = (adv, f, rot) => {
+    const p = teeManipulate(tg, { advance: adv, flex: f, rotate: rot });
+    // the transducer stays on the path (seated on the wall, not pushed across the lumen)
+    const s = err(p) + 0.02 * Math.abs(rot) + 200 * Math.max(0, gastricPathDist(p.pos) - 0.45);
+    if (!best || s < best.s) best = { s, k: [adv, f, rot] };
+  };
+  for (let adv = DTG_ADV[0]; adv <= DTG_ADV[1]; adv += 0.5) for (let f = -30; f <= 120; f += 5) for (let rot = -90; rot <= 90; rot += 10) tryIt(adv, f, rot);
+  const [a0, f0, r0] = best.k;
+  for (let adv = a0 - 0.5; adv <= a0 + 0.5; adv += 0.25) for (let f = f0 - 5; f <= f0 + 5; f += 1) for (let rot = r0 - 10; rot <= r0 + 10; rot += 2) tryIt(adv, f, rot);
+  const [adv, f, rot] = best.k, b = teeManipulate(tg, { advance: adv, flex: f, rotate: rot });
+  let pick = null;
+  for (let o = DTG_OMNI[0]; o <= DTG_OMNI[1]; o += 1) {
+    const p = teeManipulate(b, { omni: o }), s = distToPlane(p, M) + distToPlane(p, T);
+    if (vdot(vsub(M, T), p.lat) > 0 && (!pick || s < pick.s)) pick = { s, p };
+  }
+  return pick ? pick.p : teeManipulate(b, { omni: 0 });
+});
 export const TEE_EXTRA = {
   MEAVLAX: { probe: meAvLaxProbe, depth: 10, track: (A) => [0, 0.8 * (A.lv.A[1] - A0.lv.A[1]), 0] },
   MECOMM: { probe: meCommProbe, depth: 15 },
@@ -1243,7 +1626,7 @@ export const TEE_EXTRA = {
   TGBSAX: { probe: tgBasalSaxProbe, depth: 12, track: (A) => { const n = tgBasalSaxProbe().normal; return vscale(n, vdot(vsub(A.valves.mitral.c, A0.valves.mitral.c), n)); } },
   TGRVIN: { probe: tgRvInProbe, depth: 14 },
   UEARCHLAX: { probe: ueArchLaxProbe, depth: UE_ARCH_DEPTH },
-  UEARCHSAX: { probe: ueArchSaxProbe, depth: UE_ARCH_DEPTH },
+  UEARCHSAX: { probe: ueArchSaxProbe, depth: UE_SAX_DEPTH },
 };
 Object.assign(TEE_VIEWS, TEE_EXTRA);
 // Every TEE view carries its half-angle, which the renderer, the Doppler site
@@ -1254,12 +1637,21 @@ export const sectorHalfOf = (view) => (view && view.half) || TTE_HALF;
 // oesophagus from the gastro-oesophageal junction up past the arch, then the
 // stomach from the junction to the fundal contact (TG views) and on to the
 // deep transgastric position beneath the apex
+function gastricPathDist(q) {
+  const g = gastricCurve().pts;
+  let best = 1e9;
+  for (let i = 0; i + 1 < g.length; i++) {
+    const ab = vsub(g[i + 1], g[i]), t = Math.max(0, Math.min(1, vdot(vsub(q, g[i]), ab) / Math.max(1e-12, vdot(ab, ab))));
+    best = Math.min(best, Math.hypot(...vsub(q, vadd(g[i], vscale(ab, t)))));
+  }
+  return best;
+}
 export function teePathDist(q) {
   let best = 1e9;
   for (let s = TEE_GEJ; s <= TEE_PATH_TOP; s += 0.1) best = Math.min(best, Math.hypot(...vsub(q, teePathPoint(s))));
-  const g = gastricPolyline();
+  const g = gastricCurve().pts;
   for (let i = 0; i + 1 < g.length; i++) {
-    const ab = vsub(g[i + 1], g[i]), t = Math.max(0, Math.min(1, vdot(vsub(q, g[i]), ab) / vdot(ab, ab)));
+    const ab = vsub(g[i + 1], g[i]), t = Math.max(0, Math.min(1, vdot(vsub(q, g[i]), ab) / Math.max(1e-12, vdot(ab, ab))));
     best = Math.min(best, Math.hypot(...vsub(q, vadd(g[i], vscale(ab, t)))));
   }
   return best;
@@ -1282,3 +1674,39 @@ export function nearestTeePreset(p) {
   return best;
 }
 export const ALL_VIEWS = { ...TTE_VIEWS, ...EXTRA_VIEWS, ...TEE_VIEWS };
+
+// Apical depth that follows the case: the view's preset depth, deepened when an
+// enlarged atrium would run off the bottom of the sector. For A4C / A2C / A3C the
+// deepest LA body lumen (veins and appendage excluded; RA lumen in the A4C) in the tracked plane at end-diastole
+// and late systole (atria largest): when it ends less than 0.5 cm above the preset
+// arc, that depth + 1 cm, rounded up to 0.5 cm, at most 21 cm; otherwise the
+// preset (the normal A3C stays 15 cm, its LA body ending 0.5 cm above the arc).
+// Other views keep their preset. Shared by the UI (main.js) and the audit.
+const CASE_DEPTH_VIEWS = { A4C: ['LA_BODY', 'RA'], A2C: ['LA_BODY'], A3C: ['LA_BODY'] };
+const _caseDepth = new Map();
+export function caseDepth(viewName, path = {}) {
+  const view = TTE_VIEWS[viewName] || EXTRA_VIEWS[viewName];
+  if (!view) return null;
+  const base = view.depth || 16, chambers = CASE_DEPTH_VIEWS[viewName];
+  if (!chambers) return base;
+  const key = viewName + JSON.stringify(path);
+  if (_caseDepth.has(key)) return _caseDepth.get(key);
+  let deep = 0;
+  for (const ph of [0, 0.4, 0.46]) {
+    const G = geometryAt(ph, path), p = view.probe(), o = view.track ? view.track(G.A) : [0, 0, 0];
+    const pos = vadd(p.pos, o), half = sectorHalfOf(view);
+    for (let k = -24; k <= 24; k++) {
+      const th = (k / 24) * half, d = vadd(vscale(p.dir, Math.cos(th)), vscale(p.lat, Math.sin(th)));
+      for (let r = base - 4; r <= 22; r += 0.05) {
+        const q = vadd(pos, vscale(d, r));
+        if (chambers.some((c) => lumenDist(q[0], q[1], q[2], G.A, c) < 0)) deep = Math.max(deep, r);
+      }
+    }
+  }
+  if (globalThis.__cdDeep) globalThis.__cdDeep[key] = deep;
+  // the preset holds an atrium that ends >= 0.5 cm above the arc; otherwise give
+  // it a 1 cm margin
+  const d = deep + 0.5 <= base + 0.01 ? base : Math.min(21, Math.max(base, Math.ceil((deep + 1) * 2) / 2));
+  _caseDepth.set(key, d);
+  return d;
+}

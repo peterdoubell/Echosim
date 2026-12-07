@@ -8,8 +8,8 @@ import { OrbitControls } from '../vendor/OrbitControls.js';
 import { geometryAt, velocityAt, VALVE_DEFS } from './cardiac-model.js';
 import { myoDist, lumenDist, LM } from './anatomy.js';
 import { buildMesh } from './marching.js';
-import { VESSELS, VESSEL_BOX, VESSEL_CELL, CORONARY_3D } from './vessels3d.js';
-import { CONTEXT, buildContext, structureLabels, cameraDir, cameraDirForPlane, declutterLabels, labelPriority, CAMERA_UP } from './thorax3d.js';
+import { VESSELS, VESSEL_BOX, VESSEL_CELL, CORONARY_3D, cappedField } from './vessels3d.js';
+import { CONTEXT, buildContext, structureLabels, cameraDir, cameraDirForPlane, declutterLabels, labelPriority, labelOccluders, CAMERA_UP } from './thorax3d.js';
 import { teePathParam, teePathPolyline, TEE_PATH_TOP } from './views.js';
 
 const MUSCLE = 0x8a3330;
@@ -146,7 +146,7 @@ export class Heart3D {
     // the arch, head and neck vessels, descending aorta and cavae barely move:
     // meshed once, from the end-diastolic anatomy, in a taller box than the heart
     const A0 = geometryAt(0, {}).A;
-    for (const v of VESSELS) if (!v.moving) this.vesselMeshes[v.key].geometry = this._geomFrom((x, y, z) => v.fn(x, y, z, A0), VESSEL_BOX, VESSEL_CELL);
+    for (const v of VESSELS) if (!v.moving) this.vesselMeshes[v.key].geometry = this._geomFrom(cappedField((x, y, z) => v.fn(x, y, z, A0)), VESSEL_BOX, VESSEL_CELL);
     this.bloodMeshes.forEach((m) => { m.renderOrder = 2; });
     this.vesselMeshes.coronary.renderOrder = CORONARY_3D.renderOrder;   // after the myocardial shell (4)
     [this.myoMesh, ...this.bloodMeshes].forEach((m) => this.heartGroup.add(m));
@@ -224,7 +224,8 @@ export class Heart3D {
     });
     this.labelGroup = new THREE.Group();
     this.scene.add(this.labelGroup);
-    const L = structureLabels(geometryAt(0, {}).A);
+    this._labelA = geometryAt(0, {}).A;
+    const L = structureLabels(this._labelA);
     for (const [t, p] of L.heart) this.labelGroup.add(this._label(t, p, '#ffe9a8'));
     this.ctxLabels = new THREE.Group();
     for (const [t, p] of L.context) this.ctxLabels.add(this._label(t, p, '#b9c7dc'));
@@ -755,6 +756,7 @@ export class Heart3D {
     // RV anterior papillary + moderator band → tricuspid leaflet ring
     if (A.rvPap) {
       grp.add(this._strut(A.rvPap.a, A.rvPap.b, A.rvPap.r, papMat));
+      if (A.rvPapP) grp.add(this._strut(A.rvPapP.a, A.rvPapP.b, A.rvPapP.r, papMat));
       if (A.mod) grp.add(this._strut(A.mod.a, A.mod.b, A.mod.r, papMat));
       const tv = VALVE_DEFS.tricuspid, tn = new V(tv.n[0], tv.n[1], tv.n[2]).normalize();
       const tB = ringBasis(tn), tRing = new V(tv.c[0], tv.c[1], tv.c[2]).addScaledVector(tn, -0.5);
@@ -973,17 +975,22 @@ export class Heart3D {
     this.shaft.geometry = new THREE.TubeGeometry(curve, Math.max(8, pts.length * 3), 0.45, 10, false);
   }
 
-  // hide 3D labels that would overlap on screen from the current camera
-  // (thorax3d declutterLabels; heart labels first, then the organ labels; in a
-  // TEE view the oesophagus label first of all)
+  // hide 3D labels whose anchor lies behind another structure from the current
+  // camera (thorax3d labelOccluders: the labels are drawn over the scene, so an
+  // occluded one would be printed on the structure in front), then those that
+  // would overlap on screen (thorax3d declutterLabels; heart labels first, then
+  // the organ labels; in a TEE view the oesophagus label first of all)
   _declutter() {
     if (!this.labelGroup) return;
-    const d = new THREE.Vector3().subVectors(this.camera.position, this.controls.target).normalize();
-    const key = `${d.x.toFixed(2)},${d.y.toFixed(2)},${d.z.toFixed(2)},${this._teeView ? 1 : 0}`;
+    const c = this.camera.position, d = new THREE.Vector3().subVectors(c, this.controls.target).normalize();
+    const key = `${d.x.toFixed(2)},${d.y.toFixed(2)},${d.z.toFixed(2)},${this._teeView ? 1 : 0},${this.showContext ? 1 : 0}`;
     if (key === this._declutterKey) return;
     this._declutterKey = key;
     const sprites = [...this.labelGroup.children, ...this.ctxLabels.children];
-    const kept = new Set(declutterLabels(sprites.map((sp) => [sp.userData.label, [sp.position.x, sp.position.y, sp.position.z]]), [d.x, d.y, d.z], CAMERA_UP, 0.15, labelPriority(this._teeView)));
+    const labels = sprites.map((sp) => [sp.userData.label, [sp.position.x, sp.position.y, sp.position.z]]);
+    const occ = labelOccluders(this._labelA, labels, [c.x, c.y, c.z], { context: !!this.showContext });
+    const open = labels.map((l, i) => i).filter((i) => !occ[i]);
+    const kept = new Set(declutterLabels(open.map((i) => labels[i]), [d.x, d.y, d.z], CAMERA_UP, 0.15, labelPriority(this._teeView)).map((k) => open[k]));
     sprites.forEach((sp, i) => { sp.visible = kept.has(i); });
   }
 

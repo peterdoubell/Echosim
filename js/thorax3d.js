@@ -8,7 +8,7 @@
 // (anatomy.js bodyClassify), so the 3D context is the tissue the imaging plane
 // cuts through; the stomach and the diaphragm come from their shared SDFs.
 
-import { bodyClassify, BODY, BODY_AX, LM, diaphragmBelow, stomachDist, parietalSacDist, PERI_REFLECT } from './anatomy.js';
+import { bodyClassify, BODY, BODY_AX, LM, diaphragmBelow, stomachDist, parietalSacDist, PERI_REFLECT, lumenDist, myoDist } from './anatomy.js';
 import { TEE_VIEWS, teePathPolyline, TEE_PATH_TOP, TEE_GEJ } from './views.js';
 
 const { L, P, S, A: AN } = BODY_AX;
@@ -49,10 +49,11 @@ export const CONTEXT_BOX = (() => {
 // (review 12: the probe's own path, views.js teePathPolyline, from above the
 // arch down through the junction to the transgastric contact, so the drawn
 // oesophagus is the tube the probe and its shaft actually travel in)
+// (review 13: the oesophagus ends at the hiatus, TEE_GEJ; the probe's path on
+// through the cardia and the gastric body lies inside the stomach mesh)
 export function oesophagusPath() {
-  const tg = TEE_VIEWS.TGSAX.probe().pos;
   const pts = teePathPolyline(TEE_GEJ, TEE_PATH_TOP, 1.0);
-  return [mad(pts[0], S, 3), ...pts, tg];
+  return [mad(pts[0], S, 3), ...pts];
 }
 function capsule(p, a, b, r) {
   const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
@@ -117,12 +118,15 @@ export function spineDist(l, a, s) {
 // the right and back, above and behind the artery, and its continuation (the
 // bronchus intermedius) descends behind it. Straight down and to the right from
 // the carina it ran through the artery's lumen where the artery reaches the hilum.)
+// (review 13, ANA-8: the trachea is centred on the vertebral midline SKEL.l0,
+// within 1 cm, deviated slightly to the right where the arch passes on its left;
+// it ran 1.7-2.0 cm right of the midline and 2.4-3.8 cm right of the oesophagus)
 export const AIRWAY = {
-  trachea: [[-2.7, -2.3, 16], [-3.0, -2.5, 10], [-3.0, -2.6, 6.2]], rT: 0.9,
-  right: [[-3.0, -2.6, 6.2], [-4.3, -4.2, 5.5], [-5.3, -4.9, 3.8]],
+  trachea: [[-1.2, -2.3, 16], [-1.8, -2.5, 10], [-1.9, -2.6, 6.2]], rT: 0.9,
+  right: [[-1.9, -2.6, 6.2], [-4.3, -4.2, 5.5], [-5.3, -4.9, 3.8]],
   // (drawn to the point where it passes under the arch: beyond it the model's
   // arch, pulmonary bifurcation and descending aorta leave it no room)
-  left: [[-3.0, -2.6, 6.2], [0, -1.6, 5.1]], rB: 0.6,
+  left: [[-1.9, -2.6, 6.2], [0, -1.6, 5.1]], rB: 0.6,
 };
 const cap3 = (p, a, b, r) => {
   const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
@@ -136,6 +140,8 @@ export function airwayDist(l, a, s) {
   }
   return d;
 }
+// (the thoracic cavity's signed distance in body coordinates, for the audits)
+export const thoraxCavityDist = (l, a, s, grow = 0) => cavity(l, a, s, grow);
 export const bodyToWorld = (l, a, s) => world(l, a, s);
 export const worldToBody = (x, y, z) => bodyOf(x, y, z);
 export const SKELETON_CELL = 0.4;
@@ -248,7 +254,7 @@ export function structureLabels(A) {
   const ivcTop = dot(A.ivc.a, S) > dot(A.ivc.b, S) ? A.ivc.a : A.ivc.b;      // its RA end
   out.push(['IVC', mad(ivcTop, S, -3.5)]);
   out.push(['Ao', mad(A.valves.aortic.c, LM.U_AO, 4.5)]);
-  out.push(['PA', mad(A.valves.pulmonic.c, LM.U_PA, 2.5)]);
+  out.push(['PA', mad(A.valves.pulmonic.c, LM.U_PA, 1.6)]);
   const ctx = [
     ['L lung', world(10, 1, 3)], ['R lung', world(-10, 1, 3)], ['Liver', world(-7, 2, -10)],
     ['Diaphragm', world(-11, -2, -7)], ['Stomach', world(6, 0, -9)], ['Oesophagus', mad(TEE_VIEWS.ME4C.probe().pos, S, 11)],
@@ -321,3 +327,55 @@ export function declutterLabels(labels, dir, up = S, pad = 0.15, first = []) {
 }
 // labels that a view's de-collision places first: in TEE views the oesophagus
 export const labelPriority = (tee) => (tee ? ['Oesophagus'] : []);
+
+// 3D label occlusion (review 13): every label is a sprite drawn over the scene,
+// so a label whose anchor lies behind another structure was printed on that
+// structure (PSAX: 'Stomach' on the RV, 'LSPV' / 'LIPV' on the aorta; ME4C: 'IVC'
+// on the LA). The solid structures of the panel, as distance fields on the
+// end-diastolic anatomy: the myocardium, the chambers, the great vessels and
+// the stomach and oesophagus (the lungs, chest wall, pericardium, diaphragm,
+// skeleton and liver are translucent envelopes or sheets and hide nothing).
+const OCCLUDERS = [
+  ['myocardium', (x, y, z, A) => myoDist(x, y, z, A)],
+  ...['LV', 'RV', 'LA', 'RA', 'LAA', 'PV', 'AOROOT', 'PA', 'ARCH', 'DESC', 'SVC', 'BCV', 'IVC'].map((k) => [k, (x, y, z, A) => lumenDist(x, y, z, A, k)]),
+  ['stomach', (x, y, z) => Math.max(stomachDist(x, y, z) - 0.45, -diaphragmBelow(x, y, z))],
+  ['oesophagus', (() => { let oes = null; return (x, y, z) => { oes = oes || oesophagusPath(); let d = 1e9; for (let n = 0; n + 1 < oes.length; n++) d = Math.min(d, capsule([x, y, z], oes[n], oes[n + 1], 0.8)); return d; }; })()],
+];
+const CONTEXT_OCCLUDERS = ['stomach', 'oesophagus'];
+// the structure a label names: its anchor sits inside it, and the walls round it
+// (within LABEL_OWN_WALL of its lumen) are its own, not occluders
+const LABEL_OWNER = { LAA: ['LAA'], SVC: ['SVC', 'BCV'], IVC: ['IVC'], Ao: ['AOROOT', 'ARCH'], PA: ['PA'], Stomach: ['stomach'], Oesophagus: ['oesophagus'] };
+export const labelOwner = (text) => LABEL_OWNER[text] || (/^[LR][SI]PV$/.test(text) ? ['PV'] : []);
+export const LABEL_OWN_WALL = 0.5;      // cm: the owner's wall
+export const LABEL_OCCLUDE_FRONT = 0.5; // cm: an occluder must lie this far in front of the anchor
+// For each label [text, anchor] seen from the camera at world point `cam`: the
+// first structure other than its owner that the ray from the anchor toward the
+// camera enters (more than LABEL_OCCLUDE_FRONT in front of the anchor), or null.
+// Sphere-traced on the fields above; the ray stops 25 cm from the heart.
+// (heart3d hides these labels before the screen de-collision; the audit runs it
+// at the view-preset cameras)
+// (context false: the thorax is hidden, so the stomach and oesophagus hide nothing)
+export function labelOccluders(A, labels, cam, { context = true } = {}) {
+  const fields = OCCLUDERS.filter(([k]) => context || !CONTEXT_OCCLUDERS.includes(k)).map(([k, f]) => [k, (x, y, z) => f(x, y, z, A)]);
+  return labels.map(([text, p]) => {
+    const own = labelOwner(text);
+    const ownF = fields.filter(([k]) => own.includes(k)).map(([, f]) => f);
+    const others = fields.filter(([k]) => !own.includes(k));
+    const seg = [cam[0] - p[0], cam[1] - p[1], cam[2] - p[2]], len = Math.hypot(...seg), u = seg.map((v) => v / len);
+    for (let s = LABEL_OCCLUDE_FRONT; s < len;) {
+      const q = mad(p, u, s);
+      const c = [q[0] - HEART_CENTRE[0], q[1] - HEART_CENTRE[1], q[2] - HEART_CENTRE[2]];
+      if (Math.hypot(...c) > 25 && dot(c, u) > 0) break;
+      let dmin = 1e9, hit = null;
+      const mine = ownF.length ? Math.min(...ownF.map((f) => f(...q))) : 1e9;
+      for (const [k, f] of others) {
+        const d = f(...q);
+        if (d < 0 && mine >= LABEL_OWN_WALL && !hit) hit = k;
+        dmin = Math.min(dmin, d);
+      }
+      if (hit) return hit;
+      s += Math.min(2, Math.max(0.15, 0.7 * dmin));
+    }
+    return null;
+  });
+}

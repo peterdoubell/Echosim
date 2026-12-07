@@ -3,7 +3,7 @@
 // canvases, and returns the grey image together with the per-pixel tissue kind,
 // depth and beam index, so image-physics properties (which reflector is the
 // brightest, how a pleural line fades) can be checked numerically.
-import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, sectorHalfOf } from '../js/views.js';
+import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, sectorHalfOf, applyTrack } from '../js/views.js';
 
 const noop = () => {};
 const stubCtx = () => new Proxy({
@@ -20,6 +20,17 @@ const { EchoView, sectorPxPerCm } = await import('../js/echo.js');
 const { geometryAt } = await import('../js/cardiac-model.js');
 
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+// One stable path object per distinct case, as the app passes: the renderer's
+// caches (the spectral sweep, the reference-phase geometry) are keyed on the path
+// object, and a fresh {} per call would defeat them (re-sampling a whole cycle
+// every frame) without changing the image.
+const PATHS = new Map();
+export function stablePath(path = {}) {
+  const key = JSON.stringify(path);
+  let p = PATHS.get(key);
+  if (!p) { p = { ...path }; PATHS.set(key, p); }
+  return p;
+}
 const EVS = {};   // one renderer per sampling stride, so a coarse render leaves the stride-1 renderer's frame sequence (speckle) untouched
 // Render one standard view (name as in views.js) at `phase` for pathology `path`
 // with the same per-view settings main.js applies; colour Doppler off. `stride`
@@ -28,12 +39,14 @@ const EVS = {};   // one renderer per sampling stride, so a coarse render leaves
 // `frame` (optional) pins the renderer's frame counter (the blood-speckle seed) for
 // this one render and restores it afterwards: the image then does not depend on
 // how many renders came before it, and later renders are not shifted by it.
-export function renderBmode(name, phase = 0, path = {}, stride = 1, frame = null) {
+// `opts.harmonic` turns tissue-harmonic imaging on (default off, as main.js).
+export function renderBmode(name, phase = 0, path = {}, stride = 1, frame = null, opts = {}) {
+  path = stablePath(path);
   if (!EVS[stride]) { EVS[stride] = new EchoView(stubCanvas(), null); EVS[stride]._pinStride = stride; EVS[stride]._stride = stride; }
   const e = EVS[stride];
   const tee = TEE_VIEWS[name], vw = tee || TTE_VIEWS[name] || EXTRA_VIEWS[name];
   const base = tee ? tee.probe() : (TTE_VIEWS[name] ? TTE_VIEWS[name].probe() : EXTRA_VIEWS[name].probe());
-  e.viewName = name; e.colorOn = false; e.showLabels = false; e.showColorBox = false;
+  e.viewName = name; e.colorOn = false; e.showLabels = false; e.showColorBox = false; e.harmonic = !!opts.harmonic;
   if (tee) { e.depthCm = tee.depth; e.freqMHz = 5.5; e.nearFieldCm = 0.3; e.elevFocus = 4.0; e.elevMin = 0.05; e.elevDiv = 0.015; }
   else {
     e.freqMHz = 2.7; e.elevFocus = 8.0; e.elevMin = 0.09; e.elevDiv = 0.025;
@@ -43,7 +56,7 @@ export function renderBmode(name, phase = 0, path = {}, stride = 1, frame = null
   e.sectorHalf = sectorHalfOf(vw);           // (90 deg TEE sector, as main.js setView)
   const G = geometryAt(phase, path);
   let probe = { ...base };
-  if (vw.track) { const o = vw.track(G.A); probe = { ...base, pos: add(base.pos, o), target: base.target && add(base.target, o) }; }
+  if (vw.track) probe = applyTrack(base, vw, G.A);
   const f0 = e._frame;
   if (frame != null) e._frame = frame;
   e.render(G, path, probe, 0);
@@ -53,7 +66,7 @@ export function renderBmode(name, phase = 0, path = {}, stride = 1, frame = null
   for (let i = 0; i < SW * SH; i++) grey[i] = d[i * 4];
   const apexY = SH * 0.04, pxPerCm = sectorPxPerCm(e.depthCm, e.sectorHalf);
   return { SW, SH, grey, spk: e._spk, kind: e._kind, depth: e._depth, mask: e._mask, abin: e._abin, NA: e._NA,
-    lungD: e._lungDepth, mirP: e._mirP, cx: SW * 0.5, apexY, pxPerCm, half: e.sectorHalf, G, probe };
+    lungD: e._lungDepth, lungTaper: e._lungTaper, lungSpec: e._lungSpec, mirP: e._mirP, cx: SW * 0.5, apexY, pxPerCm, half: e.sectorHalf, G, probe };
 }
 // sample the grey (and kind) along a beam at angle th (rad, + = screen right)
 export function beamSample(R, th, depth) {
@@ -95,6 +108,7 @@ export function speckleAxis(R, th, d, half = 12) {
 // / `opts.mode` / `opts.pwNyquist` when given. The spectral canvas is 440 px wide.
 let EVD = null;
 export function renderDoppler(name, phase = 0, path = {}, opts = {}) {
+  path = stablePath(path);
   if (!EVD) { EVD = new EchoView(stubCanvas(), { width: 440, height: 120, getContext: () => stubCtx() }); EVD._pinStride = 1; EVD._stride = 1; }
   const e = EVD;
   const tee = TEE_VIEWS[name], vw = tee || TTE_VIEWS[name] || EXTRA_VIEWS[name];
@@ -113,7 +127,7 @@ export function renderDoppler(name, phase = 0, path = {}, opts = {}) {
   e.sectorHalf = sectorHalfOf(vw);           // (90 deg TEE sector, as main.js setView)
   const G = geometryAt(phase, path);
   let probe = { ...base };
-  if (vw.track) { const o = vw.track(G.A); probe = { ...base, pos: add(base.pos, o), target: base.target && add(base.target, o) }; }
+  if (vw.track) probe = applyTrack(base, vw, G.A);
   e.render(G, path, probe, 0);
   const SW = e.img.width, SH = e.img.height;
   return { SW, SH, alpha: e._dalpha, rgb: e._dcol, kind: e._kind, depth: e._depth, cx: SW * 0.5, apexY: SH * 0.04,
