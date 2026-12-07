@@ -1148,6 +1148,24 @@ const PLAX_N_X = () => { const c = cross(PLAX_N, [0, 1, 0]); return c; };
     for (const e of [G.A.mod.a, G.A.mod.b]) worstOff = Math.max(worstOff, Math.abs(dot(sub(e, p.pos), p.normal)));
   }
   check('RV', 'both moderator-band ends within 0.3 cm of the tracked A4C plane (ED and ES)', worstOff, [0, 0.3]);
+  // (review 13 repair) ... and in the wall: with a shifted septum (PH 0.56 cm clear
+  // at ED, 0.7-0.9 in systole; b262fd2 0.28 / 0.7-0.9) or a dilated RV (TR, ASD
+  // 0.3-0.7 cm at ED; DCM free-wall end 1.9-2.0 cm short at every phase, as on
+  // b262fd2) the ends stood clear and the band was a free bar in the four-chamber
+  // views. Depth of each end inside the wall, least over 12 phases and both ends;
+  // and the band stays in the tracked image plane in those cases too.
+  for (const [key, path] of [['normal', {}], ['phtn', { rvpo: true, tr: true }], ['tr', { tr: true }], ['asd', { asd: true }], ['dcm', { dilated: true }]]) {
+    let least = 1e9, off = 0;
+    for (let i = 0; i < 12; i++) {
+      const A = geometryAt(i / 12, path).A, v = TTE_VIEWS.A4C, p = applyTrack(v.probe(), v, A);
+      for (const e of [A.mod.a, A.mod.b]) {
+        least = Math.min(least, lumenDist(e[0], e[1], e[2], A, 'RV'));
+        off = Math.max(off, Math.abs(dot(sub(e, p.pos), p.normal)));
+      }
+    }
+    check('RV', `${key}: moderator-band ends buried in the septum and the free wall, least depth over 12 phases`, least, [0.05, 1.5], 'cm');
+    check('RV', `${key}: moderator-band ends off the tracked A4C plane, worst of 12 phases`, off, [0, 0.15], 'cm');
+  }
 }
 // parasternal windows: the heart lies under ~2 cm of chest wall
 for (const [name, v] of [['PLAX', TTE_VIEWS.PLAX], ['PSAX', TTE_VIEWS.PSAX], ['PSAX-AV', TTE_VIEWS.PSAX_AV]]) {
@@ -3300,11 +3318,11 @@ const FOLD_PHASES = [0, 0.1, 0.2, 0.3, 0.42, 0.62, 0.8];
     check('RV inflow', 'RVIT: myocardial islands not continuous with a wall (worst of 20 phases, 0-0.95)', any, [0, 0.1], 'cm2', `phase ${atA.toFixed(2)}; b262fd2 0.34-0.61 cm2 (the moderator band)`);
     // the same in the other cases: the two the finding names (TR, PH) on the same
     // 0.05 cm grid, the rest on a 0.1 cm grid. KNOWN-FAIL where a section that is
-    // not the band is still cut free (all three fail on b262fd2 as well, with the
-    // band island on top: asd 0.61, vsd 4.05, tamponade 0.53 cm2):
+    // not the band is still cut free (it fails on b262fd2 as well, with the band
+    // island on top: tamponade 0.53 cm2). (ASD and VSD used to be tagged too, 0.39
+    // and 0.25 cm2: sections of the posterior papillary muscle, which now keeps its
+    // tip on the wall of a dilated RV and is filleted to it.)
     const WHY = {
-      asd: 'the head of the posterior papillary muscle is cut clear of the diaphragmatic wall of the dilated RV at end-diastole',
-      vsd: 'the plane grazes the root of the posterior papillary muscle at the septal junction of the volume-loaded LV in mid-diastole',
       tamponade: 'the inverted RV free wall (early-diastolic collapse) is cut obliquely',
     };
     for (const [key, path] of Object.entries({ ...PATHS, tamponade: { effusion: true, tamponade: true } })) {
@@ -3314,6 +3332,63 @@ const FOLD_PHASES = [0, 0.1, 0.2, 0.3, 0.42, 0.62, 0.8];
       check('RV inflow', `RVIT ${key}: myocardial islands not continuous with a wall (worst of 20 phases${named ? '' : ', 0.1 cm grid'})`, r.any, [0, 0.1], 'cm2',
         `phase ${r.atA.toFixed(2)}` + (KNOWN ? `; ${WHY[key]}` : ''));
       KNOWN = false;
+    }
+  }
+  {
+    // (review 13 repair) the same test in the other standard views that cross the
+    // RV muscles: the subcostal and apical four-chamber views and the papillary
+    // short axis. The anterior papillary muscle's root used to be cut by the
+    // subcostal plane as a free 0.43-0.46 cm2 oval (12-20 of 20 phases in normal,
+    // PH, TR, ASD), the band stood clear of both walls in the A4C of TR and ASD
+    // (a free 1.7-1.9 cm2 bar; on b262fd2 as well) and its septal end clear of the
+    // shifted septum in PH (0.42 cm2 island in the A4C), and the muscle's tip was a
+    // 0.16 cm2 dot in the PH short axis. Only cells within 0.5 cm of the RV lumen
+    // are classified (a wall section runs on beyond that and so counts as attached).
+    const freeRv = (view, path, step) => {
+      let worst = 0, at = 0;
+      for (const ph of Array.from({ length: 20 }, (_, i) => i * 0.05)) {
+        const G = geometryAt(ph, path), A = G.A, half = sectorHalfOf(view), depth = view.depth;
+        const p = applyTrack(view.probe(), view, A), xm = depth * Math.sin(half);
+        const nx = Math.ceil(2 * xm / step) + 1, nd = Math.ceil(depth / step) + 1, lab = new Int8Array(nx * nd).fill(-1);
+        for (let j = 1; j < nd; j++) for (let i = 0; i < nx; i++) {
+          const x = -xm + i * step, d = j * step;
+          if (Math.hypot(x, d) > depth || Math.abs(Math.atan2(x, d)) > half) continue;
+          const q = add(p.pos, add(mul(p.dir, d), mul(p.lat, x)));
+          if (lumenDist(q[0], q[1], q[2], A, 'RV') < 0.5) lab[j * nx + i] = classify(q[0], q[1], q[2], G, path).tissue;
+        }
+        const { comps } = components({ nx, nd, lab }, (l) => l === TISSUE.MYO);
+        let a = 0;
+        for (const cells of comps) {
+          let free = true;
+          for (const k of cells) {
+            const i = k % nx;
+            for (const kk of [i + 1 < nx ? k + 1 : -1, i > 0 ? k - 1 : -1, k + nx, k - nx]) {
+              const l = kk >= 0 && kk < lab.length ? lab[kk] : -1;
+              if (l !== TISSUE.MYO && l !== TISSUE.RV && l !== TISSUE.VALVE) { free = false; break; }
+            }
+            if (!free) break;
+          }
+          if (free) a += cells.length * step * step;
+        }
+        if (a > worst) { worst = a; at = ph; }
+      }
+      return { worst, at };
+    };
+    // KNOWN-FAIL: in tamponade the inverted RV free wall is drawn inside the cavity
+    // in early diastole and the subcostal plane cuts it obliquely (0.19 cm2 in 4 of
+    // 20 phases on b262fd2 as well)
+    // (and 0.40 cm2 at 0.85 in the A4C on b262fd2: two sections of the same wall)
+    const WHY2 = { 'SUBCOSTAL tamponade': 'the inverted RV free wall (early-diastolic collapse) is cut obliquely',
+      'A4C tamponade': 'the inverted RV free wall (early-diastolic collapse) is cut obliquely' };
+    for (const [vn, view] of [['SUBCOSTAL', TTE_VIEWS.SUBCOSTAL], ['A4C', TTE_VIEWS.A4C], ['PSAX', TTE_VIEWS.PSAX]]) {
+      for (const [key, path] of Object.entries({ ...PATHS, tamponade: { effusion: true, tamponade: true } })) {
+        const named = ['normal', 'phtn', 'tr', 'asd'].includes(key), r = freeRv(view, path, named ? 0.05 : 0.1);
+        const why = WHY2[`${vn} ${key}`];
+        KNOWN = !!why && r.worst > 0.1;
+        check('RV', `${vn} ${key}: myocardial islands inside the RV not continuous with a wall (worst of 20 phases${named ? '' : ', 0.1 cm grid'})`, r.worst, [0, 0.1], 'cm2',
+          `phase ${r.at.toFixed(2)}` + (KNOWN ? `; ${why}` : ''));
+        KNOWN = false;
+      }
     }
   }
   {

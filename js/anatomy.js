@@ -566,6 +566,11 @@ function dBCV(x, y, z, A) {
 // The standard A4C is aimed A4C_TILT cm posterior (heart -z) of the crux, off
 // the LVOT and aortic root (views.js uses the same tilt).
 const A4C_TILT = 0.15;
+// ... its apical end is aimed A4C_APEX_FWD cm in front (heart +z) of the true apex,
+// and as the aortic root descends in systole the plane is tilted back by
+// A4C_ROOT_TRACK cm per cm of descent (views.js a4cProbe / a4cTrack explain why).
+// They are kept here because the moderator band is seated on that image plane.
+const A4C_APEX_FWD = 0.5, A4C_ROOT_TRACK = 0.25;
 const DIAPH_N = unit(add(BODY_AX.I, mul(BODY_AX.A, 0.0)));  // central tendon: near-horizontal
 // Diaphragm height along DIAPH_N: just below the heart's most inferior
 // epicardium (computed once from the ED geometry, so it follows the heart's
@@ -606,7 +611,7 @@ export const LM = {
   LV: LVP, apex: [0, LVP.apexY, 0],
   LA_ROOF, RA_ROOF, A_LA, A_RA, LA_FLOOR0, RA_FLOOR0, LA_ES, RA_ES,
   IAS_P, IAS_N, IAS, AO_STJ, AO_ASC_TOP, AO_ARCH_MID, DTA_P, DTA_TOP, DTA_BOT, DTA_R, DTA_PW,
-  GASTRIC, DIAPH_N, A4C_TILT, ANT_HEART: _ANT0, A4C_Z: (x, y) => onA4C(x, y), MIDLINE, MAPSE_REF, TAPSE_REF, TV_SEPT_FRAC,
+  GASTRIC, DIAPH_N, A4C_TILT, A4C_APEX_FWD, A4C_ROOT_TRACK, ANT_HEART: _ANT0, A4C_Z: (x, y) => onA4C(x, y), MIDLINE, MAPSE_REF, TAPSE_REF, TV_SEPT_FRAC,
 };
 
 // Coarse per-chamber sizes kept for the flow/measurement proxies in
@@ -632,6 +637,20 @@ function onA4C(x, y) {
   const { n, p } = A4C_N;
   return p[2] - (n[0] * (x - p[0]) + n[1] * (y - p[1])) / n[2];
 }
+// The four-chamber IMAGE plane (the A4C view's own plane at end-diastole: the same
+// crux, the apical end A4C_APEX_FWD in front of the apex), as z(x, y). a4cViewDz
+// is how far along z the view's tracking has moved it at this instant: with the
+// apical window (apexShift, cm along y) and back with the root's descent (rootDy).
+const A4C_VIEW_N = (() => {
+  const ap = [0, LVP.apexY - LVP.wall * LVP.apexWallFrac, A4C_APEX_FWD];
+  const crux = add(mul(add(M0, T0), 0.5), [0, 0, -A4C_TILT]);
+  return { n: unit(cross(sub(crux, ap), sub(M0, T0))), p: ap };
+})();
+function onA4Cview(x, y) {
+  const { n, p } = A4C_VIEW_N;
+  return p[2] - (n[0] * (x - p[0]) + n[1] * (y - p[1])) / n[2];
+}
+const a4cViewDz = (apexShift, rootDy) => apexShift * A4C_VIEW_N.n[1] / A4C_VIEW_N.n[2] + A4C_ROOT_TRACK * rootDy;
 // moderator band's free-wall insertion (anterior papillary muscle base) and
 // septal end (on the septomarginal trabeculation), end-diastolic x/y; z on the
 // four-chamber plane. MOD_FW_K: the insertion's systolic apical excursion per cm
@@ -644,23 +663,29 @@ const MOD_FW_K = 0.4;
 // the moderator band meets it APM_BAND cm along the band from its septal end and
 // runs on to the parietal wall (Ho and Nihoyannopoulos, Heart 2006: the band
 // crosses "to the anterior papillary muscle and the parietal wall"). The muscle's
-// axis lies in the RV inflow plane, which crosses the band 0.57-0.79 cm from its
-// septal end through the cycle, so that view shows the muscle rising from the
-// anterior wall with its chordae and the band joining it. (The muscle used to
+// axis lies in the RV inflow plane, which crosses the band 0.66-0.81 cm from its
+// nominal septal end through the cycle (0.54-0.89 over the twelve cases), so that
+// view shows the muscle rising from the anterior wall with its chordae and the
+// band joining it; the junction is measured from the nominal end, so it stays in
+// that plane when the band is run on to a shifted septum. (The muscle used to
 // start at the band's free-wall end, 0.7-2.4 cm off that plane: only its tip was
 // cut, and the band's own section floated in the RV as a round 0.34-0.61 cm2
 // 'mass'. No RV inflow plane that spares the septum misses the band: rolls
 // 10-38 / tilts 2-22 / CS weights 0.4-0.8 all cross it, or cut 6-15 % of septum.)
 // APM_TIP: the chordae fan out this share of the way from the band to the point
-// under the anterior leaflet the old tip reached; the root runs back along the
-// same line to the wall (seatRvPapillary). APM_R: radius at the root and the tip.
-const APM_BAND = 0.68, APM_TIP = 0.4, APM_AIM = [-4.6, -2.5, 2.0], APM_R = [0.36, 0.2];
+// under the anterior leaflet the old tip reached (a head ~0.75 cm long above the
+// band: at 0.4 its tip crossed the papillary short-axis plane at end-diastole in
+// PH, MS and tamponade, a free 0.16-0.18 cm2 dot in the RV); the root runs back
+// along the same line to the wall (seatRvPapillary). APM_R: radius at the root
+// and the tip.
+const APM_BAND = 0.72, APM_TIP = 0.22, APM_AIM = [-4.6, -2.5, 2.0], APM_R = [0.36, 0.18];
 // RV posterior (inferior) papillary muscle: a short, broad muscle standing on the
 // diaphragmatic wall near its septal junction, ~2 cm below the posterior annulus
 // and leaning toward the posteroseptal commissure. PPM_E: its base as a direction
 // on the RV body ellipsoid (it rides the wall); PPM_LEN: its length from the wall;
 // PPM_LEAN: share of the lean toward the commissure against the wall normal.
 const PPM_E = [-0.107, 0.089, -0.976], PPM_LEN = 1.15, PPM_LEAN = 0.4, PPM_R = [0.42, 0.24];
+const RV_WEB = 0.4;                                   // thickness of the band-to-muscle web (cm)
 // tricuspid annulus: in-plane direction from the septal toward the lateral (free-wall) rim
 const TV_LAT = (() => {
   const n0 = unit(sub(T0, [-2.3, CFG.rvBody.c[1] - CFG.rvBody.r[1] + 0.6, 1.9]));
@@ -1232,10 +1257,16 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   // height and the band keeps crossing the apical third from the septum to the
   // free wall at every phase. (Moving it toward the BASE in systole laid the band
   // along the free wall at end-systole and split the RV into two channels.)
-  // Both ends are seated on the four-chamber plane at their live x/y.
+  // Both ends are seated on the four-chamber IMAGE plane at their live x/y, where
+  // the A4C view holds it at this instant (its apical end in front of the apex, and
+  // its tracking of the apical window and the root): on the anatomical plane the
+  // band lay 0.2-0.3 cm behind the image at end-diastole, a thin trace that broke
+  // up - leaving the anterior papillary muscle's section free - in the cases whose
+  // window or root sits elsewhere (pulmonary hypertension, tamponade).
+  const modDz = a4cViewDz(apexY - LVP.apexY, Alive[1] - A0[1]);
   const modX = rvB.c[0] + (MOD_FW[0] - rvB.c[0]) * rvS, modY = MOD_FW[1] - tapse * MOD_FW_K;
-  const modFW = [modX, modY, onA4C(modX, modY)];
-  const modSep = [MOD_SEPT[0], axialMap(MOD_SEPT[1]), onA4C(MOD_SEPT[0], axialMap(MOD_SEPT[1]))];
+  const modFW = [modX, modY, onA4Cview(modX, modY) + modDz];
+  const modSep = [MOD_SEPT[0], axialMap(MOD_SEPT[1]), onA4Cview(MOD_SEPT[0], axialMap(MOD_SEPT[1])) + modDz];
   // anterior papillary muscle: through the band APM_BAND cm from its septal end,
   // toward the point under the anterior leaflet (its root is seated on the wall below)
   const apmJ = lerp3(modSep, modFW, APM_BAND / Math.hypot(modFW[0] - modSep[0], modFW[1] - modSep[1], modFW[2] - modSep[2]));
@@ -1299,16 +1330,41 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   seatRvPapillary(params);
   return params;
 }
-// Seats the RV papillary muscles on the live wall. The anterior muscle's root runs
+// Seats the moderator band and the RV papillary muscles on the live walls, so
+// that no standard plane cuts one of them as a section floating in the cavity
+// (review 13 repair: with a shifted septum or a dilated RV the band's ends stood
+// 0.3-0.9 cm clear of the walls, and the anterior muscle's root was a free column).
+// The band: each end runs on along the band's own line, in the four-chamber image
+// plane, until it is MOD_BURY cm inside the wall. The anterior muscle's root runs
 // back from the band along the muscle's own axis to the anterior wall, 0.15 cm
 // into it (1.9 cm at end-diastole, 0.8 cm at end-systole, when the apical cavity
-// below the band is nearly obliterated). The posterior muscle stands on the
-// diaphragmatic wall and leans toward the posteroseptal commissure.
+// below the band is nearly obliterated); a muscular web (rvWeb, drawn by dMod)
+// fills the angle between that root and the band's septal part out to the wall:
+// the body of the septomarginal trabeculation, from which the band and the muscle
+// arise. The posterior muscle lies on the diaphragmatic wall and leans toward the
+// posteroseptal commissure; its tip's axis stays within PPM_PROUD cm of the wall.
+const MOD_BURY = 0.1, PPM_PROUD = 0.2, PPM_FILLET = 0.25;
 function seatRvPapillary(A) {
+  const m = A.mod;
+  const seat = (e, o) => {
+    if (dRVlumen(e[0], e[1], e[2], A) >= MOD_BURY) return e;
+    const u = unit(sub(e, o)), at = (t) => dRVlumen(e[0] + u[0] * t, e[1] + u[1] * t, e[2] + u[2] * t, A);
+    let t0 = 0, t1 = 0.1;
+    for (; t1 < 3.5 && at(t1) < MOD_BURY; t1 += 0.1) t0 = t1;
+    for (let k = 0; k < 6; k++) { const t = 0.5 * (t0 + t1); if (at(t) < MOD_BURY) t0 = t; else t1 = t; }
+    return add(e, mul(u, t1));
+  };
+  const ma = seat(m.a, m.b), mb = seat(m.b, m.a);
+  m.a = ma; m.b = mb;
   const p = A.rvPap, u = unit(sub(p.j, p.b));
   let s = 0.3;
   for (; s < 3.2; s += 0.08) if (dRVlumen(p.j[0] + u[0] * s, p.j[1] + u[1] * s, p.j[2] + u[2] * s, A) > 0.15) break;
   p.a = add(p.j, mul(u, s));
+  {
+    const ws = sub(m.a, p.j), wr = sub(p.a, p.j), ls = Math.hypot(ws[0], ws[1], ws[2]), lr = Math.hypot(wr[0], wr[1], wr[2]);
+    const es = mul(ws, 1 / ls), er = mul(wr, 1 / lr), c = dot(es, er);
+    A.rvWeb = { j: p.j, s: es, r: er, n: unit(cross(es, er)), c, k: 1 / (1 - c * c), sin: Math.sqrt(1 - c * c), lim: Math.max(ls, lr) + 0.25 };
+  }
   const rv = A.rv, T = A.valves.tricuspid;
   const nIn = unit([-PPM_E[0] / rv.r[0], -PPM_E[1] / rv.r[1], -PPM_E[2] / rv.r[2]]);          // inward wall normal
   let b0 = [rv.c[0] + 0.75 * rv.r[0] * PPM_E[0], rv.c[1] + 0.75 * rv.r[1] * PPM_E[1], rv.c[2] + 0.75 * rv.r[2] * PPM_E[2]];
@@ -1316,7 +1372,20 @@ function seatRvPapillary(A) {
   // posteroseptal commissure: the annular point on the diaphragmatic (-z) side
   const com = add(T.c, mul(unit([T.n[0] * T.n[2], T.n[1] * T.n[2], T.n[2] * T.n[2] - 1]), TV_R));
   const ax = unit(add(mul(nIn, 1 - PPM_LEAN), mul(unit(sub(com, b0)), PPM_LEAN)));
-  A.rvPapP = { a: b0, b: add(b0, mul(ax, PPM_LEN + 0.15)), r: PPM_R[0], rt: PPM_R[1] };
+  // (in a dilated RV the commissure lies further in: the tip is brought back to the
+  // wall, so the muscle stays a ridge on it rather than a post in the cavity)
+  let tip = add(b0, mul(ax, PPM_LEN + 0.15));
+  for (let k = 0; k < 4; k++) {
+    const d = dRVlumen(tip[0], tip[1], tip[2], A);
+    if (d >= -PPM_PROUD) break;
+    const e = 0.03, g = [dRVlumen(tip[0] + e, tip[1], tip[2], A) - dRVlumen(tip[0] - e, tip[1], tip[2], A),
+      dRVlumen(tip[0], tip[1] + e, tip[2], A) - dRVlumen(tip[0], tip[1] - e, tip[2], A),
+      dRVlumen(tip[0], tip[1], tip[2] + e, A) - dRVlumen(tip[0], tip[1], tip[2] - e, A)];
+    const gl = Math.hypot(g[0], g[1], g[2]);
+    if (gl < 1e-6) break;
+    tip = add(tip, mul(g, (-PPM_PROUD - d) / gl));
+  }
+  A.rvPapP = { a: b0, b: tip, r: PPM_R[0], rt: PPM_R[1] };
 }
 
 // Left atrial appendage: an oval ostium on the anterolateral LA opening into a
@@ -1876,6 +1945,7 @@ function lvProfile(rho, s) {
 // TRAB_RV: column height (cm) on the septal surface and on the free wall; turns
 // about the axis (an integer: the pattern closes on itself) and along it.
 const TRAB_RV = [0.1, 0.38, 18, 14];
+const TRAB_INLET = [2.3, 3.1];                        // columns fade in over this depth below the tricuspid annular plane (cm)
 function trabecularRV(x, y, z, A) {
   const a = Math.sin(TRAB_RV[2] * Math.atan2(z, x) + TRAB_RV[3] * (y - A.rv.c[1]) / A.rv.r[1]);
   return a > 0.35 ? (a - 0.35) / 0.65 : 0;
@@ -2068,7 +2138,14 @@ function dRVlumen(x, y, z, A) {
     // four-chamber free-wall caliper sits, stays compact, and the columns die out
     // toward the tip of the apex, which the RV length is measured to)
     const wIn = (1 - smoothstep(cy - 0.6, cy + 1.0, y)) * (1 - smoothstep(cz - 1.6, cz - 0.4, z));
-    const w = Math.max(wAp, wIn) * smoothstep(cy - A.rv.r[1] + 0.3, cy - A.rv.r[1] + 1.6, y);
+    // (... and none on the free-wall side within the reach of the open anterior
+    // leaflet, TRAB_INLET cm below the annular plane: the inlet under it is smooth,
+    // and the leaflet lying open on the wall would otherwise be drawn across the
+    // root of a column. The septal half, where the posterior papillary muscle
+    // stands among the columns of the diaphragmatic wall, keeps them.)
+    const tl = A.valves.tricuspid.lat, sLat = (tx * (tl[0] - T[0]) + ty * (tl[1] - T[1]) + tz * (tl[2] - T[2])) / TV_R;
+    const inlet = smoothstep(-0.5, 0.5, sLat) * (1 - smoothstep(TRAB_INLET[0], TRAB_INLET[1], -h));
+    const w = Math.max(wAp, wIn) * smoothstep(cy - A.rv.r[1] + 0.3, cy - A.rv.r[1] + 1.6, y) * (1 - inlet);
     if (w > 0) d += w * (TRAB_RV[0] + (TRAB_RV[1] - TRAB_RV[0]) * smoothstep(-0.9, -0.3, dBody)) * trabecularRV(x, y, z, A);
   }
   return d;
@@ -2550,13 +2627,35 @@ function dPap(x, y, z, A, dlv = null) {
   }
   return d;
 }
-function dMod(x, y, z, A) {
+function dMod(x, y, z, A, drv) {
   const m = A.mod;
   let d = sdCapsule(x, y, z, m.a[0], m.a[1], m.a[2], m.b[0], m.b[1], m.b[2], m.r);
   const p = A.rvPap;
   if (p) d = smin(d, sdCapsule(x, y, z, p.a[0], p.a[1], p.a[2], p.b[0], p.b[1], p.b[2], p.r, p.rt ?? p.r * 0.6), 0.35);
+  // the web between the band's septal part and the anterior muscle's root: a sheet
+  // RV_WEB cm thick in their plane, inside the angle they make at the junction
+  const w = A.rvWeb;
+  if (w) {
+    const px = x - w.j[0], py = y - w.j[1], pz = z - w.j[2];
+    const h = Math.abs(px * w.n[0] + py * w.n[1] + pz * w.n[2]) - RV_WEB * 0.5;
+    if (h < 0.4) {
+      const ps = px * w.s[0] + py * w.s[1] + pz * w.s[2], pr = px * w.r[0] + py * w.r[1] + pz * w.r[2];
+      const al = (ps - w.c * pr) * w.k, be = (pr - w.c * ps) * w.k;       // along the band / along the root
+      d = smin(d, Math.max(h, -al * w.sin, -be * w.sin, Math.hypot(px, py, pz) - w.lim), 0.2);
+    }
+  }
   const q = A.rvPapP;
-  if (q) d = Math.min(d, sdCapsule(x, y, z, q.a[0], q.a[1], q.a[2], q.b[0], q.b[1], q.b[2], q.r, q.rt));
+  if (q) {
+    // (filleted to the wall it lies on, as the LV muscles are: the blend fills the
+    // cleft under its flank up to ~PPM_FILLET / 2 wide, so a plane that skims the
+    // muscle shows a hill on the wall and not a detached sliver)
+    let dq = sdCapsule(x, y, z, q.a[0], q.a[1], q.a[2], q.b[0], q.b[1], q.b[2], q.r, q.rt);
+    if (drv < 0 && dq < PPM_FILLET) {
+      const h = Math.max(PPM_FILLET - Math.abs(dq + drv), 0) / PPM_FILLET;
+      dq = Math.min(dq, -drv) - h * h * PPM_FILLET * 0.25;
+    }
+    d = Math.min(d, dq);
+  }
   return d;
 }
 
@@ -2962,7 +3061,7 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
 
   // papillary muscles & moderator band read as muscle inside the blood pool
   if (dlv < 0.2 && dPap(x, y, z, A, dlv) < 0) return bc(BODY.PAP, 0.7);
-  if (drv < 0.2 && dMod(x, y, z, A) < 0) return bc(BODY.PAP, 0.66);
+  if (drv < 0.2 && dMod(x, y, z, A, drv) < 0) return bc(BODY.PAP, 0.66);
 
   const dla = dLAlumen(x, y, z, A);
   const dra = dRAlumen(x, y, z, A);

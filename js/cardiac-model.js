@@ -721,7 +721,13 @@ function buildChordae(G) {
   if (A.rvPap) for (const q of tipsFor('tricuspid', A.rvPap.b, [-1], ant, [-0.3, 0.3, 0.72])) segs.push({ a: A.rvPap.b, b: q, r: 0.033, tv: true, apm: true });
   // (the posterior muscle's chordae go to the posterior part of the leaflet, clear
   // of the four-chamber plane its tip rides up into at end-systole)
-  if (A.rvPapP) for (const q of tipsFor('tricuspid', A.rvPapP.b, [-1], -ant, [0.5, 0.85])) segs.push({ a: A.rvPapP.b, b: q, r: 0.033, tv: true });
+  // (in early diastole that muscle's tip lies within the wall: its chordae are drawn
+  // from where they emerge into the cavity, not through the myocardium)
+  if (A.rvPapP) for (const q of tipsFor('tricuspid', A.rvPapP.b, [-1], -ant, [0.5, 0.85])) {
+    let a = A.rvPapP.b;
+    for (let t = 0.05; t < 0.6 && lumenDist(a[0], a[1], a[2], A, 'RV') > 0; t += 0.05) a = [A.rvPapP.b[0] + (q[0] - A.rvPapP.b[0]) * t, A.rvPapP.b[1] + (q[1] - A.rvPapP.b[1]) * t, A.rvPapP.b[2] + (q[2] - A.rvPapP.b[2]) * t];
+    segs.push({ a, b: q, r: 0.033, tv: true });
+  }
   for (const q of TV_SEPTAL_CHORDAE) {
     // origin: on the septal surface, TV_SEPTAL_DROP cm further into the RV than the free edge
     const t = avTipWorld('tricuspid', G, 1, q);

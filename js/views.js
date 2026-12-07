@@ -109,7 +109,7 @@ const A4C_TILT = LM.A4C_TILT;
 // to the crux runs behind the mid-cavity and through the posterior papillary
 // heads (a slit-like end-systolic cavity crossed by a muscle bar); this one cuts
 // the mid and apical LV through its long axis, as the A2C and A3C do.
-const A4C_APEX_FWD = 0.5;                        // cm, heart +z (anterior)
+const A4C_APEX_FWD = LM.A4C_APEX_FWD;            // cm, heart +z (anterior)
 const A4C_APEX_LAT = 1.2;                        // cm, toward screen-right
 function a4cProbe() {
   const CRUX = vadd(CRUX0, [0, 0, -A4C_TILT]);
@@ -314,7 +314,7 @@ function papTrack(probe, k, lat = 0) {
 // A4C: as the root descends in systole the sonographer's small posterior tilt
 // keeps the plane off it (as at end-diastole), so the root-clearance shell of the
 // atria is never brought into the upper septum as a false crux 'mass'
-const A4C_ROOT_TRACK = 0.25;                         // cm of posterior tilt per cm of root descent
+const A4C_ROOT_TRACK = LM.A4C_ROOT_TRACK;            // cm of posterior tilt per cm of root descent
 let _a4cN = null;
 function a4cTrack(A) {
   if (!_a4cN) _a4cN = a4cProbe().normal;

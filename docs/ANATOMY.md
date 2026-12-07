@@ -365,7 +365,11 @@ These changes have **not** been independently re-reviewed. Values are from
 - **Moderator band:** its free-wall end now moves toward the apex with the
   shortening free wall, by 0.4 of TAPSE (it moved toward the base, so in systole
   the band ran along the free wall and split the RV into two channels in A4C
-  and ME4C). Both ends are seated on the live four-chamber plane.
+  and ME4C). Both ends are seated on the four-chamber image plane as the A4C
+  view holds it at each instant, and each end runs on along the band until it
+  is 0.1 cm inside the wall. With a shifted septum or a dilated RV the ends
+  used to stand 0.3–0.9 cm clear of the walls (1.9 cm in DCM), and the band was
+  a free bar in the four-chamber views of the PH, TR and ASD cases.
   - Free-wall end apical to the lateral tricuspid rim, least over the cycle:
     2.10 cm (0.12).
   - End-diastole to end-systole apical excursion of that end: 0.98 cm (−0.97).
@@ -393,11 +397,22 @@ These changes have **not** been independently re-reviewed. Values are from
     crosses it and on to the anterior wall, so the view cuts it along its
     length with a chorda to the leaflet. Free myocardial islands over 20
     phases: 0.00 cm² in the normal, TR and PH cases (0.76, 0.77 and 0.55).
-  - A posterior papillary muscle stands on the diaphragmatic wall. The
-    tricuspid valve has nine chordae (two): from the anterior muscle, the
-    posterior muscle and the septum.
+  - A posterior papillary muscle lies on the diaphragmatic wall, its tip
+    within 0.2 cm of it and filleted to it. The tricuspid valve has nine
+    chordae (two): from the anterior muscle, the posterior muscle and the
+    septum.
+  - A muscular web fills the angle between the band's septal part and the
+    anterior muscle's root, out to the wall (the body of the septomarginal
+    trabeculation). The subcostal view, which cut that root as a free oval of
+    0.43–0.46 cm², now shows a muscle joined to the septum. The muscle's head
+    above the band is 0.75 cm long, short of the papillary short-axis plane.
+  - No RV muscle section floats in the subcostal, A4C, papillary short-axis
+    or RV inflow view: free myocardium inside the RV over 20 phases is at most
+    0.08 cm² in eleven cases. Tamponade keeps sections of its inverted free
+    wall (0.2 cm², as on `b262fd2`).
   - Coarse trabecular columns cover the free wall of the apical third and of
-    the inflow; the outflow and the mid lateral wall stay smooth. Endocardial
+    the inflow; the outflow, the mid lateral wall and the free wall under the
+    open anterior leaflet stay smooth. Endocardial
     relief over a 3 cm arc in A4C: 0.36 cm (0.07).
 - **LV base:** the remodelling scale of a dilated or small LV now holds to
   0.6 cm below the annulus, and only the fibrous annulus holds back (a DCM
