@@ -1,0 +1,195 @@
+// Doppler and trace audit (review 13, group 'doppler'): colour-flow geometry of
+// the MR jet and its flow convergence, the AS plume, the pulmonary-vein inflow,
+// the M-mode lines, the tissue-Doppler strip and the ECG timing. Every row
+// renders through the app's own EchoView (tools/bmode.mjs, stride 1) or reads
+// the modules the app runs, and prints PASS / FAIL / KNOWN-FAIL like
+// verify-anatomy.mjs.
+//
+// usage: node tools/verify-doppler.mjs [section ...]   (sections: mr pv as mm tdi ecg)
+import { renderDoppler } from './bmode.mjs';
+import { velocityAt, VALVE_DEFS, FLOW, TISSUE, hemodynamics } from '../js/cardiac-model.js';
+import { lumenDist } from '../js/anatomy.js';
+
+const ONLY = process.argv.slice(2);
+const want = (s) => !ONLY.length || ONLY.includes(s);
+const rows = [];
+let KNOWN = false;
+function check(group, name, val, range, unitStr = '', note = '') {
+  const ok = val != null && Number.isFinite(val) && val >= range[0] && val <= range[1];
+  rows.push({ known: KNOWN, group, name, val, range, unitStr, ok, note });
+  return ok;
+}
+function assert(group, name, cond, note = '') {
+  rows.push({ known: KNOWN, group, name, val: cond ? 'yes' : 'no', range: null, unitStr: '', ok: !!cond, note });
+  return cond;
+}
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const nrm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+// screen pixel <-> world point of a renderDoppler result
+const world = (R, i, j) => {
+  const x = (i - R.cx) / R.pxPerCm, y = (j - R.apexY) / R.pxPerCm, pr = R.probe;
+  return [pr.pos[0] + pr.dir[0] * y + pr.lat[0] * x, pr.pos[1] + pr.dir[1] * y + pr.lat[1] * x, pr.pos[2] + pr.dir[2] * y + pr.lat[2] * x];
+};
+const screen = (R, q) => { const d = sub(q, R.probe.pos); return [R.cx + dot(d, R.probe.lat) * R.pxPerCm, R.apexY + dot(d, R.probe.dir) * R.pxPerCm, dot(d, R.probe.normal)]; };
+const coloured = (R, k) => R.alpha[k] >= 0.5;
+// line-of-sight velocity (toward the transducer +) at a world point
+const losAt = (R, q, v) => { const b = nrm(sub(q, R.probe.pos)); return -(v.vx * b[0] + v.vy * b[1] + v.vz * b[2]); };
+
+// ---- MR: vena contracta and flow convergence (WI21) -------------------------
+// Jet frame on screen: the in-plane direction of the model's MR_JET velocity
+// just downstream of the orifice. s along it from the projected orifice, t across.
+function mrFrame(R, path) {
+  const G = R.G, O = G.A.valves.mitral.c, Vn = VALVE_DEFS.mitral.n;
+  let jd = null;
+  for (let s = 0.2; s <= 1.0 && !jd; s += 0.1) {
+    const q = [O[0] + Vn[0] * s, O[1] + Vn[1] * s, O[2] + Vn[2] * s];
+    const v = velocityAt(q[0], q[1], q[2], G, path);
+    if (v && v.flow === FLOW.MR_JET && v.speed > 0.8) jd = nrm([v.vx, v.vy, v.vz]);
+  }
+  const Os = screen(R, O);
+  let ju = jd ? [dot(jd, R.probe.lat), dot(jd, R.probe.dir)] : [dot(Vn, R.probe.lat), dot(Vn, R.probe.dir)];
+  const l = Math.hypot(ju[0], ju[1]); ju = [ju[0] / l, ju[1] / l];
+  return { O, Vn, Os, ju, jp: [-ju[1], ju[0]] };
+}
+function mrMeasure(view, phase, path, opts = {}) {
+  const R = renderDoppler(view, phase, path, opts);
+  const F = mrFrame(R, path), ppc = R.pxPerCm, G = R.G;
+  const pts = [];
+  for (let j = 0; j < R.SH; j++) for (let i = 0; i < R.SW; i++) {
+    const dx = (i - F.Os[0]) / ppc, dy = (j - F.Os[1]) / ppc;
+    if (Math.hypot(dx, dy) > 2.5) continue;
+    const k = j * R.SW + i; if (!coloured(R, k)) continue;
+    const q = world(R, i, j);
+    const v = velocityAt(q[0], q[1], q[2], G, path);
+    if (!v || v.flow !== FLOW.MR_JET) continue;
+    // jet (leaving the orifice) or convergence (flowing toward it)
+    const jet = v.vx * (q[0] - F.O[0]) + v.vy * (q[1] - F.O[1]) + v.vz * (q[2] - F.O[2]) > 0;
+    pts.push({ s: dx * F.ju[0] + dy * F.ju[1], t: dx * F.jp[0] + dy * F.jp[1], r: Math.hypot(dx, dy), jet, los: losAt(R, q, v),
+      vl: (v.vx * R.probe.lat[0] + v.vy * R.probe.lat[1] + v.vz * R.probe.lat[2]) / v.speed, vd: (v.vx * R.probe.dir[0] + v.vy * R.probe.dir[1] + v.vz * R.probe.dir[2]) / v.speed });
+  }
+  // re-aim the jet frame on the drawn jet: the mean in-plane direction of the
+  // jet's own velocity 0.15-0.6 cm from the orifice
+  let cx = 0, cy = 0;
+  for (const p of pts) if (p.jet && p.r > 0.15 && p.r < 0.6) { cx += p.vl; cy += p.vd; }
+  if (Math.hypot(cx, cy) > 0) {
+    const l = Math.hypot(cx, cy), ju = [cx / l, cy / l], jp = [-ju[1], ju[0]];
+    for (const p of pts) { const dx = p.s * F.ju[0] + p.t * F.jp[0], dy = p.s * F.ju[1] + p.t * F.jp[1]; p.s = dx * ju[0] + dy * ju[1]; p.t = dx * jp[0] + dy * jp[1]; }
+  }
+  // narrowest downstream width within 0.5 cm of the orifice: the jet colour
+  // crossing circles of radius 0.3-0.5 cm round the projected orifice (arc
+  // length of a 0.1 cm ring; as the audit's 'jet width 0.5 cm past the orifice')
+  let vc = Infinity, vcAt = null;
+  for (let r0 = 0.3; r0 <= 0.501; r0 += 0.05) {
+    const n = pts.filter((p) => p.jet && Math.abs(p.r - r0) < 0.05).length;
+    const w = n / (0.1 * ppc * ppc);
+    if (w < vc) { vc = w; vcAt = r0; }
+  }
+  // closest convergence (LV-side) colour to the projected orifice
+  const conv = pts.filter((p) => !p.jet);
+  const convMin = conv.length ? Math.min(...conv.map((p) => p.r)) : null;
+  // aliasing boundary: the convergence colour whose line-of-sight speed
+  // exceeds the Nyquist limit, connected to the orifice. On a hemisphere the
+  // shell reaches r0 sqrt(cos theta) from the orifice (theta from the beam),
+  // so its outer radius (98th centile) is the on-beam PISA radius r0.
+  const H = G.hemo;
+  const Nyq = opts.nyquist || 0.62;
+  const al = conv.filter((p) => Math.abs(p.los) > Nyq).map((p) => p.r).sort((a, b) => a - b);
+  const rAl = al.length > 5 && al[0] < 0.2 ? al[Math.floor(0.98 * (al.length - 1))] : 0;
+  const vMR = H.vMR, Q = H.Qmr;
+  return { R, vc, vcAt, convMin, rAl, nAl: al.length / (ppc * ppc), vMR, Q, eroa: Q / (vMR * 100), eroaPisa: 2 * Math.PI * (rAl * rAl + F.Os[2] * F.Os[2]) * Nyq / vMR, off: F.Os[2], nConv: conv.length / (ppc * ppc) };
+}
+
+if (want('mr')) {
+  const g = 'MR colour: vena contracta and flow convergence (WI21)';
+  const mr = { mr: true };
+  for (const ph of [0.12, 0.25, 0.35]) for (const vw of ['PLAX', 'A4C']) {
+    const m = mrMeasure(vw, ph, mr);
+    const rng = vw === 'PLAX' ? [0.7, 1.2] : [0.5, 1.2];
+    KNOWN = vw === 'A4C';
+    check(g, `severe MR ${vw} (${ph}): narrowest jet colour width within 0.5 cm of the orifice`, m.vc, rng, 'cm', `at ${m.vcAt != null ? m.vcAt.toFixed(2) : '-'} cm` + (KNOWN ? `; orifice ${Math.abs(m.off).toFixed(2)} cm off the A4C plane, which meets the jet only past 0.5 cm (3D VC 0.81-0.88 cm; judged in PLAX)` : ''));
+    KNOWN = false;
+    check(g, `severe MR ${vw} (${ph}): convergence colour to the orifice (in plane)`, m.convMin, [0, 0.1], 'cm', `${m.nConv.toFixed(2)} cm2 convergence colour`);
+    if (ph === 0.25) {
+      check(g, `severe MR ${vw} (0.25): aliasing-boundary radius at Nyquist 0.62 (with the orifice's distance off the plane)`, Math.hypot(m.rAl, m.off), [0.6, 0.9], 'cm', `aliased ${m.nAl.toFixed(2)} cm2; vMR ${m.vMR.toFixed(2)} m/s, Q ${m.Q.toFixed(0)} mL/s`);
+      KNOWN = vw === 'A4C';
+      check(g, `severe MR ${vw} (0.25): PISA EROA minus the solved EROA (Q / v)`, m.eroaPisa - m.eroa, [-0.1, 0.1], 'cm2', `PISA ${m.eroaPisa.toFixed(2)}, solved ${m.eroa.toFixed(2)} cm2` + (KNOWN ? '; in-plane shell of an orifice 0.35 cm off the A4C plane (judged in PLAX)' : ''));
+      KNOWN = false;
+    }
+  }
+  for (const vw of ['PLAX', 'A4C']) {
+    const m = mrMeasure(vw, 0.25, { dilated: true });
+    KNOWN = vw === 'A4C';
+    check(g, `DCM functional MR ${vw} (0.25): narrowest jet colour width within 0.5 cm of the orifice`, m.vc, [0.35, 0.6], 'cm', `at ${m.vcAt != null ? m.vcAt.toFixed(2) : "-"} cm; solved EROA ${m.eroa.toFixed(2)} cm2` + (KNOWN ? `; orifice ${Math.abs(m.off).toFixed(2)} cm off the A4C plane, wider than the 0.23 cm VC radius (judged in PLAX)` : ''));
+    KNOWN = false;
+  }
+}
+
+// ---- pulmonary-vein inflow limited to the ostia (WI23) -------------------------
+// b262fd2 pvPw (ME LAA, LUPV, 0.5 cm inside the ostium) S and D peaks
+const PVPW_B262 = { S: 0.334, D: 0.519 };
+function pvScan(view, phase, path) {
+  const R = renderDoppler(view, phase, path, {});
+  const G = R.G, O = G.A.valves.mitral.c, veins = G.A.pv.veins, a2 = 1 / (R.pxPerCm * R.pxPerCm);
+  let nearMV = 0, nearCol = 0, far = 0, pvA = 0, mvA = 0, revMax = 0;
+  for (let j = 0; j < R.SH; j++) for (let i = 0; i < R.SW; i++) {
+    const k = j * R.SW + i; if (!coloured(R, k)) continue;
+    const q = world(R, i, j);
+    const v = velocityAt(q[0], q[1], q[2], G, path); if (!v) continue;
+    if (v.flow === FLOW.MITRAL_IN) mvA += a2;
+    if (v.flow !== FLOW.PV_FLOW) continue;
+    pvA += a2;
+    // distance from the nearest ostium (the wall point of its vein)
+    let dMin = Infinity, best = null;
+    for (const vn of veins) { const d = Math.hypot(q[0] - vn.w[0], q[1] - vn.w[1], q[2] - vn.w[2]); if (d < dMin) { dMin = d; best = vn; } }
+    if (Math.hypot(q[0] - O[0], q[1] - O[1], q[2] - O[2]) < 2) { nearMV++; if (dot(sub(q, best.w), best.ax) > 1.0) nearCol++; }
+    if (dMin > 2.5) far++;
+    const rev = v.vx * best.ax[0] + v.vy * best.ax[1] + v.vz * best.ax[2] < 0;
+    if (rev) revMax = Math.max(revMax, dot(sub(q, best.w), best.ax));
+  }
+  return { nearMV, nearCol, far, pvA, mvA, revMax };
+}
+if (want('pv')) {
+  const g = 'Pulmonary-vein inflow (WI23)';
+  for (const vw of ['A4C', 'A3C']) {
+    let nNear = 0, nCol = 0, nFar = 0, worst = '';
+    const S = { pv: 0, mv: 0, ph: 0 }, D = { pv: 0, mv: 0, ph: 0 };
+    for (let c = 0; c < 16; c++) {
+      const ph = c / 16 + 0.03;
+      const m = pvScan(vw, ph, {});
+      nNear += m.nearMV; nFar += m.far; nCol += m.nearCol;
+      if (m.nearMV + m.far > 0) worst += ` ${ph.toFixed(2)}:${m.nearMV}/${m.far}`;
+      const T = ph < 0.42 ? S : ph < 0.8 ? D : null;
+      if (T && m.pvA > T.pv) { T.pv = m.pvA; T.mv = m.mvA; T.ph = ph; }
+    }
+    KNOWN = true;
+    check(g, `normal ${vw} (16 phases): PV colour px within 2 cm of the mitral annulus centre`, nNear, [0, 0], 'px', worst + '; the LIPV ostium itself lies 1.98-2.03 cm from the annulus centre at ED (LA geometry): its 0.8 cm ostial flame');
+    KNOWN = false;
+    check(g, `normal ${vw} (16 phases): PV colour px within 2 cm of the annulus centre and > 1 cm past its ostium (column)`, nCol, [0, 0], 'px');
+    check(g, `normal ${vw} (16 phases): PV colour px more than 2.5 cm from its ostium`, nFar, [0, 0], 'px');
+    // (in systole the mitral valve is shut: no transmitral colour, so the S-wave
+    // flame is judged against the D-phase transmitral area)
+    check(g, `normal ${vw}: PV colour area / transmitral colour area at peak D`, D.mv > 0 ? D.pv / D.mv : null, [0, 0.4], '', `${D.pv.toFixed(2)} / ${D.mv.toFixed(2)} cm2 at ${D.ph.toFixed(2)}`);
+    check(g, `normal ${vw}: PV colour area at peak S / transmitral colour area at peak D`, D.mv > 0 ? S.pv / D.mv : null, [0, 0.4], '', `${S.pv.toFixed(2)} cm2 at ${S.ph.toFixed(2)}`);
+  }
+  const m = pvScan('A4C', 0.25, { mr: true });
+  check(g, 'severe MR A4C (0.25): reversed PV colour, farthest reach past the vein mouth', m.revMax, [0, 1.5], 'cm', `PV colour ${m.pvA.toFixed(2)} cm2`);
+  const sp = renderDoppler('MELAA', 0.3, {}, { color: false, site: 'pvPw', align: true }).spec;
+  const pk = (a, b) => { let x = 0; for (let c = 0; c < sp.cols; c++) { const ph = c / sp.cols; if (ph >= a && ph < b) x = Math.max(x, sp.vs[c]); } return x; };
+  const Sp = pk(0.05, 0.4), Dp = pk(0.45, 0.8);
+  check(g, 'normal ME LAA pvPw: S peak / b262fd2', Sp / PVPW_B262.S, [0.95, 1.05], '', `${Sp.toFixed(3)} / ${PVPW_B262.S} m/s`);
+  check(g, 'normal ME LAA pvPw: D peak / b262fd2', Dp / PVPW_B262.D, [0.95, 1.05], '', `${Dp.toFixed(3)} / ${PVPW_B262.D} m/s`);
+}
+
+// ---- report -------------------------------------------------------------------
+const fmt = (v) => (typeof v === 'number' ? v.toFixed(2) : String(v));
+let pass = 0, known = 0, fail = 0, lastGroup = '';
+for (const r of rows) {
+  if (r.ok) pass++; else if (r.known) known++; else fail++;
+  if (r.group !== lastGroup) { console.log(`\n${r.group}`); lastGroup = r.group; }
+  const range = r.range ? `[${r.range[0]}-${r.range[1]}] ${r.unitStr}` : '';
+  const st = r.ok ? 'PASS' : r.known ? 'KNOWN-FAIL' : 'FAIL';
+  console.log(`  ${st.padEnd(10)}  ${r.name.padEnd(78)} ${fmt(r.val).padStart(7)} ${range}${r.note ? '   ' + r.note : ''}`);
+}
+console.log(`\n${pass}/${rows.length} Doppler checks pass${known ? `, ${known} KNOWN-FAIL (open defects, not counted)` : ''}`);
+process.exit(fail === 0 ? 0 : 1);

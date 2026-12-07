@@ -1776,7 +1776,7 @@ const _jetBasis = new WeakMap();   // per jet axis: two unit vectors across it
 // a free jet keeps its vena-contracta speed along a short potential core
 // (a few orifice widths) before it starts to decay
 const JET_CORE = 0.4;
-function regurgJet(px, py, pz, O, axis, downstreamGate, upstreamInside, p, vInst, len, wall, vc) {
+function regurgJet(px, py, pz, O, axis, downstreamGate, upstreamInside, p, vInst, len, wall, vc, conv) {
   if (!(vInst > 0.05)) return;
   const dx = px - O[0], dy = py - O[1], dz = pz - O[2];
   const along = dx * axis[0] + dy * axis[1] + dz * axis[2];
@@ -1796,12 +1796,19 @@ function regurgJet(px, py, pz, O, axis, downstreamGate, upstreamInside, p, vInst
     const m1 = 0.13 * along * Math.sin(1.9 * along - 2 * ph), m2 = 0.09 * along * Math.sin(1.3 * along + 3 * ph + 1.1);
     rx -= m1 * e1[0] + m2 * e2[0]; ry -= m1 * e1[1] + m2 * e2[1]; rz -= m1 * e1[2] + m2 * e2[2];
     const perp = Math.hypot(rx, ry, rz);
-    let w = ((vc || p.vc) + along * p.spread) * (1 + 0.12 * Math.sin(3.3 * along - 4 * ph));
+    // (a jet with a solved orifice keeps its vena-contracta width over the
+    // first ~0.5 cm before the flame widens)
+    let w = ((vc || p.vc) + (conv ? Math.max(0, along - 0.5) : along) * p.spread) * (1 + 0.12 * Math.sin(3.3 * along - 4 * ph));
     const tip = along / (lenFree + 0.6);
     if (tip > 0.6) w *= Math.sqrt(Math.max(0, 1 - ((tip - 0.6) / 0.4) * ((tip - 0.6) / 0.4)));   // rounded head
     const q = perp / Math.max(w, 1e-3);
-    if (q < 1.25 && along < lenFree + 1) {
-      const prof = q < 0.8 ? 1 : (1.25 - q) / 0.45;   // flat turbulent core, short soft edge
+    // (a jet with a solved orifice, `conv`, keeps its colour edge at ~1.1 vc so
+    // the drawn vena contracta is the orifice diameter; the eccentric,
+    // wall-bound jet leaves the orifice ~40 deg off the valve normal and is cut
+    // obliquely by every view, so its edge sits at 1.2 vc)
+    const qEdge = conv ? (wall ? 1.2 : 1.1) : 1.25;
+    if (q < qEdge && along < lenFree + 1) {
+      const prof = q < qEdge - 0.45 ? 1 : (qEdge - q) / 0.45;   // flat turbulent core, short soft edge
       const fade = along < lenFree ? 1 : 1 - (along - lenFree);
       // variance: low at the (laminar) vena contracta, a mosaic core building
       // downstream, a laminar shell at the plume's edge
@@ -1825,6 +1832,23 @@ function regurgJet(px, py, pz, O, axis, downstreamGate, upstreamInside, p, vInst
   }
   // proximal isovelocity surface area (PISA): radial convergence on the orifice
   // (laminar: clean aliasing shells, no variance)
+  // With `conv` ({ Q: regurgitant flow mL/s, n: valve normal toward the
+  // receiving chamber }) the convergence is the solved flow through a
+  // hemisphere on the upstream side of the VALVE plane (not of the eccentric
+  // jet axis): v = Q / (2 pi r^2), so the aliasing shell sits at
+  // r = sqrt(Q / (2 pi vN)) and a PISA measurement returns the solved EROA.
+  if (conv) {
+    if (!upstreamInside || !(conv.Q > 0)) return;
+    const side = dx * conv.n[0] + dy * conv.n[1] + dz * conv.n[2];
+    const dOrif = Math.hypot(dx, dy, dz);
+    if (side < 0 && dOrif < p.pisaR) {
+      const r = Math.max(dOrif, 0.05);
+      const sp = Math.min(0.6 * vInst, conv.Q / (2 * Math.PI * r * r) / 100);
+      const inv = 1 / (dOrif + 1e-4);
+      considerFlow(true, -dx * inv, -dy * inv, -dz * inv, sp, p.flow, sp > 1.2 ? 0.2 : 0);
+    }
+    return;
+  }
   if (along < 0 && upstreamInside) {
     const dOrif = Math.hypot(dx, dy, dz);
     if (dOrif < p.pisaR) {
@@ -2358,18 +2382,38 @@ export function velocityAt(px, py, pz, G, path = {}, flowMask = 0) {
     // sample must be inside the LA lumen (or, in the annulus->LA transition,
     // above the annulus AND on the LV/LA side of the septum) and must never fall
     // inside the RV/RA proxies — so no blue/mosaic leaks into the RV or septum.
-    const cMV = G.A.valves.mitral.c;
-    const aboveMV = (px - cMV[0]) * VALVES.mitral.n[0] + (py - cMV[1]) * VALVES.mitral.n[1] + (pz - cMV[2]) * VALVES.mitral.n[2] > 0.1;
-    const downstream = !inRV && !inAo && iasSide(px, py, pz) < 0 && (inLA || aboveMV);
+    const cMV = G.A.valves.mitral.c, nMV = VALVES.mitral.n;
+    const axMR = path.mr ? AX_MR_ECC : AX_MR;
+    const mdx = px - cMV[0], mdy = py - cMV[1], mdz = pz - cMV[2];
+    const sideMV = mdx * nMV[0] + mdy * nMV[1] + mdz * nMV[2];
+    let downstream, upstream;
+    if (mdx * mdx + mdy * mdy + mdz * mdz < 4) {
+      // within 2 cm of the orifice the gates are the real lumens, anchored on
+      // the orifice (review 13, PHY-3 / PAT-2): the proxy ellipsoids clipped
+      // the vena contracta of the eccentric jet (its axis ~40 deg off the
+      // valve normal) and kept the convergence zone off the orifice.
+      const aJ = mdx * axMR[0] + mdy * axMR[1] + mdz * axMR[2];
+      downstream = aJ >= -0.05 && !inAo && iasSide(px, py, pz) < 0 &&
+        (lumenDist(px, py, pz, G.A, 'LA') < 0.05 || (aJ < 0.8 && sideMV > -0.25)) &&
+        lumenDist(px, py, pz, G.A, 'RV') >= 0;
+      upstream = sideMV < 0 && (inLV || lumenDist(px, py, pz, G.A, 'LV') < 0);
+    } else {
+      downstream = !inRV && !inAo && iasSide(px, py, pz) < 0 && (inLA || sideMV > 0.1);
+      upstream = false;
+    }
     // speed from the instantaneous LV-LA pressure drop (holosystolic, rounded);
     // jet length from the modelled regurgitant fraction. A posterior-leaflet
     // prolapse jet is eccentric and wall-hugging; functional MR (DCM) is central.
     // (the plume grows and shrinks with the instantaneous regurgitant flow)
     const qMR = H.QmrMax > 0 ? Math.sqrt(clamp(H.Qmr / H.QmrMax, 0, 1)) : 1;
     const lenMR = clamp(1.4 + 7 * (H.regurgFraction || 0) * qMR, 1.4, 5.2);
-    regurgJet(px, py, pz, cMV, path.mr ? AX_MR_ECC : AX_MR, downstream, inLV, MR_JET_PARAMS,
-      H.vMR != null ? H.vMR : H.ejMr * H.vMRPeak, lenMR, path.mr ? G.A : null,
-      clamp(0.1 + 0.55 * (H.regurgFraction || 0), 0.15, 0.4));   // vena-contracta half-width: wider with severity
+    // vena-contracta half-width from the solved instantaneous orifice,
+    // EROA = Q / v (severe primary MR ~0.5 cm2 -> VC ~0.8 cm; DCM ~0.17 cm2)
+    const vMRi = H.vMR != null ? H.vMR : H.ejMr * H.vMRPeak;
+    const vcMR = H.Qmr > 0 && vMRi > 0.5 ? clamp(Math.sqrt(H.Qmr / (vMRi * 100) / Math.PI), 0.12, 0.5)
+      : clamp(0.1 + 0.55 * (H.regurgFraction || 0), 0.15, 0.4);
+    regurgJet(px, py, pz, cMV, axMR, downstream, upstream, MR_JET_PARAMS,
+      vMRi, lenMR, path.mr ? G.A : null, vcMR, { Q: H.Qmr > 0 ? H.Qmr : 0, n: nMV });
   }
   if (H.vTRPeak > 0 && !(G.valves && G.valves.tricuspid >= 0.1)) {
     // tricuspid regurgitation: systolic jet RV -> RA, firing into the RA cavity.
@@ -2448,8 +2492,19 @@ export function velocityAt(px, py, pz, G, path = {}, flowMask = 0) {
         for (let i = 0; i < veins.length; i++) {
           const v = veins[i];
           const perp = offAxisDist(px, py, pz, v.b, v.ax); // ax precomputed per frame
-          if (perp > v.r * 1.8) continue;                  // not in this vein's stream
-          const s = sp * gauss(perp, v.r * 0.9);
+          // Each stream is a short flame at its ostium (review 13, PHY-5): full
+          // vein speed inside the vein and the first ~0.3 cm of the atrium, then
+          // a free jet that widens and decays (length ~0.9 cm), gone by ~2.2 cm,
+          // so the LA body carries only slow flow and no PV colour reaches the
+          // mitral annulus. Reversed (MR) flow stays in the vein mouth (< 1.5 cm).
+          const along = (px - v.w[0]) * v.ax[0] + (py - v.w[1]) * v.ax[1] + (pz - v.w[2]) * v.ax[2];
+          const aIn = along > 0 ? along : 0;
+          const reach = sp < 0 ? 1.5 : 2.2;
+          if (along > reach) continue;
+          const widen = 1 + 0.3 * aIn;
+          if (perp > v.r * 1.8 * widen) continue;          // not in this vein's stream
+          const decay = (aIn > 0.3 ? Math.exp(-(aIn - 0.3) / 0.9) : 1) * (1 - smoothstep(reach - 0.6, reach, along));
+          const s = sp * decay * gauss(perp, v.r * 0.9 * widen);
           const dir = s >= 0 ? 1 : -1;                     // negative = retrograde
           considerFlow(true, v.ax[0] * dir, v.ax[1] * dir, v.ax[2] * dir,
             s < 0 ? -s : s, FLOW.PV_FLOW, false);
