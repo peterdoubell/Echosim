@@ -2767,10 +2767,10 @@ export class EchoView {
       for (let r = 0; r < plotH; r++) {
         const vr = (zeroY - (r + 0.5)) / k;
         for (let x = 0; x < W; x++) {
-          const v = env[x], sig = 1.0 + 0.04 * Math.abs(v), dv = (vr - v) / sig;
+          const v = env[x], sig = 0.45 + 0.03 * Math.abs(v), dv = (vr - v) / sig;
           let p = Math.exp(-0.5 * dv * dv);
           // fill: between the baseline and the envelope, falling away from it
-          if (v * vr > 0 && Math.abs(vr) < Math.abs(v)) p += 0.09 * Math.exp(-Math.abs(v - vr) / (1.2 + 0.25 * Math.abs(v)));
+          if (v * vr > 0 && Math.abs(vr) < Math.abs(v)) p += 0.008 * Math.exp(-Math.abs(v - vr) / (1.0 + 0.2 * Math.abs(v)));
           p = p * (-Math.log(1 - 0.995 * hash01(x * 3 + 17, r * 5 + 3))) + 0.0012 * hash01(r * 13 + 5, x * 7 + 1);
           let I = (10 * Math.log10(p + 1e-9) + DR) / DR; I = I < 0 ? 0 : I > 1 ? 1 : I;
           const o = (r * W + x) * 4;
