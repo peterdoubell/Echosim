@@ -107,6 +107,47 @@ const LVP = {
   wall: 0.9,         // basal / mid wall (IVSd = PWd = 0.9)
   apexWallFrac: 0.7, // apical wall thins to ~0.63 cm
 };
+// Remodelling at the base (review 13, PAT-1). A dilated (or under-filled) LV
+// changes size at the leaflet-tip level too: the cavity scale lvScale holds up
+// to BASE_FADE cm below the top of the body profile, and only the fibrous
+// annulus holds back, following BASE_HOLD less of it (the annulus dilates ~35 %
+// as much as the cavity: DCM x1.11). Before, the scale faded to 1 over the basal
+// ~2.5 cm, so severe DCM measured a normal LVIDd (52 mm) at the report caliper.
+// A dilated LV is also more spherical: above the equator the basal taper opens up,
+// BASE_SPH of the dilatation more than the mid cavity (DCM: +2.8 % at the leaflet
+// tips), which also returns the volume the held-back annulus gives up.
+const BASE_HOLD = 0.65, BASE_FADE = 0.6, BASE_SPH = 0.12;
+// The INLET septum is the exception. The sector of the base that faces the
+// tricuspid annulus hangs from the central fibrous body, between the two
+// atrioventricular rings, and the model keeps the tricuspid ring where it is: a
+// dilated LV takes its basal width at the free wall, not by growing under the
+// tricuspid orifice. Within SEPT_W0 of the direction SEPT_ANG (full weight, none
+// beyond SEPT_W1: the PLAX caliper's septal end, 54 deg away, is not touched) the
+// annular hold therefore reaches SEPT_FULL..SEPT_FADE cm below the top of the
+// body instead of BASE_FADE, at SEPT_HOLD of its strength. Without it the DCM
+// septum stood 1.25 cm into the RV under the tricuspid centre and the report's
+// basal RV diameter read 43 mm with an RV of 201 mL (b262fd2 48 mm; now 55 mm,
+// MR 35, VSD 38). The basal short axis of a dilated LV is therefore a little
+// flatter on that side (DCM 0.5 cm); the papillary level stays round. At
+// SEPT_HOLD 0.55-0.7 a sliver of septum is left between the RV and the pit of
+// the membranous septum (cardiac-model.js membSite) and RVD1 reads 48 mm.
+const SEPT_ANG = -3.054, SEPT_W0 = 0.38, SEPT_W1 = 0.87, SEPT_FADE = 2.8, SEPT_FULL = 1.3, SEPT_HOLD = 0.85;
+const inletSeptum = (x, z) => {
+  let da = Math.abs(Math.atan2(z, x) - SEPT_ANG);
+  if (da > Math.PI) da = 2 * Math.PI - da;
+  return 1 - smoothstep(SEPT_W0, SEPT_W1, da);
+};
+const PAP_FOLLOW = 1.4;      // how far the papillary muscles of a dilated LV follow its wall out (anatomyParams papAt)
+const lvGrow = (L, s, x, z) => {
+  if (L.lvScale === 1) return 1;
+  const k = L.lvScale - 1, sph = k > 0 ? 1 + BASE_SPH * smoothstep(LVP.sEq - 2.0, LVP.sEq + 0.4, s) : 1;
+  let hold = smoothstep(LVP.sTop - BASE_FADE, LVP.sTop, s);
+  if (L.septHold && x !== undefined && s > LVP.sTop - SEPT_FADE) {
+    const w = inletSeptum(x, z);
+    if (w > 0) hold += (smoothstep(LVP.sTop - SEPT_FADE, LVP.sTop - SEPT_FULL, s) - hold) * w * L.septHold;
+  }
+  return 1 + k * sph * (1 - BASE_HOLD * hold);
+};
 
 // Mitral annulus centre: posterior to the LV long axis, so the LV outflow tract
 // occupies the anteroseptal base and the A4C plane (apex-mitral-tricuspid)
@@ -136,6 +177,8 @@ const AO = { annR: 1.15, sinusR: 1.65, stjR: 1.4, ascR: 1.5 };
 // d 2.2 cm, running close to the septum.
 const LVOT0 = [-0.95, -2.1, 0.55];
 const LVOT_R = 1.1;
+const LVOT_MUSC = 0.6;      // share of the tract (from its lower end) walled by full-thickness septum
+const LVOT_WALL = 0.85;     // diastolic thickness of that septum (share of the body's wall; it was 0.8, thinning to the root)
 // Angle-dependent mitral annular excursion. The anterior annulus is the fibrous
 // aorto-mitral curtain: it is continuous with the aortic annulus and descends with
 // the root (~55 % of the long-axis shortening), while the muscular posterolateral
@@ -549,6 +592,11 @@ function dBCV(x, y, z, A) {
 // The standard A4C is aimed A4C_TILT cm posterior (heart -z) of the crux, off
 // the LVOT and aortic root (views.js uses the same tilt).
 const A4C_TILT = 0.15;
+// ... its apical end is aimed A4C_APEX_FWD cm in front (heart +z) of the true apex,
+// and as the aortic root descends in systole the plane is tilted back by
+// A4C_ROOT_TRACK cm per cm of descent (views.js a4cProbe / a4cTrack explain why).
+// They are kept here because the moderator band is seated on that image plane.
+const A4C_APEX_FWD = 0.5, A4C_ROOT_TRACK = 0.25;
 const DIAPH_N = unit(add(BODY_AX.I, mul(BODY_AX.A, 0.0)));  // central tendon: near-horizontal
 // Diaphragm height along DIAPH_N: just below the heart's most inferior
 // epicardium (computed once from the ED geometry, so it follows the heart's
@@ -589,7 +637,7 @@ export const LM = {
   LV: LVP, apex: [0, LVP.apexY, 0],
   LA_ROOF, RA_ROOF, A_LA, A_RA, LA_FLOOR0, RA_FLOOR0, LA_ES, RA_ES,
   IAS_P, IAS_N, IAS, AO_STJ, AO_ASC_TOP, AO_ARCH_MID, DTA_P, DTA_TOP, DTA_BOT, DTA_R, DTA_PW,
-  GASTRIC, DIAPH_N, A4C_TILT, ANT_HEART: _ANT0, A4C_Z: (x, y) => onA4C(x, y), MIDLINE, MAPSE_REF, TAPSE_REF, TV_SEPT_FRAC,
+  GASTRIC, DIAPH_N, A4C_TILT, A4C_APEX_FWD, A4C_ROOT_TRACK, ANT_HEART: _ANT0, A4C_Z: (x, y) => onA4C(x, y), MIDLINE, MAPSE_REF, TAPSE_REF, TV_SEPT_FRAC,
 };
 
 // Coarse per-chamber sizes kept for the flow/measurement proxies in
@@ -615,8 +663,55 @@ function onA4C(x, y) {
   const { n, p } = A4C_N;
   return p[2] - (n[0] * (x - p[0]) + n[1] * (y - p[1])) / n[2];
 }
-// moderator band's free-wall insertion (anterior papillary muscle base)
+// The four-chamber IMAGE plane (the A4C view's own plane at end-diastole: the same
+// crux, the apical end A4C_APEX_FWD in front of the apex), as z(x, y). a4cViewDz
+// is how far along z the view's tracking has moved it at this instant: with the
+// apical window (apexShift, cm along y) and back with the root's descent (rootDy).
+const A4C_VIEW_N = (() => {
+  const ap = [0, LVP.apexY - LVP.wall * LVP.apexWallFrac, A4C_APEX_FWD];
+  const crux = add(mul(add(M0, T0), 0.5), [0, 0, -A4C_TILT]);
+  return { n: unit(cross(sub(crux, ap), sub(M0, T0))), p: ap };
+})();
+function onA4Cview(x, y) {
+  const { n, p } = A4C_VIEW_N;
+  return p[2] - (n[0] * (x - p[0]) + n[1] * (y - p[1])) / n[2];
+}
+const a4cViewDz = (apexShift, rootDy) => apexShift * A4C_VIEW_N.n[1] / A4C_VIEW_N.n[2] + A4C_ROOT_TRACK * rootDy;
+// moderator band's free-wall insertion (anterior papillary muscle base) and
+// septal end (on the septomarginal trabeculation), end-diastolic x/y; z on the
+// four-chamber plane. MOD_FW_K: the insertion's systolic apical excursion per cm
+// of TAPSE (anatomyParams).
 const MOD_FW = [-6.2, -4.75, onA4C(-6.2, -4.75)];
+const MOD_SEPT = [-2.9, -5.3];
+const MOD_FW_K = 0.4;
+// RV anterior papillary muscle (review 13, TTE-4 / ANA-9). It rises from the
+// anterior (sternal) wall of the apical RV toward the anterior tricuspid leaflet;
+// the moderator band meets it APM_BAND cm along the band from its septal end and
+// runs on to the parietal wall (Ho and Nihoyannopoulos, Heart 2006: the band
+// crosses "to the anterior papillary muscle and the parietal wall"). The muscle's
+// axis lies in the RV inflow plane, which crosses the band 0.66-0.81 cm from its
+// nominal septal end through the cycle (0.54-0.89 over the twelve cases), so that
+// view shows the muscle rising from the anterior wall with its chordae and the
+// band joining it; the junction is measured from the nominal end, so it stays in
+// that plane when the band is run on to a shifted septum. (The muscle used to
+// start at the band's free-wall end, 0.7-2.4 cm off that plane: only its tip was
+// cut, and the band's own section floated in the RV as a round 0.34-0.61 cm2
+// 'mass'. No RV inflow plane that spares the septum misses the band: rolls
+// 10-38 / tilts 2-22 / CS weights 0.4-0.8 all cross it, or cut 6-15 % of septum.)
+// APM_TIP: the chordae fan out this share of the way from the band to the point
+// under the anterior leaflet the old tip reached (a head ~0.75 cm long above the
+// band: at 0.4 its tip crossed the papillary short-axis plane at end-diastole in
+// PH, MS and tamponade, a free 0.16-0.18 cm2 dot in the RV); the root runs back
+// along the same line to the wall (seatRvPapillary). APM_R: radius at the root
+// and the tip.
+const APM_BAND = 0.72, APM_TIP = 0.22, APM_AIM = [-4.6, -2.5, 2.0], APM_R = [0.36, 0.18];
+// RV posterior (inferior) papillary muscle: a short, broad muscle standing on the
+// diaphragmatic wall near its septal junction, ~2 cm below the posterior annulus
+// and leaning toward the posteroseptal commissure. PPM_E: its base as a direction
+// on the RV body ellipsoid (it rides the wall); PPM_LEN: its length from the wall;
+// PPM_LEAN: share of the lean toward the commissure against the wall normal.
+const PPM_E = [-0.107, 0.089, -0.976], PPM_LEN = 1.15, PPM_LEAN = 0.4, PPM_R = [0.42, 0.24];
+const RV_WEB = 0.4;                                   // thickness of the band-to-muscle web (cm)
 // tricuspid annulus: in-plane direction from the septal toward the lateral (free-wall) rim
 const TV_LAT = (() => {
   const n0 = unit(sub(T0, [-2.3, CFG.rvBody.c[1] - CFG.rvBody.r[1] + 0.6, 1.9]));
@@ -780,6 +875,7 @@ const gradeKey = (path) => (path.grade === 'mild' || path.grade === 'moderate' ?
 // tamponade: inspiratory diastolic septal flattening (fraction of the LV radius;
 // 0.4: an end-diastolic PSAX eccentricity index ~1.14 in inspiration, ~0.97 in expiration)
 const TAMP_SEPT_BOW = 0.4;
+const PH_SEPT = [0.48, 0.12], PH_WIDEN = 0.04, PH_FWOUT = 0.11;
 export function rightHeartLoad(path = {}) {
   const g = gradeKey(path);
   const msPH = path.mitralStenosis && g === 'severe';           // secondary (post-capillary) PH
@@ -799,11 +895,24 @@ export function rightHeartLoad(path = {}) {
   // LV in diastole and it swings back in systole and on expiration (the
   // inspiratory share of a breath: hemodynamics respPath, 'insp' or a 'mix' blend)
   const insp = path.tamponade ? (path.resp === 'insp' ? 1 : path.resp === 'mix' ? path.respW || 0 : 0) : 0;
-  const septum = path.rvpo ? (kR) => 0.34 + 0.22 * kR   // (review 12: 0.34 at ED — the RV drawn at its solved size is a little smaller than the old fixed 1.3x)
+  // pressure overload flattens the septum through the whole cycle (review 13,
+  // PAT-7): PH_SEPT[0] = 0.48 of the LV radius at end-diastole (it was 0.34: an
+  // end-diastolic eccentricity index of 1.14, below the volume-overload cases;
+  // Ryan 1985: 1.26 +/- 0.11) and 0.60 at end-systole (0.56: index ~1.45-1.5)
+  const septum = path.rvpo ? (kR) => PH_SEPT[0] + PH_SEPT[1] * kR
     : msPH ? (kR) => 0.06 + 0.12 * kR
     : vol ? (kR) => (path.asd ? 0.55 : 0.46) * vol * (1 - kR)   // (the ASD's larger diastolic RV load)
     : insp > 0 ? (kR) => TAMP_SEPT_BOW * insp * (1 - kR) : null;
-  return { rvC, rvL, septum, msPH, trVol };
+  // (widen: the D-shaped LV keeps its end-diastolic volume by bulging away from
+  // the septum - the share of the LV radius added at end-diastole, none at
+  // end-systole where the septal shift is unchanged)
+  // (fwOut: the RV takes the space the flattened septum hands over in diastole at
+  // its solved end-diastolic size - basal diameter 49 mm, dilated; pulling the
+  // free wall in at end-diastole to give that volume back made it 45 mm, a normal
+  // size in the report. The pressure-loaded free wall shortens less instead: at
+  // end-systole it stands out by this share of the transverse semi-axis, which
+  // holds the drawn area change and ejection fraction at the solved values)
+  return { rvC, rvL, septum, msPH, trVol, widen: path.rvpo ? PH_WIDEN : 0, fwOut: path.rvpo ? PH_FWOUT : 0 };
 }
 // Anterior systolic swing of the aortic root above its annulus (cm): gain x the LA reservoir filling
 // (0 at its minimum, 1 at its maximum, from the atrial curve) x the reservoir
@@ -824,51 +933,62 @@ const PM_ROOT = { ang: -2.7, up: 0.3, rb: 0.6, rt: 0.4 };
 // LV papillary muscles (end-diastole). Each runs from its base, buried in the
 // trabeculated wall at the apical-mid junction, to a free head ~2 cm below its
 // commissure: [base, tip] radial distance from the LV long axis (cm) and angle
-// (rad, as papAt), base radius rb and head radius rt (cm). Above the base the
-// muscle stands free in the cavity, ~1-1.4 cm across with a 2-5 mm blood gap
-// from the free wall: the landmark of the mid-papillary short axis (TTE PSAX,
-// TEE TG mid SAX). The anterolateral muscle rises from ~3 o'clock in PSAX and
-// leans forward so its head lies under its commissure; the posteromedial one
-// rises from ~7.4 o'clock and leans toward the inferior wall, its head clear of
-// the (posteriorly tilted) A4C plane, which shows the anterolateral muscle
-// alongside the lateral wall rather than an island in the mid cavity. The heads
-// move in with the wall in systole by tipK of the short-axis shortening (they
-// hang on the chordae under the commissures, which move in less than the wall).
-// Broad bases (review 12): the lower 40-45 % of each muscle is filleted into the
-// endocardium (fillet: blend width, cm; filTop: share of the base-to-head
-// height up to which it is full, fading over filFade), so oblique long-axis cuts (A4C, A2C, ME commissural)
-// show the base rising from the wall with no blood crevice beside it. Above
-// that the body stands free: at the mid-papillary short axis (TG mid SAX, ~0.57
-// of the height) the muscle keeps its 2-5 mm cleft from the wall, so a higher
-// fillet or a smaller inward lean closes that cleft (see the audit's TGSAX rows).
-// Anterolateral muscle (review 12 repair): its head sits under the anterolateral
-// commissure (~2.6 o'clock, 1.4 cm off the axis; the head is also shifted by
-// 0.3 x M0, so the nominal 0.45 rad lands at ~0.2 rad) and the body leans in by
-// only ~0.3 cm from a base at ~3.1 o'clock, 1.7 cm out (it ran from 2.1 to
-// 0.97 cm). The A4C plane passes through the base and, tilting posteriorly
-// toward the base of the heart, runs behind the muscle above it, so it cuts only
-// the filleted lower part (free body >= 0.12 cm clear of the plane): the A4C
-// shows a broad mound on the apical lateral wall instead of a finger with a
-// wedge of blood lateral to it. Each muscle keeps its own fillet height (filTop).
-// The posteromedial muscle is unchanged: the ME commissural planes (this one
-// and the ME4C + 60 deg rebuild) run within 0.6 cm of its axis along its whole
-// length, so the mid-body gap the TG mid SAX needs shows there as a channel;
-// moving the muscle trades that channel for a head island, closes the TG mid
-// SAX gap, shifts its 7 o'clock PSAX section (read by the TR eccentricity
-// index) or leaves the PSAX clock range (see the audit's papillary rows).
+// (rad, as papAt), base radius rb and head radius rt (cm). The anterolateral
+// muscle rises from ~3.5 o'clock in PSAX and leans forward so its head lies
+// under its commissure; the posteromedial one rises from ~7.4 o'clock with its
+// head against the inferior wall, clear of the (posteriorly tilted) ME4C and
+// A4C planes, which show the anterolateral muscle alongside the lateral wall
+// rather than an island in the mid cavity. The heads move in with the wall in
+// systole by tipK of the short-axis shortening (they hang on the chordae under
+// the commissures, which move in less than the wall).
+// Broad bases: the lower 45 % of each muscle is filleted into the endocardium
+// (fillet: blend width, cm; filTop: share of the base-to-head height up to
+// which it is full, fading over filFade), and the web (below) carries the
+// fillet up to 0.8-0.9 of the height on one wall-facing sector, so long-axis
+// cuts (A4C, A2C, ME2C, ME commissural) show the body rising from the wall with
+// a short free head, while the mid-papillary short axis (TG mid SAX, ~0.57 of
+// the height; TTE PSAX ~0.7) shows a partial cleft on the other flank.
 // In systole the thickening bodies abut the wall: the fillet rises by filSys of
-// the height at full contraction (the TG mid SAX gap is an end-diastolic
-// landmark), so no systolic plane shows a cleft beside a muscle.
-// (The anterolateral head stands at 0.55 rad, ~1.4 mm further round the wall than
-// the 0.45 rad of the first placement: the two heads, at end-diastole and
-// end-systole, then lie within 0.38 cm of one transgastric two-chamber plane that
-// also holds the mitral valve in the sector (0.41 cm at 0.45 rad). At 0.6 rad the
-// body closes the TG mid SAX gap between the muscle and the wall.)
+// the height at full contraction (the cleft is an end-diastolic landmark), so
+// no systolic plane shows a cleft beside a muscle.
+// (The anterolateral head stands at 0.55 rad: the two heads, at end-diastole
+// and end-systole, then lie within 0.4 cm of one transgastric two-chamber
+// plane that also holds the mitral valve in the sector.)
+// Review 13 (ANA-2, TEE-5, TTE-2): short free heads on wall-attached bodies.
+// Each muscle also has a WEB: on a sector of its wall-facing side (web.off: the
+// sector centre, degrees from the radial direction of the muscle's midpoint,
+// + = counter-clockwise seen from the base; web.half: half-width, degrees,
+// widening from half[0] to half[1] between webT[0] and webT[1] of the height)
+// the fillet rises to web.top of the height, so the body is joined to the wall
+// by a broad trabeculated web there and stands free only on the remaining
+// flank, the partial cleft of the mid-papillary short axis. The posteromedial
+// head moved out toward the inferior wall (1.15 -> 1.67 cm off the axis, at
+// -1.75 rad), 0.8-0.9 cm clear of the ME4C plane; the anterolateral base moved
+// out and round (1.7 cm at -0.05 rad -> 1.8 cm at -0.25 rad) with a slimmer base
+// (rb 0.66) so its ES / ED area in the papillary PSAX stays >= 1. Sweep (scratch
+// script, normal case; ED unless stated; '->' = before -> after):
+//   ME4C PM section with blood on both sides within 0.8 cm, 7 phases  0.41-1.69 -> <= 0.15 cm2
+//   ME4C PM head off the plane ED / ES                                0.38 / 0.36 -> 0.89 / 0.81 cm
+//   ME2C free myocardial island                                       1.20 -> 0 cm2
+//   MECOMM double barrel / lower-70 % cleft, 6 phases 0.65-0.2        0.55-1.00 / 0.25-0.55 -> 0 / 0 cm
+//   A2C lower-70 % cleft; free length AL / PM                         0.35; 2.04 / 2.21 -> 0; 0.82 / 0.94 cm
+//   TG mid SAX cleft share / widest (AL, PM)                          ringed (100 %) -> 19 % / 0.25, 18 % / 0.23 cm
+//   PSAX ED sections ringed by blood; wall contact AL / PM            2 -> 0; 0 / 0 -> 21 / 35 % of the perimeter
+//   PSAX AL area ES / ED                                              1.26 -> 1.02
+//   unturned ME4C + 45..60 deg: trident / double barrel / LV pool     1.0-1.5 / 1.5-2.05 / 0.92 -> 0.25-0.45 / 0.35-1.0 / 0.85-0.93
+// Trade-offs: a wider or higher anterolateral web (or a wider fillet that
+// fills its 0.4-0.75 cm flank gap) closes the + 55-60 deg channel but raises the
+// ED PSAX area (ES / ED < 1) and closes the TG mid SAX cleft; a posteromedial
+// head at 1.7 cm touches the inferior wall (free length = head radius), at
+// 1.65 cm the ME2C cuts it as an island unless the web covers the plane's
+// side (-50 deg) above 0.6 of the height, which in turn closes the TG mid SAX
+// cleft unless the web is narrower below webT[0].
 const PAP = {
-  alpm: { r: [1.7, 1.4], ang: [-0.05, 0.55], rt: 0.5, filTop: 0.45 },
-  pmpm: { r: [1.95, 1.15], ang: [-2.3, -1.8], rt: 0.46, filTop: 0.4 },
+  alpm: { r: [1.8, 1.55], ang: [-0.25, 0.55], rt: 0.5, rb: 0.66, filTop: 0.45, web: { top: 0.9, half: [31, 31], off: 34 } },
+  pmpm: { r: [1.85, 1.67], ang: [-2.3, -1.75], rt: 0.46, filTop: 0.45, web: { top: 0.82, half: [35, 55], off: -10 } },
   rb: 0.72, tipK: 0.5,
   fillet: 0.8, filTop: 0.4, filFade: 0.08, filSys: 0.4,
+  webT: [0.6, 0.72], webEdge: 0.35,
 };
 export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   // Remodelling: when coupled to the circulation the LV size follows the modelled
@@ -931,7 +1051,8 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   const rootSwing = mul(AO_LA_DIR, -aorticRootSwing(phase, mech && mech.laAmp));
   // the LVOT's lower end is part of the contracting LV body, so its offset from
   // the long axis follows the short-axis scaling (the basal septum moves in)
-  const LVOTlive = [LVOT0[0] * sS, axialMap(LVOT0[1]), LVOT0[2] * sS];
+  const lvotIn = sS * Math.min(1, lvScale);              // (an under-filled LV: the septum comes in under the root)
+  const LVOTlive = [LVOT0[0] * lvotIn, axialMap(LVOT0[1]), LVOT0[2] * lvotIn];
 
   // RV: apex-anchored too. The tricuspid annulus HINGES rather than translating:
   // its lateral rim descends toward the RV apex by TAPSE (~2.4 cm) while the
@@ -951,6 +1072,8 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   const rvS = 1 - kR * 0.34 * rvC;                         // RV short-axis shortening (FAC ~45-50 % normal)
   const tapse = TAPSE_REF * kR * rvL;
   const septFlat = RH.septum ? RH.septum(kR) : 0;          // phase-dependent septal flattening
+  const septHold = lvScale > 1 ? SEPT_HOLD : 0;                    // a remodelled, dilated LV: its inlet septum stays on the skeleton (lvGrow)
+  if (RH.widen) lvScale *= 1 + RH.widen * (1 - kR);        // (the flattened LV bulges away from the septum in diastole)
   // tricuspid rims: septal on the fibrous skeleton (the septal mitral hinge's
   // descent, LV clock); lateral = septal + the free wall's own shortening (RV clock)
   const tvSep = -TV_SEPT_W * dM;
@@ -976,7 +1099,7 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   const rvW = rvpoScale * (1 + (lvScale - 1) * 0.35);
   const rv = {
     c: [rvB.c[0] - (rvpoScale - 1) * 1.2 + rvDir[0] * push, rvApexY + rvCreep + rvRy, rvB.c[2] + (rvpoScale - 1) * 0.6 + rvDir[2] * push],
-    r: [rvB.r[0] * rvS * rvW, rvRy, rvB.r[2] * rvS * rvW],
+    r: [rvB.r[0] * rvS * rvW * (1 + RH.fwOut * kR), rvRy, rvB.r[2] * rvS * rvW],
   };
   // annulus normal, facing the RA, tilted by the lateral-minus-septal excursion
   const tvN = unit(mad(unit(sub(Tlive, [-2.3, rvApexY + 0.6, 1.9])), TV_LAT, (tvLatDrop - tvSep) / (2 * TV_R)));
@@ -1041,9 +1164,30 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
     // the tip descends with the annular sector above it (mvWeight at its angle)
     const tx = ct * rt + M0[0] * 0.3 - M0[0], tz = st * rt + M0[2] * 0.3 - M0[2];
     const w = mvWeight((tx * MV_AP[0] + tz * MV_AP[2]) / Math.hypot(tx, tz));
+    // Radial positions in a remodelled cavity. An under-filled LV scales them with
+    // the cavity. A DILATED one carries the muscles out with its wall (review 13
+    // repair, TTE-2): the wall moves out by its own radius times the remodelling
+    // scale there, and each muscle with it, PAP_FOLLOW of the way from 'axis radius
+    // scaled' (0) through 'distance from the endocardium as in the normal heart'
+    // (1); at 1.4 the cleft is 0.4 of the dilatation narrower than normal (DCM 12 %).
+    // Scaling the axis radius alone left a cleft 0.2-0.35 cm wider than the fillet
+    // and the web bridge, and the muscle is 25 % longer in DCM, so the short-axis
+    // planes cut it at 0.84-0.88 of its height (0.7 in the normal heart): both
+    // muscles were free balls in the PSAX and TG mid SAX of DCM, the anterolateral
+    // one in MR and VSD. PSAX wall contact at ED (share of the section's perimeter,
+    // anterolateral / posteromedial): DCM 23 / 31 % (0 / 0), MR 25 / 35 (0 / 15),
+    // VSD 23 / 35 (0 / 30); at PAP_FOLLOW 1.0: 0 / 15, 0 / 23, 0 / 33; at 1.2:
+    // 22 / 22, 19 / 28, 19 / 34.
+    let ra = rb * sS * lvScale, rtip = rt * sT * lvScale;
+    if (lvScale > 1) {
+      const Rn = (sp) => LVP.b * Math.sqrt(Math.max(0, 1 - ((sp - LVP.sEq) / LVP.sEq) ** 2));
+      const sA = papY0 - (lvLong - 1) * 1.5 - LVP.apexY, sB = papY1 - LVP.apexY, G = { lvScale };
+      ra += PAP_FOLLOW * (Rn(sA) * (lvGrow(G, sA) - 1) * sS - rb * sS * (lvScale - 1));
+      rtip += PAP_FOLLOW * (Rn(sB) * (lvGrow(G, sB) - 1) * sS - rt * sT * (lvScale - 1));
+    }
     return {
-      a: [c * (rb * sS * lvScale + out), axialMap(papY0 - (lvLong - 1) * 1.5), s * (rb * sS * lvScale + out)],
-      b: [ct * rt * sT * lvScale + M0[0] * 0.3, apexY + (papY1 - LVP.apexY) * lvLong + w * dM, st * rt * sT * lvScale + M0[2] * 0.3],
+      a: [c * (ra + out), axialMap(papY0 - (lvLong - 1) * 1.5), s * (ra + out)],
+      b: [ct * rtip + M0[0] * 0.3, apexY + (papY1 - LVP.apexY) * lvLong + w * dM, st * rtip + M0[2] * 0.3],
       drop: w * dM,                                         // the head's systolic descent (<= 0)
     };
   };
@@ -1051,6 +1195,11 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   // and of the septal-lateral PSAX diameter, which the eccentricity index uses)
   const papOf = (m) => papAt(m.ang[0], m.r[0], m.r[1], m.ang[1]);
   const alpm = papOf(PAP.alpm), pmpm = papOf(PAP.pmpm);
+  // web sector of each muscle (see PAP): centre direction in the short-axis plane
+  const webOf = (m, q) => {
+    const th = Math.atan2(q.a[2] + q.b[2], q.a[0] + q.b[0]) + m.web.off * Math.PI / 180;
+    return { top: m.web.top + papSys, half: m.web.half.map((h) => h * Math.PI / 180), u: [Math.cos(th), Math.sin(th)] };
+  };
   // The posteromedial base is broad (often several roots): a second, septal root
   // (PM_ROOT: angle, share of the muscle's height, radii) runs into the inferoseptal
   // wall, filling the trabeculated recess there that the RV inflow plane, passing
@@ -1061,7 +1210,7 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   const lvLive = {
       c: [0, apexY + LVP.len * lvLong * lsy * 0.5, 0],
       ax: 0, az: 0, apexY,
-      sR: sS * lvScale, sL: sL * lvLong, sS, lvScale,
+      sR: sS * lvScale, sL: sL * lvLong, sS, lvScale, septHold,
       radBoost: RAD_BOOST * Math.max(0, 1 - sS),          // regional (inferolateral) radial emphasis
       sRDia: lvScale, sLDia: lvLong,
       wall: lvWall,
@@ -1149,8 +1298,27 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
         collapse: ivcS.collapse },
     };
   })();
-  // the band's free-wall end moves in with the RV free wall (short-axis shortening)
-  const modFW = [rvB.c[0] + (MOD_FW[0] - rvB.c[0]) * rvS, MOD_FW[1] + tapse * 0.4, MOD_FW[2]];
+  // The band's free-wall end rides on the shortening free wall: it moves in with
+  // the short-axis shortening (rvS) and toward the apex with the free wall's
+  // longitudinal shortening, by MOD_FW_K of TAPSE (less than the annulus, which
+  // descends by the full TAPSE), so it stays at about half the annulus-to-apex
+  // height and the band keeps crossing the apical third from the septum to the
+  // free wall at every phase. (Moving it toward the BASE in systole laid the band
+  // along the free wall at end-systole and split the RV into two channels.)
+  // Both ends are seated on the four-chamber IMAGE plane at their live x/y, where
+  // the A4C view holds it at this instant (its apical end in front of the apex, and
+  // its tracking of the apical window and the root): on the anatomical plane the
+  // band lay 0.2-0.3 cm behind the image at end-diastole, a thin trace that broke
+  // up - leaving the anterior papillary muscle's section free - in the cases whose
+  // window or root sits elsewhere (pulmonary hypertension, tamponade).
+  const modDz = a4cViewDz(apexY - LVP.apexY, Alive[1] - A0[1]);
+  const modX = rvB.c[0] + (MOD_FW[0] - rvB.c[0]) * rvS, modY = MOD_FW[1] - tapse * MOD_FW_K;
+  const modFW = [modX, modY, onA4Cview(modX, modY) + modDz];
+  const modSep = [MOD_SEPT[0], axialMap(MOD_SEPT[1]), onA4Cview(MOD_SEPT[0], axialMap(MOD_SEPT[1])) + modDz];
+  // anterior papillary muscle: through the band APM_BAND cm from its septal end,
+  // toward the point under the anterior leaflet (its root is seated on the wall below)
+  const apmJ = lerp3(modSep, modFW, APM_BAND / Math.hypot(modFW[0] - modSep[0], modFW[1] - modSep[1], modFW[2] - modSep[2]));
+  const apmTip = lerp3(apmJ, [APM_AIM[0], APM_AIM[1] - tapse * 0.6, APM_AIM[2]], APM_TIP);
   const params = {
     k, kick, contract, phase,
     lv: lvLive,
@@ -1187,17 +1355,18 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
       mitral: { c: Mlive }, aortic: { c: Alive }, tricuspid: { c: Tlive, n: tvN, lat: tvLat }, pulmonic: { c: PVlive },
     },
     pap: [
-      { a: alpm.a, b: alpm.b, r: 0.5, rb: PAP.rb * papBase, rt: PAP.alpm.rt * papThick, drop: alpm.drop, filTop: PAP.alpm.filTop + papSys },
-      { a: pmpm.a, b: pmpm.b, r: 0.5, rb: PAP.rb * papBase, rt: PAP.pmpm.rt * papThick, root: pmRoot, drop: pmpm.drop, filTop: PAP.pmpm.filTop + papSys },
+      { a: alpm.a, b: alpm.b, r: 0.5, rb: (PAP.alpm.rb ?? PAP.rb) * papBase, rt: PAP.alpm.rt * papThick, drop: alpm.drop, filTop: PAP.alpm.filTop + papSys, web: webOf(PAP.alpm, alpm) },
+      { a: pmpm.a, b: pmpm.b, r: 0.5, rb: PAP.rb * papBase, rt: PAP.pmpm.rt * papThick, root: pmRoot, drop: pmpm.drop, filTop: PAP.pmpm.filTop + papSys, web: webOf(PAP.pmpm, pmpm) },
     ],
     // moderator band: crosses the lower third of the RV from the septum to the
     // base of the anterior papillary muscle on the free wall.
     // It lies in the four-chamber plane (the A4C / subcostal landmark for the
     // morphological RV and a classic pseudo-mass), so z is taken on that plane.
-    mod: { a: [-2.9, axialMap(-5.3), onA4C(-2.9, -5.3)], b: modFW, r: 0.3 },
-    // RV anterior papillary muscle — continuous with the moderator band, rising
-    // toward the tricuspid, whose anterior-leaflet chordae it anchors.
-    rvPap: { a: modFW, b: [-4.3, -2.7 - tapse * 0.6, 1.2], r: 0.33 },
+    mod: { a: modSep, b: modFW, r: 0.3 },
+    // RV anterior papillary muscle: from the anterior wall (a, set by
+    // seatRvPapillary) through the moderator band (j) toward the tricuspid, whose
+    // anterior-leaflet chordae it anchors (b). r / rt: radius at the root and tip.
+    rvPap: { a: apmJ, j: apmJ, b: apmTip, r: APM_R[0], rt: APM_R[1] },
     axial: { apexY, lsy: lsy * lvLong },
     trab: !path.noTrab,
   };
@@ -1206,7 +1375,65 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   params.eustachian = params.eustachianRim[EUST_RIM.n >> 1];
   params.crista = buildCrista(params);
   seatRidge(params);
+  seatRvPapillary(params);
   return params;
+}
+// Seats the moderator band and the RV papillary muscles on the live walls, so
+// that no standard plane cuts one of them as a section floating in the cavity
+// (review 13 repair: with a shifted septum or a dilated RV the band's ends stood
+// 0.3-0.9 cm clear of the walls, and the anterior muscle's root was a free column).
+// The band: each end runs on along the band's own line, in the four-chamber image
+// plane, until it is MOD_BURY cm inside the wall. The anterior muscle's root runs
+// back from the band along the muscle's own axis to the anterior wall, 0.15 cm
+// into it (1.9 cm at end-diastole, 0.8 cm at end-systole, when the apical cavity
+// below the band is nearly obliterated); a muscular web (rvWeb, drawn by dMod)
+// fills the angle between that root and the band's septal part out to the wall:
+// the body of the septomarginal trabeculation, from which the band and the muscle
+// arise. The posterior muscle lies on the diaphragmatic wall and leans toward the
+// posteroseptal commissure; its tip's axis stays within PPM_PROUD cm of the wall.
+const MOD_BURY = 0.1, PPM_PROUD = 0.2, PPM_FILLET = 0.25;
+function seatRvPapillary(A) {
+  const m = A.mod;
+  const seat = (e, o) => {
+    if (dRVlumen(e[0], e[1], e[2], A) >= MOD_BURY) return e;
+    const u = unit(sub(e, o)), at = (t) => dRVlumen(e[0] + u[0] * t, e[1] + u[1] * t, e[2] + u[2] * t, A);
+    let t0 = 0, t1 = 0.1;
+    for (; t1 < 3.5 && at(t1) < MOD_BURY; t1 += 0.1) t0 = t1;
+    for (let k = 0; k < 6; k++) { const t = 0.5 * (t0 + t1); if (at(t) < MOD_BURY) t0 = t; else t1 = t; }
+    return add(e, mul(u, t1));
+  };
+  const ma = seat(m.a, m.b), mb = seat(m.b, m.a);
+  m.a = ma; m.b = mb;
+  const p = A.rvPap, u = unit(sub(p.j, p.b));
+  let s = 0.3;
+  for (; s < 3.2; s += 0.08) if (dRVlumen(p.j[0] + u[0] * s, p.j[1] + u[1] * s, p.j[2] + u[2] * s, A) > 0.15) break;
+  p.a = add(p.j, mul(u, s));
+  {
+    const ws = sub(m.a, p.j), wr = sub(p.a, p.j), ls = Math.hypot(ws[0], ws[1], ws[2]), lr = Math.hypot(wr[0], wr[1], wr[2]);
+    const es = mul(ws, 1 / ls), er = mul(wr, 1 / lr), c = dot(es, er);
+    A.rvWeb = { j: p.j, s: es, r: er, n: unit(cross(es, er)), c, k: 1 / (1 - c * c), sin: Math.sqrt(1 - c * c), lim: Math.max(ls, lr) + 0.25 };
+  }
+  const rv = A.rv, T = A.valves.tricuspid;
+  const nIn = unit([-PPM_E[0] / rv.r[0], -PPM_E[1] / rv.r[1], -PPM_E[2] / rv.r[2]]);          // inward wall normal
+  let b0 = [rv.c[0] + 0.75 * rv.r[0] * PPM_E[0], rv.c[1] + 0.75 * rv.r[1] * PPM_E[1], rv.c[2] + 0.75 * rv.r[2] * PPM_E[2]];
+  for (let k = 0; k < 40 && dRVlumen(b0[0], b0[1], b0[2], A) < 0.15; k++) b0 = add(b0, mul(nIn, -0.06));
+  // posteroseptal commissure: the annular point on the diaphragmatic (-z) side
+  const com = add(T.c, mul(unit([T.n[0] * T.n[2], T.n[1] * T.n[2], T.n[2] * T.n[2] - 1]), TV_R));
+  const ax = unit(add(mul(nIn, 1 - PPM_LEAN), mul(unit(sub(com, b0)), PPM_LEAN)));
+  // (in a dilated RV the commissure lies further in: the tip is brought back to the
+  // wall, so the muscle stays a ridge on it rather than a post in the cavity)
+  let tip = add(b0, mul(ax, PPM_LEN + 0.15));
+  for (let k = 0; k < 4; k++) {
+    const d = dRVlumen(tip[0], tip[1], tip[2], A);
+    if (d >= -PPM_PROUD) break;
+    const e = 0.03, g = [dRVlumen(tip[0] + e, tip[1], tip[2], A) - dRVlumen(tip[0] - e, tip[1], tip[2], A),
+      dRVlumen(tip[0], tip[1] + e, tip[2], A) - dRVlumen(tip[0], tip[1] - e, tip[2], A),
+      dRVlumen(tip[0], tip[1], tip[2] + e, A) - dRVlumen(tip[0], tip[1], tip[2] - e, A)];
+    const gl = Math.hypot(g[0], g[1], g[2]);
+    if (gl < 1e-6) break;
+    tip = add(tip, mul(g, (-PPM_PROUD - d) / gl));
+  }
+  A.rvPapP = { a: b0, b: tip, r: PPM_R[0], rt: PPM_R[1] };
 }
 
 // Left atrial appendage: an oval ostium on the anterolateral LA opening into a
@@ -1570,8 +1797,7 @@ function lvRadiusAt(y, L) {
   let r;
   if (s <= LVP.sEq) { const q = (s - LVP.sEq) / LVP.sEq; r = LVP.b * Math.sqrt(Math.max(0, 1 - q * q)); }
   else { const u = Math.min(1, (s - LVP.sEq) / (LVP.sTop - LVP.sEq)); r = LVP.b - (LVP.b - LVP.rTop) * Math.pow(u, 2.5); }
-  const grow = L.lvScale === 1 ? 1 : 1 + (L.lvScale - 1) * (1 - smoothstep(LVP.sEq - 0.5, LVP.sTop, s));
-  return r * L.sS * grow;
+  return r * L.sS * lvGrow(L, s);
 }
 function lvEpiRadiusAt(y, L) {
   const s = (y - L.apexY) / L.sL;
@@ -1758,6 +1984,20 @@ function lvProfile(rho, s) {
 // coarse ones; on echo they break up the endocardial border near the apex (and
 // are why apical thrombus / non-compaction are judged there). A cheap bounded
 // ridge pattern perturbs the cavity surface only close to it.
+// RV: muscle columns of even height (trabeculae carneae) winding obliquely up
+// the wall, laid out in wall coordinates - the angle about the LV long axis (no
+// RV wall comes near it, so the columns never crowd) and the height along the RV,
+// riding with the wall - so that every long-axis and every short-axis cut crosses
+// full-height crests, ~1.3 cm apart across the columns (a pattern in x/y/z left
+// whole walls bare in some planes). 0 between columns, 1 on a crest.
+// TRAB_RV: column height (cm) on the septal surface and on the free wall; turns
+// about the axis (an integer: the pattern closes on itself) and along it.
+const TRAB_RV = [0.1, 0.38, 18, 14];
+const TRAB_INLET = [2.3, 3.1];                        // columns fade in over this depth below the tricuspid annular plane (cm)
+function trabecularRV(x, y, z, A) {
+  const a = Math.sin(TRAB_RV[2] * Math.atan2(z, x) + TRAB_RV[3] * (y - A.rv.c[1]) / A.rv.r[1]);
+  return a > 0.35 ? (a - 0.35) / 0.65 : 0;
+}
 function trabecular(x, y, z, amp) {
   const a = Math.sin(x * 5.3 + y * 1.7) * Math.sin(z * 4.9 - y * 2.3) + 0.5 * Math.sin(y * 6.1 + x * 2.9 + z * 3.3);
   return amp * (a > 0.35 ? (a - 0.35) : 0);
@@ -1790,9 +2030,9 @@ function lvBody(x, y, z, A, g, flat = true) {
   // base stays put (an akinetic segment does not thicken)
   const dA = L.apexLift * (1 - g);
   const s = (y - L.apexY - dA) / (sL - dA / LVP.len);
-  // remodelling scale is full from the equator down and fades to 1 at the base,
-  // which the fibrous skeleton holds (the annuli do not balloon with the cavity)
-  const grow = L.lvScale === 1 ? 1 : 1 + (L.lvScale - 1) * (1 - smoothstep(LVP.sEq - 0.5, LVP.sTop, s));
+  // remodelling scale: full up to the leaflet tips; only the fibrous annulus
+  // holds back (lvGrow)
+  const grow = lvGrow(L, s, x, z);
   let sR = L.sS * grow;
   if (g > 0) { sR += (grow - sR) * g; sL += (L.sLDia - sL) * g; }
   const rho = Math.sqrt(x * x + z * z) / sR;
@@ -1810,6 +2050,7 @@ function dLVlumen(x, y, z, A) {
   if (f !== 1) return dLVlumenS(x / f, y, z / f, A, g) * f;
   return dLVlumenS(x, y, z, A, g);
 }
+const MV_INFLOW_HOLD = 0.6;                  // share of the mitral inflow's axis that keeps its lower radius
 function dLVlumenS(x, y, z, A, g) {
   let d = lvBody(x, y, z, A, g);
   const L = A.lv, M = L.M, Av = L.A, lo = L.lvot;
@@ -1818,7 +2059,15 @@ function dLVlumenS(x, y, z, A, g) {
     const ym = y - mitralLift(x, y, z, A);                  // angle-dependent annular level
     // (the funnel reaches 0.1 cm past the annulus, so it abuts the LA's clip at the
     // annular plane across the open orifice: no sliver of wall between the labels)
-    d = smin(d, sdFrustum(x, ym, z, M[0] * L.sS, M[1] - 1.3, (M[2] + 0.2) * L.sS, M[0], M[1] + 0.1, M[2], 1.8 * L.sS, L.mvR), 0.4);
+    // The inflow keeps its lower radius over the lower MV_INFLOW_HOLD of its axis and
+    // widens to the annulus only above (review 13 repair, MOT-5): a single frustum
+    // widening from its lower end stood 0.2 cm proud of the contracted body in
+    // systole on a fixed cursor 2.4 cm below the end-diastolic mitral centre, which
+    // thinned the posterior wall there (30 % thickening); the end-diastolic shape
+    // is unchanged, the body being wider than the funnel at that level.
+    const ax = M[0] * L.sR, ay = M[1] - 1.3, az = (M[2] + 0.2) * L.sR, ra = 1.8 * L.sR, H = MV_INFLOW_HOLD;
+    const px = ax + (M[0] - ax) * H, py = ay + (M[1] + 0.1 - ay) * H, pz = az + (M[2] - az) * H;
+    d = smin(d, smin(sdFrustum(x, ym, z, ax, ay, az, px, py, pz, ra, ra), sdFrustum(x, ym, z, px, py, pz, M[0], M[1] + 0.1, M[2], ra, L.mvR), 0.1), 0.4);
     d = smin(d, sdFrustum(x, y, z, lo[0], lo[1], lo[2], Av[0] + U_AO[0] * 0.03, Av[1] + U_AO[1] * 0.03, Av[2] + U_AO[2] * 0.03, L.lvotR, AO.annR * 0.97), 0.35);
   }
   // apical trabeculation roughens the endocardium in the apical third
@@ -1856,10 +2105,31 @@ function lvEpiS(x, y, z, A, g, ws, flat = true) {
   const w = lvWallAt(y, A, g, x, z) * ws;
   let d = lvBody(x, y, z, A, g, flat) - w;
   if (y > L.apexY + LVP.len * L.sL - 3.6) {
-    const wb = L.wall * 0.8 * ws;
+    // Basal septum round the outflow tract (review 13, MOT-5): LVOT_WALL of the
+    // diastolic wall plus the WHOLE systolic increment of the wall beside it
+    // (regional, and none where a segment is akinetic), so it thickens with the
+    // body. The muscular septum keeps that thickness over the lower LVOT_MUSC of
+    // the tract and thins to the root wall (the membranous septum) only below
+    // the aortic annulus: a fixed cursor 2.4-2.8 cm below the end-diastolic
+    // mitral centre, which the descending base carries into the outflow tract in
+    // systole, then still reads a thickening septum (it read 0 % and 20 % when
+    // the wall thinned linearly from the tract's lower end).
+    // (the wall round the mitral inflow: 0.8 of the live wall at the funnel's lower
+    // end, thinning linearly to the annulus. A fixed cursor 2.4 cm below the
+    // end-diastolic mitral centre lies 0.57 of the way up the funnel's leaning axis
+    // at end-systole, where the funnel lumen stands 0.2 cm proud of the contracted
+    // body with only the body's wall behind it: the posterior wall thickens 30 %
+    // there. Review 13 repair trial: a full-thickness wall over the lower 0.75 of the
+    // funnel gives 44 % but leaves a 0.9 cm shelf at the AV groove, which the
+    // effusion's parietal line follows as a step (PLAX, end-systole) and which moves
+    // the report's effusion depth from 2.3 to 2.5 cm; not adopted)
+    const wb = L.wall * 0.8 * ws, wo = w - (1 - LVOT_WALL) * L.wallDia * ws;
     const ym = y - mitralLift(x, y, z, A);
-    d = smin(d, sdFrustum(x, ym, z, M[0] * L.sS, M[1] - 1.3, (M[2] + 0.2) * L.sS, M[0], M[1] + 0.12, M[2], 1.8 * L.sS + wb, L.mvR + 0.3), 0.5);
-    d = smin(d, sdFrustum(x, y, z, lo[0], lo[1], lo[2], Av[0], Av[1], Av[2], L.lvotR + wb, AO.annR + 0.3), 0.5);
+    d = smin(d, sdFrustum(x, ym, z, M[0] * L.sR, M[1] - 1.3, (M[2] + 0.2) * L.sR, M[0], M[1] + 0.12, M[2], 1.8 * L.sR + wb, L.mvR + 0.3), 0.5);
+    const T = LVOT_MUSC, mx = lo[0] + (Av[0] - lo[0]) * T, my = lo[1] + (Av[1] - lo[1]) * T, mz = lo[2] + (Av[2] - lo[2]) * T;
+    const rm = L.lvotR + (AO.annR * 0.97 - L.lvotR) * T + wo;
+    d = smin(d, sdFrustum(x, y, z, lo[0], lo[1], lo[2], mx, my, mz, L.lvotR + wo, rm), 0.5);
+    d = smin(d, sdFrustum(x, y, z, mx, my, mz, Av[0], Av[1], Av[2], rm, AO.annR + 0.3), 0.5);
   }
   return d;
 }
@@ -1894,6 +2164,7 @@ function rvBodyD(x, y, z, A, inflate) {
 function dRVlumen(x, y, z, A) {
   let d = rvBodyD(x, y, z, A, 0);
   if (d > 1.2) return d;
+  const dBody = d;                                  // (the RV body before the septum is carved out: ~0 at the free wall)
   // the RV ends at the tricuspid annular plane: above it (within the annulus
   // footprint) is right atrium
   const T = A.valves.tricuspid.c, n = A.valves.tricuspid.n;
@@ -1922,7 +2193,27 @@ function dRVlumen(x, y, z, A) {
   // the muscular outlet (infundibular) septum, ~0.5 cm in all
   d = ssub(d, dAOroot(x, y, z, A) - A.ao.wall - 0.35, 0.2);
   // coarse RV trabeculation toward the apex
-  if (A.trab && d > -0.3 && d < 0.3 && y < A.rv.c[1] - 1.0) d += trabecular(x * 0.7, y * 0.7, z * 0.7, 0.2);
+  // (review 13, ANA-9: coarse on the free wall of the apical third and of the
+  // inflow below the annulus - muscle columns TRAB_RV[1] cm proud of the wall,
+  // ~1.3 cm apart - and a faint relief on the septal surface; none in the
+  // outflow, which is smooth-walled. One-sided bumps, so always wall-attached.)
+  if (A.trab && d > -0.55 && d < 0.3) {
+    const cy = A.rv.c[1], cz = A.rv.c[2];
+    const wAp = 1 - smoothstep(cy - 1.6, cy - 0.6, y);
+    // (inflow: the diaphragmatic wall; the lateral wall at mid level, where the
+    // four-chamber free-wall caliper sits, stays compact, and the columns die out
+    // toward the tip of the apex, which the RV length is measured to)
+    const wIn = (1 - smoothstep(cy - 0.6, cy + 1.0, y)) * (1 - smoothstep(cz - 1.6, cz - 0.4, z));
+    // (... and none on the free-wall side within the reach of the open anterior
+    // leaflet, TRAB_INLET cm below the annular plane: the inlet under it is smooth,
+    // and the leaflet lying open on the wall would otherwise be drawn across the
+    // root of a column. The septal half, where the posterior papillary muscle
+    // stands among the columns of the diaphragmatic wall, keeps them.)
+    const tl = A.valves.tricuspid.lat, sLat = (tx * (tl[0] - T[0]) + ty * (tl[1] - T[1]) + tz * (tl[2] - T[2])) / TV_R;
+    const inlet = smoothstep(-0.5, 0.5, sLat) * (1 - smoothstep(TRAB_INLET[0], TRAB_INLET[1], -h));
+    const w = Math.max(wAp, wIn) * smoothstep(cy - A.rv.r[1] + 0.3, cy - A.rv.r[1] + 1.6, y) * (1 - inlet);
+    if (w > 0) d += w * (TRAB_RV[0] + (TRAB_RV[1] - TRAB_RV[0]) * smoothstep(-0.9, -0.3, dBody)) * trabecularRV(x, y, z, A);
+  }
   return d;
 }
 
@@ -2381,7 +2672,13 @@ function dPap(x, y, z, A, dlv = null) {
     if (dm < PAP.fillet && PAP.fillet > 0) {
       const ab = [p.b[0] - p.a[0], p.b[1] - p.a[1], p.b[2] - p.a[2]];
       const t = ((x - p.a[0]) * ab[0] + (y - p.a[1]) * ab[1] + (z - p.a[2]) * ab[2]) / (ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2]);
-      const ft = p.filTop ?? PAP.filTop;
+      let ft = p.filTop ?? PAP.filTop;
+      const wb = p.web;
+      if (wb) {                                                 // the web: a higher fillet on one wall-facing sector
+        const ox = x - (p.a[0] + ab[0] * t), oz = z - (p.a[2] + ab[2] * t), on = Math.hypot(ox, oz);
+        const hw = wb.half[0] + (wb.half[1] - wb.half[0]) * smoothstep(PAP.webT[0], PAP.webT[1], t);
+        if (on > 1e-6) ft += (wb.top - ft) * smoothstep(Math.cos(hw + PAP.webEdge), Math.cos(hw), (ox * wb.u[0] + oz * wb.u[1]) / on);
+      }
       const kf = PAP.fillet * (1 - smoothstep(ft, ft + PAP.filFade, t));
       if (kf > 0.02) {
         if (dlv == null) dlv = dLVlumen(x, y, z, A);
@@ -2396,11 +2693,35 @@ function dPap(x, y, z, A, dlv = null) {
   }
   return d;
 }
-function dMod(x, y, z, A) {
+function dMod(x, y, z, A, drv) {
   const m = A.mod;
   let d = sdCapsule(x, y, z, m.a[0], m.a[1], m.a[2], m.b[0], m.b[1], m.b[2], m.r);
   const p = A.rvPap;
-  if (p) d = smin(d, sdCapsule(x, y, z, p.a[0], p.a[1], p.a[2], p.b[0], p.b[1], p.b[2], p.r, p.r * 0.6), 0.35);
+  if (p) d = smin(d, sdCapsule(x, y, z, p.a[0], p.a[1], p.a[2], p.b[0], p.b[1], p.b[2], p.r, p.rt ?? p.r * 0.6), 0.35);
+  // the web between the band's septal part and the anterior muscle's root: a sheet
+  // RV_WEB cm thick in their plane, inside the angle they make at the junction
+  const w = A.rvWeb;
+  if (w) {
+    const px = x - w.j[0], py = y - w.j[1], pz = z - w.j[2];
+    const h = Math.abs(px * w.n[0] + py * w.n[1] + pz * w.n[2]) - RV_WEB * 0.5;
+    if (h < 0.4) {
+      const ps = px * w.s[0] + py * w.s[1] + pz * w.s[2], pr = px * w.r[0] + py * w.r[1] + pz * w.r[2];
+      const al = (ps - w.c * pr) * w.k, be = (pr - w.c * ps) * w.k;       // along the band / along the root
+      d = smin(d, Math.max(h, -al * w.sin, -be * w.sin, Math.hypot(px, py, pz) - w.lim), 0.2);
+    }
+  }
+  const q = A.rvPapP;
+  if (q) {
+    // (filleted to the wall it lies on, as the LV muscles are: the blend fills the
+    // cleft under its flank up to ~PPM_FILLET / 2 wide, so a plane that skims the
+    // muscle shows a hill on the wall and not a detached sliver)
+    let dq = sdCapsule(x, y, z, q.a[0], q.a[1], q.a[2], q.b[0], q.b[1], q.b[2], q.r, q.rt);
+    if (drv < 0 && dq < PPM_FILLET) {
+      const h = Math.max(PPM_FILLET - Math.abs(dq + drv), 0) / PPM_FILLET;
+      dq = Math.min(dq, -drv) - h * h * PPM_FILLET * 0.25;
+    }
+    d = Math.min(d, dq);
+  }
   return d;
 }
 
@@ -2806,7 +3127,7 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
 
   // papillary muscles & moderator band read as muscle inside the blood pool
   if (dlv < 0.2 && dPap(x, y, z, A, dlv) < 0) return bc(BODY.PAP, 0.7);
-  if (drv < 0.2 && dMod(x, y, z, A) < 0) return bc(BODY.PAP, 0.66);
+  if (drv < 0.2 && dMod(x, y, z, A, drv) < 0) return bc(BODY.PAP, 0.66);
 
   const dla = dLAlumen(x, y, z, A);
   const dra = dRAlumen(x, y, z, A);

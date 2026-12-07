@@ -26,7 +26,7 @@ import zlib from 'zlib';
 import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { geometryAt, classify, TISSUE, breathPath, swingOffset } from '../js/cardiac-model.js';
-import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, teeManipulate, sectorHalfOf } from '../js/views.js';
+import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, teeManipulate, sectorHalfOf, applyTrack } from '../js/views.js';
 import { hemoSummary } from '../js/hemodynamics.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -116,9 +116,8 @@ function tissueMap(name, phase, flags, size = 420, omni = null, beat = null) {
   const v = viewOf(name), G = geometryAt(phase, breathPath(flags, beat, phase));
   // (tamponade: the beat's breath and the swinging heart, as the app plays them)
   const sw = swingOffset(flags, beat, phase); if (sw) G.swing = sw;
-  let p = v.probe();
+  let p = applyTrack(v.probe(), v, G.A);
   let pos = p.pos;
-  if (v.track) { const o = v.track(G.A); pos = pos.map((x, i) => x + o[i]); }
   // the TEE omniplane control turns the plane about the beam, as the app does
   if (omni != null && TEE_VIEWS[name]) { p = teeManipulate({ ...p, pos }, { omni }); pos = p.pos; }
   const depth = v.depth || 16, half = sectorHalfOf(v), W = size, H = size;

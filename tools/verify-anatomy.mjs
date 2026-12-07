@@ -23,7 +23,7 @@ import { geometryAt, classify, TISSUE, hemoSummary, hemodynamics, longitudinalSt
 import { measureModel } from '../js/report.js';
 import { LM, REF, lumenDist, mitralLift, tricuspidLift, RIDGE, BODY_AX, diaphragmBelow, rwmaBlend, stomachDist, rapEstimate } from '../js/anatomy.js';
 import { MS_AREA } from '../js/hemodynamics.js';
-import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, ALL_VIEWS as ALL_V, teePathDist, teeManipulate, teeOmni, sectorHalfOf } from '../js/views.js';
+import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, ALL_VIEWS as ALL_V, teePathDist, teeManipulate, teeOmni, sectorHalfOf, applyTrack } from '../js/views.js';
 import { renderBmode, beamSample, speckleAxis, renderDoppler } from './bmode.mjs';
 import { velocityAt, VALVE_DEFS, msLeafletProfile } from '../js/cardiac-model.js';
 
@@ -61,6 +61,10 @@ function tvSeptOffset(A0, A) {
 
 const rows = [];
 let SECTION = 'Normal';                         // report section of the rows that follow
+// review 13 WI1: unturned ME4C + 45-60 deg rows that stay out of range (KNOWN-FAIL; set from the measured values)
+const UNTURNED_KNOWN = { '45tr': true, '50tr': true, '55tr': true, '60tr': true, '55br': true, '60br': true, '45pool': true, '50pool': true, '55pool': true, '60pool': true };
+const UNTURNED_NOTE = 'AL body 0.4-0.75 cm off the wall on the flank these planes cut; closing it lowers PSAX AL ES/ED below 1 and closes the TG mid SAX cleft (anatomy.js PAP); a 10 deg ME_TURN clears 9 of these 10 rows but takes the ME4C beam 2 cm off the LV apex (not adopted)';
+const UNTURNED_NOTE_POOL = 'ES: the two muscles wall off an apical LV pocket in these planes (anatomy.js PAP)';
 let KNOWN = false;                              // rows that follow are KNOWN-FAIL
 function check(group, name, val, range, unitStr = 'cm', note = '') {
   const ok = val != null && Number.isFinite(val) && val >= range[0] && val <= range[1];
@@ -426,7 +430,7 @@ check('LA', 'LA volume (voxel, ES)', laV, [30, 70], 'mL', 'LAVI 16-34 mL/m2 x BS
 {
   const cuspPx = (view, G, path = {}) => {
     let p = view.probe();
-    if (view.track) { const o = view.track(G.A); p = { ...p, pos: add(p.pos, o) }; }
+    p = applyTrack(p, view, G.A);
     const vc = G.A.valves.aortic.c, U = LM.U_AO, R = LM.AO.annR;
     const rel = sub(vc, p.pos), cd = dot(rel, p.dir), cl = dot(rel, p.lat), pts = [];
     for (let i = -160; i <= 160; i += 2) for (let j = -160; j <= 160; j += 2) {
@@ -540,7 +544,7 @@ function inCava(q, A) {
 }
 function viewStats(view, G, extra = {}) {
   let p = view.probe(); const depth = view.depth, half = sectorHalfOf(view);
-  if (view.track) { const o = view.track(G.A); p = { ...p, pos: add(p.pos, o) }; }   // landmark-tracking views
+  p = applyTrack(p, view, G.A);   // landmark-tracking views
   const st = {};
   const tag = (k, x, dpt) => { const s = st[k] || (st[k] = { n: 0, sx: 0, sd: 0, dmin: 1e9, dmax: -1e9 }); s.n++; s.sx += x; s.sd += dpt; if (dpt < s.dmin) s.dmin = dpt; if (dpt > s.dmax) s.dmax = dpt; };
   for (let r = 0.2; r < depth; r += 0.12) {
@@ -839,7 +843,7 @@ SECTION = 'TEE';
 // world point and tissue, so areas, adjacency and in-plane landmarks can be read.
 function sectorGrid(view, G, path = {}, h = 0.1) {
   let p = view.probe();
-  if (view.track) { const o = view.track(G.A); p = { ...p, pos: add(p.pos, o) }; }
+  p = applyTrack(p, view, G.A);
   const D = view.depth, nu = Math.ceil(D / h), cells = new Map();
   for (let j = 1; j * h < D; j++) for (let i = -nu; i <= nu; i++) {
     const u = i * h, v = j * h;
@@ -1121,6 +1125,48 @@ const PLAX_N_X = () => { const c = cross(PLAX_N, [0, 1, 0]); return c; };
   const a2 = TTE_VIEWS.A2C.probe(), laa = GES.A.la.aa[0].a;
   check('LA', 'LAA ostium distance from the A2C plane', Math.abs(dot(sub(laa, a2.pos), a2.normal)), [0, 0.5]);
 }
+// ---- heart (review 13, WI0): the moderator band follows the free wall --------
+// Its free-wall end (the anterior papillary muscle's base) rides apically with
+// the shortening free wall in systole, less than the tricuspid annulus, so the
+// band keeps crossing the apical third and never lies along the free wall
+// beside the annulus (which split the RV into two channels at end-systole).
+{
+  let minApical = 1e9, worst = '';
+  for (let i = 0; i < 12; i++) {
+    const ph = i / 12, A = geometryAt(ph, {}).A;
+    const d = A.valves.tricuspid.lat[1] - A.mod.b[1];          // along the LV (y) axis, + = apical of the rim
+    if (d < minApical) { minApical = d; worst = ph.toFixed(2); }
+  }
+  check('RV', 'moderator-band free-wall end apical to the lateral tricuspid rim, minimum over 12 phases', minApical, [2.0, 6], 'cm', `worst at ${worst}`);
+  check('RV', 'band free-wall end ED->ES apical excursion along the LV axis', GED.A.mod.b[1] - GES.A.mod.b[1], [0.3, 1.2]);
+  check('RV', 'RV anterior papillary tip basal to its base (ES)', GES.A.rvPap.b[1] - GES.A.rvPap.a[1], [0.3, 5]);
+  // both ends seated in the (tracked) four-chamber plane, so in plane the band is
+  // attached at both ends rather than hanging from one
+  let worstOff = 0;
+  for (const G of [GED, GES]) {
+    const v = TTE_VIEWS.A4C; let p = v.probe(); p = applyTrack(p, v, G.A);
+    for (const e of [G.A.mod.a, G.A.mod.b]) worstOff = Math.max(worstOff, Math.abs(dot(sub(e, p.pos), p.normal)));
+  }
+  check('RV', 'both moderator-band ends within 0.3 cm of the tracked A4C plane (ED and ES)', worstOff, [0, 0.3]);
+  // (review 13 repair) ... and in the wall: with a shifted septum (PH 0.56 cm clear
+  // at ED, 0.7-0.9 in systole; b262fd2 0.28 / 0.7-0.9) or a dilated RV (TR, ASD
+  // 0.3-0.7 cm at ED; DCM free-wall end 1.9-2.0 cm short at every phase, as on
+  // b262fd2) the ends stood clear and the band was a free bar in the four-chamber
+  // views. Depth of each end inside the wall, least over 12 phases and both ends;
+  // and the band stays in the tracked image plane in those cases too.
+  for (const [key, path] of [['normal', {}], ['phtn', { rvpo: true, tr: true }], ['tr', { tr: true }], ['asd', { asd: true }], ['dcm', { dilated: true }]]) {
+    let least = 1e9, off = 0;
+    for (let i = 0; i < 12; i++) {
+      const A = geometryAt(i / 12, path).A, v = TTE_VIEWS.A4C, p = applyTrack(v.probe(), v, A);
+      for (const e of [A.mod.a, A.mod.b]) {
+        least = Math.min(least, lumenDist(e[0], e[1], e[2], A, 'RV'));
+        off = Math.max(off, Math.abs(dot(sub(e, p.pos), p.normal)));
+      }
+    }
+    check('RV', `${key}: moderator-band ends buried in the septum and the free wall, least depth over 12 phases`, least, [0.05, 1.5], 'cm');
+    check('RV', `${key}: moderator-band ends off the tracked A4C plane, worst of 12 phases`, off, [0, 0.15], 'cm');
+  }
+}
 // parasternal windows: the heart lies under ~2 cm of chest wall
 for (const [name, v] of [['PLAX', TTE_VIEWS.PLAX], ['PSAX', TTE_VIEWS.PSAX], ['PSAX-AV', TTE_VIEWS.PSAX_AV]]) {
   const pr = v.probe();
@@ -1162,7 +1208,7 @@ for (const [name, v] of [['PLAX', TTE_VIEWS.PLAX], ['PSAX', TTE_VIEWS.PSAX], ['P
 // g[j*N+i] = tissue code (-1 outside the sector); x = (i - N/2) mm, depth = j mm.
 function gridPx(view, G, path = {}, px = 0.1) {
   let p = view.probe();
-  if (view.track) { const o = view.track(G.A); p = { ...p, pos: add(p.pos, o) }; }
+  p = applyTrack(p, view, G.A);
   const D = view.depth, N = Math.round(2 * D / px), M = Math.round(D / px);
   const g = new Int8Array(N * M).fill(-1);
   for (let j = 0; j < M; j++) for (let i = 0; i < N; i++) {
@@ -1306,7 +1352,7 @@ function erodeSurvivors(S, k, r) {
     for (const nm of ['PSAX', 'PSAX_MV', 'RVIT', 'SC_IVC', 'PLAX']) {
       const v = TTE_VIEWS[nm] || EXTRA_VIEWS[nm];
       let p = v.probe();
-      if (v.track) { const o = v.track(G.A); p = { ...p, pos: add(p.pos, o) }; }
+      p = applyTrack(p, v, G.A);
       for (let th = -0.66; th <= 0.661; th += 0.02) {
         const bd = add(mul(p.dir, Math.cos(th)), mul(p.lat, Math.sin(th)));
         let seenLiver = false, run0 = -1, bandLen = 0;
@@ -1543,7 +1589,7 @@ function geo(phase, key = 'normal') {
 // cm, x lateral (screen-right +) and d depth, with pt(i, j) -> 3-D point.
 function planeSample(view, G, path = {}, step = 0.1, depth = view.depth) {
   let p = view.probe(); const half = sectorHalfOf(view);
-  if (view.track) { const o = view.track(G.A); p = { ...p, pos: add(p.pos, o) }; }
+  p = applyTrack(p, view, G.A);
   const xm = depth * Math.sin(half);
   const nx = Math.ceil(2 * xm / step) + 1, nd = Math.ceil(depth / step) + 1;
   const lab = new Int8Array(nx * nd).fill(-1);
@@ -1556,6 +1602,27 @@ function planeSample(view, G, path = {}, step = 0.1, depth = view.depth) {
     lab[j * nx + i] = classify(q[0], q[1], q[2], G, path).tissue;
   }
   return { nx, nd, step, lab, X, D, pt, p };
+}
+// RV two-channel depth: the depth over which one image row holds RV blood
+// (runs >= 0.3 cm) on both sides of a single myocardial section — a band lying
+// along the RV splits it into two channels; a transverse band crossing the
+// apical third does so only over the short depth its obliquity spans
+function rvTwoChannelDepth(S, d0 = 2) {
+  const { nx, nd, step, lab } = S; let rows = 0;
+  for (let j = Math.round(d0 / step); j < nd; j++) {
+    const runs = [];
+    for (let i = 0; i < nx;) {
+      const l = lab[j * nx + i]; let k = i;
+      while (k < nx && lab[j * nx + k] === l) k++;
+      runs.push({ l, w: (k - i) * step }); i = k;
+    }
+    let hit = false;
+    for (let r = 0; r + 2 < runs.length; r++) {
+      if (runs[r].l === TISSUE.RV && runs[r].w >= 0.3 && runs[r + 1].l === TISSUE.MYO && runs[r + 2].l === TISSUE.RV && runs[r + 2].w >= 0.3) hit = true;
+    }
+    if (hit) rows++;
+  }
+  return rows * step;
 }
 // 4-connected regions of the in-sector cells satisfying pred(label, k); returns
 // the component id per cell (-1 = not in pred) and each component's cell list
@@ -1680,15 +1747,18 @@ const worstOf = (xs) => xs.reduce((m, v) => (v.val > m.val ? v : m), { val: -1e9
   const tg = pms(TEE_VIEWS.TGSAX, GED);
   for (let i = 0; i < 2; i++) {
     check('TGSAX', `${nm[i]} PM cross-section diameter (ED)`, 2 * Math.sqrt(tg.area[i] / Math.PI), [1.0, 1.5]);
-    check('TGSAX', `${nm[i]} PM to endocardium gap (ED)`, tg.gap[i], [0.15, 0.6]);
   }
+  // (review 13: the complete 0.15-0.6 cm gap all round each muscle is replaced by
+  // the partial-cleft rows of the review-13 papillary block below)
   const pEd = pms(TTE_VIEWS.PSAX, GED), pEs = pms(TTE_VIEWS.PSAX, GES);
   for (let i = 0; i < 2; i++) {
-    // KNOWN-FAIL (posteromedial, ~0.9): its head descends below the plane's
-    // (deliberately small) systolic track; a larger track brings the liver into the
-    // far field and the lung edge under the probe
+    // KNOWN-FAIL (posteromedial, 0.43 on this branch, 0.91 on b262fd2): WI1 moved its
+    // head onto the inferior wall, where the tilted plane lies 0.17-0.19 cm higher, so
+    // at ES the plane passes 0.41 cm beyond its tip centre and cuts the cap. A larger
+    // systolic track (views.js papTrack k 0.65: 0.97) brings liver and stomach into the
+    // sector and breaks the PH septal-edge and VSD jet rows (review 13 repair trial)
     KNOWN = i === 1;
-    check('PSAX', `${nm[i]} papillary area in plane, ES / ED`, pEs.area[i] / pEd.area[i], [1.0, 1.6], '', `ES ${pEs.area[i].toFixed(2)} cm2`);
+    check('PSAX', `${nm[i]} papillary area in plane, ES / ED`, pEs.area[i] / pEd.area[i], [1.0, 1.6], '', `ES ${pEs.area[i].toFixed(2)} cm2` + (KNOWN ? '; plane 0.41 cm past the PM tip centre at ES (head on the inferior wall); track k 0.65 gives 0.97 but breaks the PSAX liver, PH septal-edge and VSD jet rows' : ''));
     KNOWN = false;
     check('PSAX', `${nm[i]} papillary area in plane (ES)`, pEs.area[i], [0.4, 3], 'cm2');
   }
@@ -1729,26 +1799,9 @@ const worstOf = (xs) => xs.reduce((m, v) => (v.val > m.val ? v : m), { val: -1e9
     for (const vn of ['A2C', 'A4C', 'A3C', 'MECOMM']) {
       const S = planeSample(TTE_VIEWS[vn] || EXTRA_VIEWS[vn] || TEE_VIEWS[vn], G, {}, 0.05);
       check('Papillary', `${vn} (${ph}): blood cleft between a papillary muscle and the wall over its lower 40 %`, cleft(S, G, 0.4), [0, 0.15]);
-      // KNOWN-FAIL at ED in A2C and ME commissural (A4C and A3C pass): the TG
-      // mid SAX (a short-axis plane 3.6 cm below the annulus) cuts both muscles
-      // at ~0.57 of their base-to-head height, where the TGSAX rows require a
-      // 1.5-6 mm blood gap all round each muscle (the free body of the
-      // mid-papillary short axis). A long-axis plane through a muscle at that
-      // height shows that gap, so the lower 70 % cannot be solid while those
-      // rows hold. Tried: a fillet to 0.5 or 0.6 of the height, or a fillet on
-      // the wall-facing side up to 0.7, closes both TGSAX gaps (0.00 cm) and
-      // leaves these rows almost unchanged (the planes cut the muscles' flanks);
-      // pulling the bases toward the heads (0.12 / -1.9 rad) puts the PSAX clock
-      // rows at 2.8 / 6.6 h and the TGSAX posteromedial gap at 0.11 cm. The A4C
-      // passes because the anterolateral body runs anterior of that plane above
-      // its fillet (anatomy.js PAP). The posteromedial muscle lies along both ME
-      // commissural plane (0.55 cm on the ME4C + 65 deg preset with its
-      // MECOMM_TURN turn, views.js; 0.70 on the plane the papillary repair was
-      // fitted to, 0.85 with the beam left on the ME4C line) and the A2C cuts
-      // its upper body (0.40). At ES all four pass (systolic fillet rise).
-      KNOWN = ph === 'ED' && (vn === 'A2C' || vn === 'MECOMM');
+      // (review 13: the web of each muscle, anatomy.js PAP, keeps the lower 70 %
+      // attached in every long-axis plane; the TG mid SAX keeps a partial cleft)
       check('Papillary', `${vn} (${ph}): blood cleft between a papillary muscle and the wall over its lower 70 %`, cleft(S, G, 0.7), [0, 0.15]);
-      KNOWN = false;
     }
   }
   // 3-D: the run of each muscle's axis (from its base) with no blood between the
@@ -1770,12 +1823,8 @@ const worstOf = (xs) => xs.reduce((m, v) => (v.val > m.val ? v : m), { val: -1e9
       att = t;
     }
     check('Papillary', `${names[i]}: base attachment length along the wall (ED)`, att * L, [1.2, 3]);
-    // KNOWN-FAIL (see the 70 % rows): the TG mid SAX gap at ~0.57 of the height
-    // keeps each body clear of the wall from ~0.5 of the height at ED, so the
-    // free length is ~2.0-2.2 cm (head radius included)
-    KNOWN = true;
+    // (review 13: 2.04 / 2.21 cm before the webs; head radius included)
     check('Papillary', `${names[i]}: free papillary length, head clear of the wall (ED)`, (1 - att) * L + m.rt, [0.5, 1.8]);
-    KNOWN = false;
   }
   // ME commissural: one LV cavity, no muscle column splitting it off
   const lvShare = (G) => {
@@ -1834,19 +1883,178 @@ const worstOf = (xs) => xs.reduce((m, v) => (v.val > m.val ? v : m), { val: -1e9
     }
     return area;
   };
-  // KNOWN-FAIL (TEE-8), double barrel: the posteromedial muscle stands free
-  // along the ME commissural plane above its fillet (see the 70 % rows): 1.00 cm
-  // on the ME4C + 65 deg preset with its turn (views.js MECOMM_TURN), 0.95 cm on
-  // the plane the papillary repair was fitted to, 2.15 cm with the beam left on
-  // the ME4C line. The island row passes: the turned plane runs just clear of
-  // the anterolateral head, which the earlier planes cut as an island
-  // (1.1 cm2; 2.7 cm2 with both heads in the unturned + 60 deg plane) because
-  // they met the anterolateral wall at ~1-2 o'clock at the papillary base level
-  // while the PSAX clock row puts the anterolateral base at 3 o'clock or later.
-  KNOWN = true;
+  // (review 13: 1.00 cm before the webs, anatomy.js PAP; more phases below)
   check('Papillary', 'MECOMM (ED): papillary column standing free with an LV channel behind it (double barrel), length', barrel(mecommS, GED), [0, 0.5]);
-  KNOWN = false;
   check('Papillary', 'MECOMM (ED): papillary section floating free of the wall (island), area', islandArea(mecommS, GED), [0, 0.1], 'cm2');
+}
+// Review 13 (WI1: ANA-2, TEE-5, TTE-2, TEE-6): short free heads on wall-attached
+// bodies (anatomy.js PAP webs). Muscle masks: 1 anterolateral (AL), 2
+// posteromedial (PM), by the nearer muscle axis.
+{
+  const segD3 = (q, m) => { const ab = sub(m.b, m.a), t = Math.max(0, Math.min(1, dot(sub(q, m.a), ab) / dot(ab, ab))); return Math.hypot(...sub(q, add(m.a, mul(ab, t)))); };
+  const mask2 = (S, G) => { const P = new Uint8Array(S.lab.length); for (let k = 0; k < S.lab.length; k++) { if (S.lab[k] !== TISSUE.MYO) continue; const q = ptK(S, k); if (isPapAt(G, q)) P[k] = segD3(q, G.A.pap[0]) < segD3(q, G.A.pap[1]) ? 1 : 2; } return P; };
+  const nb4 = (S, k) => { const i = k % S.nx; return [i + 1 < S.nx ? k + 1 : -1, i > 0 ? k - 1 : -1, k + S.nx < S.lab.length ? k + S.nx : -1, k - S.nx]; };
+  // muscle mi's cells with LV blood within w cm on both sides along the scan line
+  const bothSides = (S, P, mi, w = 0.8) => {
+    const nx = S.nx, R = Math.round(w / S.step); let n = 0;
+    for (let k = 0; k < P.length; k++) {
+      if (P[k] !== mi) continue; const i0 = k % nx, j = (k - i0) / nx; let L = false, Rr = false;
+      for (let st = 1; st <= R && !L; st++) { const i = i0 - st; if (i < 0) break; const l = S.lab[j * nx + i]; if (l === TISSUE.LV) L = true; else if (l === TISSUE.MYO && !P[j * nx + i]) break; }
+      for (let st = 1; st <= R && !Rr; st++) { const i = i0 + st; if (i >= nx) break; const l = S.lab[j * nx + i]; if (l === TISSUE.LV) Rr = true; else if (l === TISSUE.MYO && !P[j * nx + i]) break; }
+      if (L && Rr) n++;
+    }
+    return n * S.step * S.step;
+  };
+  // area of muscle mi's sections in contact with the (non-papillary) wall; and of sections with no contact (islands)
+  const contact = (S, P, mi) => {
+    const seen = new Uint8Array(P.length); let att = 0, isl = 0;
+    for (let k0 = 0; k0 < P.length; k0++) {
+      if (!P[k0] || (mi && P[k0] !== mi) || seen[k0]) continue; const st = [k0]; seen[k0] = 1; let n = 0, wall = false;
+      while (st.length) { const k = st.pop(); n++; for (const kk of nb4(S, k)) { if (kk < 0) continue; if (P[kk] && (!mi || P[kk] === mi)) { if (!seen[kk]) { seen[kk] = 1; st.push(kk); } } else if (S.lab[kk] === TISSUE.MYO && !P[kk]) wall = true; } }
+      if (wall) att += n * S.step * S.step; else isl += n * S.step * S.step;
+    }
+    return { att, isl };
+  };
+  // scan lines (constant depth) as runs of L (LV blood), P (papillary), W (other myocardium), X
+  const rowsOf = (S, P) => { const nx = S.nx, cls = (k) => (S.lab[k] === TISSUE.LV ? 'L' : S.lab[k] === TISSUE.MYO ? (P[k] ? 'P' : 'W') : 'X'), out = [];
+    for (let j = 0; j < S.nd; j++) { const seg = []; for (let i = 0; i < nx;) { const c = cls(j * nx + i); let i1 = i; while (i1 < nx && cls(j * nx + i1) === c) i1++; seg.push({ c, w: (i1 - i) * S.step }); i = i1; } out.push(seg); }
+    return out; };
+  // double barrel: as the MECOMM row above (longest run of scan lines with a papillary run between LV blood, one side a 0.15-0.8 cm channel ending on the wall)
+  const barrel = (S, P) => { let run = 0, best = 0;
+    for (const seg of rowsOf(S, P)) { let found = false;
+      for (let q = 1; q + 1 < seg.length; q++) { if (seg[q].c !== 'P' || seg[q - 1].c !== 'L' || seg[q + 1].c !== 'L') continue;
+        for (const [ch, far] of [[seg[q - 1], seg[q - 2]], [seg[q + 1], seg[q + 2]]]) if (far && far.c === 'W' && ch.w > 0.15 && ch.w < 0.8) found = true; }
+      run = found ? run + S.step : 0; if (run > best) best = run; }
+    return best; };
+  // trident: depth over which the LV blood forms >= 3 runs (>= 0.15 cm) split by papillary tissue
+  const trident = (S, P) => { let n = 0;
+    for (const seg of rowsOf(S, P)) { let runs = 0, sep = 0;
+      for (let q = 0; q < seg.length; q++) { if (seg[q].c === 'L' && seg[q].w >= 0.15) runs++; if (seg[q].c === 'P' && q > 0 && q + 1 < seg.length && seg[q - 1].c === 'L' && seg[q + 1].c === 'L') sep++; }
+      if (runs >= 3 && sep >= 2) n++; }
+    return n * S.step; };
+  const lvShare = (S) => { const C = components(S, (l) => l === TISSUE.LV), sz = C.comps.map((c) => c.length), tot = sz.reduce((a, b) => a + b, 0); return tot ? Math.max(...sz) / tot : 0; };
+  // lower-share cleft (as the 70 % rows above): blood run between a papillary cell (below `top` of its height) and the wall, along the in-plane outward radial direction
+  const cleft = (S, G, P, top) => { const A = G.A, pr = S.p; let gap = 0;
+    for (let k = 0; k < S.lab.length; k++) {
+      if (!P[k]) continue; const q = ptK(S, k), m = A.pap[P[k] - 1], ab = sub(m.b, m.a); if (dot(sub(q, m.a), ab) / dot(ab, ab) > top) continue;
+      let u = [q[0] * pr.lat[0] + q[2] * pr.lat[2], q[0] * pr.dir[0] + q[2] * pr.dir[2]]; const n = Math.hypot(...u); if (n < 1e-6) continue; u = [u[0] / n, u[1] / n];
+      const i0 = k % S.nx, j0 = (k - i0) / S.nx; let run = 0, wall = false;
+      for (let st = S.step; st < 2; st += S.step) { const i = Math.round(i0 + u[0] * st / S.step), j = Math.round(j0 + u[1] * st / S.step);
+        if (i < 0 || i >= S.nx || j < 0 || j >= S.nd) break; const l = S.lab[j * S.nx + i]; if (l < 0) break;
+        if (l === TISSUE.LV) { run += S.step; continue; } if (l === TISSUE.MYO && P[j * S.nx + i]) { if (run > 0) break; continue; }
+        wall = l === TISSUE.MYO; break; }
+      if (wall && run > gap) gap = run;
+    }
+    return gap; };
+  const me4c = TEE_VIEWS.ME4C;
+  // ME4C (ANA-2): the posteromedial muscle lies >= 0.8 cm off the plane; the anterolateral one shows along the lateral wall
+  for (const ph of [0.99, 0.1, 0.24, 0.3, 0.42, 0.6, 0.75]) {
+    const G = geometryAt(ph, {}), S = planeSample(me4c, G, {}, 0.05), P = mask2(S, G);
+    check('Papillary', `ME4C (${ph}): posteromedial section with LV blood within 0.8 cm on both sides`, bothSides(S, P, 2), [0, 0.2], 'cm2', 'b262fd2: 0.41-1.69');
+    if (ph === 0.99 || ph === 0.42) check('Papillary', `ME4C (${ph}): anterolateral section attached to the lateral wall`, contact(S, P, 1).att, [0.3, 5], 'cm2');
+  }
+  for (const [G, tag] of [[GED, 'ED'], [GES, 'ES']]) {
+    const pr = me4c.probe(), n = unit(cross(pr.dir, pr.lat)), b = G.A.pap[1].b;
+    check('Papillary', `ME4C: posteromedial head distance from the plane (${tag})`, Math.abs(dot(sub(b, pr.pos), n)), [0.8, 3], 'cm', 'b262fd2: 0.38 / 0.36');
+  }
+  // ME2C (ANA-2): the posteromedial section joins the inferior wall (no head island)
+  for (const ph of [0, 0.99]) {
+    const G = geometryAt(ph, {}), S = planeSample(TEE_VIEWS.ME2C, G, {}, 0.05);
+    check('Papillary', `ME2C (${ph}): papillary sections free of the wall (islands)`, contact(S, mask2(S, G), 0).isl, [0, 0.1], 'cm2', 'b262fd2: 1.20');
+  }
+  // ME commissural (TEE-5) from mid-diastole to early systole
+  for (const ph of [0.65, 0.75, 0.85, 0.99, 0.05, 0.2]) {
+    const G = geometryAt(ph, {}), S = planeSample(TEE_VIEWS.MECOMM, G, {}, 0.05), P = mask2(S, G);
+    check('Papillary', `MECOMM (${ph}): double barrel length`, barrel(S, P), [0, 0.5], 'cm', 'b262fd2: 0.55-1.0');
+    check('Papillary', `MECOMM (${ph}): blood cleft beside a papillary muscle over its lower 70 %`, cleft(S, G, P, 0.7), [0, 0.15], 'cm', 'b262fd2: 0.25-0.55');
+    check('Papillary', `MECOMM (${ph}): LV blood pool in one piece (largest component share)`, lvShare(S), [0.97, 1], '');
+  }
+  // the unturned omniplane sweep from the ME4C (how a learner finds the commissural view)
+  const om4 = teeOmni(me4c.probe());
+  for (const X of [45, 50, 55, 60]) {
+    const vw = { probe: () => teeManipulate(me4c.probe(), { omni: om4 + X }), depth: 15, half: Math.PI / 4 };
+    let tr = 0, br = 0, pool = 1;
+    for (const ph of [0.99, 0.2, 0.42, 0.65]) { const G = geometryAt(ph, {}), S = planeSample(vw, G, {}, 0.05), P = mask2(S, G); tr = Math.max(tr, trident(S, P)); br = Math.max(br, barrel(S, P)); pool = Math.min(pool, lvShare(S)); }
+    // KNOWN-FAIL where out of range (b262fd2: trident 1.0-1.5, barrel 1.5-2.05, pool 0.92):
+    KNOWN = UNTURNED_KNOWN[`${X}tr`] ?? false;
+    check('Papillary', `unturned ME4C + ${X} deg: three-channel (trident) depth, worst of 0.99/0.2/0.42/0.65`, tr, [0, 0], 'cm', KNOWN ? UNTURNED_NOTE : '');
+    KNOWN = UNTURNED_KNOWN[`${X}br`] ?? false;
+    check('Papillary', `unturned ME4C + ${X} deg: double barrel length, worst of 0.99/0.2/0.42/0.65`, br, [0, 0.5], 'cm', KNOWN ? UNTURNED_NOTE : '');
+    KNOWN = UNTURNED_KNOWN[`${X}pool`] ?? false;
+    check('Papillary', `unturned ME4C + ${X} deg: LV blood pool in one piece, lowest of 0.99/0.2/0.42/0.65`, pool, [0.95, 1], '', KNOWN ? UNTURNED_NOTE_POOL : '');
+    KNOWN = false;
+  }
+  // ME4C atria (TEE-6): KNOWN-FAIL, not fixed this round. The reviewed range is 0.7-1.1 at ED and ES, and
+  // the dilated right atria of the TR, PH and ASD cases should show (A4C RA / LA 1.45 / 1.29 / 1.14 at ES).
+  {
+    const raLa = (key, ph) => { const S = planeSample(me4c, geo(ph, key), PATHS[key], 0.1); return areaOf(S, cellsWhere(S, (l) => l === TISSUE.RA)) / areaOf(S, cellsWhere(S, (l) => l === TISSUE.LA)); };
+    const why = 'RA body beyond the 45 deg sector edge; a shaft turn (views.js ME_TURN) takes the beam off the LV apex: 8 / 10 / 12 deg give RA / LA 0.59-0.65 ED, 0.71-0.75 ES but the apex 1.3-2.5 cm off the ME4C + 60 / 90 / 130 deg planes (0.1-0.35 unturned); needs the oesophagus-to-RA geometry re-solved';
+    const nEd = raLa('normal', 0), nEs = raLa('normal', esOf('normal'));
+    KNOWN = true;
+    check('TEE', 'ME4C: RA area / LA area within the reviewed range (ED)', nEd, [0.7, 1.1], '', why);
+    check('TEE', 'ME4C: RA area / LA area within the reviewed range (ES)', nEs, [0.7, 1.1], '', why);
+    for (const key of ['tr', 'phtn', 'asd']) check('TEE', `ME4C ${key}: RA / LA area at ES above the normal value`, raLa(key, esOf(key)) - nEs, [0.2, 2], '', why);
+    KNOWN = false;
+  }
+  // TG mid SAX (ED): a partial cleft beside each muscle (replaces the complete 0.15-0.6 cm gap rows).
+  // Wall cells beneath a muscle = compact-wall surface cells inside its angular shadow from the LV
+  // centroid; the cleft share is those not touching the muscle, the width their largest distance to it.
+  const saxCleft = (S, P, mi) => {
+    const nx = S.nx, comp = components(S, (l, k) => P[k] === mi), big = comp.comps.reduce((m, c) => (c.length > m.length ? c : m), []);
+    if (!big.length) return { frac: NaN, width: NaN };
+    let cx = 0, cy = 0, cn = 0; for (let k = 0; k < S.lab.length; k++) if (S.lab[k] === TISSUE.LV || P[k]) { const i = k % nx; cx += i; cy += (k - i) / nx; cn++; } cx /= cn; cy /= cn;
+    const ang = (k) => { const i = k % nx; return Math.atan2((k - i) / nx - cy, i - cx); };
+    const t0 = Math.atan2(big.reduce((a, k) => a + Math.sin(ang(k)), 0), big.reduce((a, k) => a + Math.cos(ang(k)), 0));
+    const rel = (k) => { const a = ang(k) - t0; return Math.atan2(Math.sin(a), Math.cos(a)); };
+    let lo = 9, hi = -9; for (const k of big) { const a = rel(k); lo = Math.min(lo, a); hi = Math.max(hi, a); }
+    const inB = new Set(big); let n = 0, cl = 0, wmax = 0;
+    for (let k = 0; k < S.lab.length; k++) {
+      if (S.lab[k] !== TISSUE.MYO || P[k]) continue; const a = rel(k); if (a < lo || a > hi) continue;
+      let touch = false, blood = false; for (const kk of [k + 1, k - 1, k + nx, k - nx]) { if (inB.has(kk)) touch = true; else if (S.lab[kk] === TISSUE.LV) blood = true; }
+      if (!touch && !blood) continue; n++; if (touch) continue;
+      const i0 = k % nx, j0 = (k - i0) / nx; let dmin = 1e9; for (const m of big) { const i = m % nx, j = (m - i) / nx; dmin = Math.min(dmin, Math.hypot(i - i0, j - j0)); }
+      const w = (dmin - 1) * S.step; if (w > 0.8) continue; cl++; wmax = Math.max(wmax, w);
+    }
+    return { frac: n ? cl / n : NaN, width: wmax };
+  };
+  // perimeter share of muscle mi's largest section in contact with the (non-papillary) wall
+  const wallShare = (S, P, mi) => {
+    const comp = components(S, (l, k) => P[k] === mi), big = comp.comps.reduce((m, c) => (c.length > m.length ? c : m), []); let per = 0, w = 0;
+    for (const k of big) { let edge = false, ww = false; for (const kk of [k + 1, k - 1, k + S.nx, k - S.nx]) { if (P[kk] === mi) continue; edge = true; if (S.lab[kk] === TISSUE.MYO && !P[kk]) ww = true; } if (edge) { per++; if (ww) w++; } }
+    return { area: big.length * S.step * S.step, share: per ? w / per : 0 };
+  };
+  const nmP = ['anterolateral', 'posteromedial'];
+  {
+    const S = planeSample(TEE_VIEWS.TGSAX, GED, {}, 0.05), P = mask2(S, GED);
+    for (const mi of [1, 2]) {
+      const c = saxCleft(S, P, mi);
+      check('TGSAX', `${nmP[mi - 1]} (ED): blood cleft beside the muscle, share of the wall beneath it`, 100 * c.frac, [15, 60], '%', 'b262fd2: 100 (ringed)');
+      check('TGSAX', `${nmP[mi - 1]} (ED): blood cleft beside the muscle, widest`, c.width, [0.1, 0.5], 'cm');
+    }
+  }
+  // TTE PSAX (TTE-2): no papillary section fully ringed by blood at ED; each touches the wall
+  {
+    const S = planeSample(TTE_VIEWS.PSAX, GED, {}, 0.05), P = mask2(S, GED); let ringed = 0;
+    for (const mi of [1, 2]) {
+      const r = wallShare(S, P, mi); if (r.share === 0 && r.area >= 0.2) ringed++;
+      check('PSAX', `${nmP[mi - 1]} section (ED): perimeter share touching the wall (gap <= 0.05 cm)`, 100 * r.share, [20, 100], '%', 'b262fd2: 0');
+    }
+    check('PSAX', 'papillary sections >= 0.2 cm2 fully ringed by blood (ED), count', ringed, [0, 0], '', 'b262fd2: 2');
+  }
+  // The dilated ventricles (review 13 repair): the same rows for DCM, severe MR and VSD, where
+  // both muscles were still free balls (their axes scaled with the cavity, so the cleft outgrew
+  // the fillet; they now follow the wall out, anatomy.js PAP_FOLLOW), in the TTE PSAX and the TG
+  // mid SAX, and the ringed count through the cycle.
+  for (const key of ['dcm', 'mr', 'vsd']) {
+    const sec = (view, ph) => { const G = geo(ph, key), S = planeSample(view, G, PATHS[key], 0.05), P = mask2(S, G); return [1, 2].map((mi) => wallShare(S, P, mi)); };
+    const ed = sec(TTE_VIEWS.PSAX, 0), tg = sec(TEE_VIEWS.TGSAX, 0);
+    const was = { dcm: [0, 0], mr: [0, 15], vsd: [0, 30] }[key];        // (on df35fdf, before the muscles followed the wall)
+    ed.forEach((r, i) => check('PSAX', `${key}: ${nmP[i]} section (ED): perimeter share touching the wall (gap <= 0.05 cm)`, 100 * r.share, [20, 100], '%', `before the repair: ${was[i]}`));
+    check('PSAX', `${key}: papillary sections >= 0.2 cm2 fully ringed by blood (ED), count`, ed.filter((r) => r.share === 0 && r.area >= 0.2).length, [0, 0], '');
+    check('TGSAX', `${key}: TG mid SAX papillary sections >= 0.2 cm2 fully ringed by blood (ED), count`, tg.filter((r) => r.share === 0 && r.area >= 0.2).length, [0, 0], '');
+    let worst = 0; for (const ph of [0.1, 0.2, 0.7, 0.85]) worst = Math.max(worst, sec(TTE_VIEWS.PSAX, ph).filter((r) => r.share === 0 && r.area >= 0.2).length);
+    check('PSAX', `${key}: papillary sections >= 0.2 cm2 fully ringed by blood at 0.1, 0.2, 0.7, 0.85, most in one frame`, worst, [0, 0], '');
+  }
 }
 // LAA in the TTE A2C and the ME2C (ED): a finger-like pouch standing off the LA
 // body at the screen-right, beside the anterior mitral annulus. Appendage cells
@@ -1937,7 +2145,7 @@ const laPart = (A, q) => {
   // reads as a dark stalk off the LA roof
   let run2 = { val: 0, tag: '' };
   for (const vn of ['A4C', 'A2C', 'A3C']) for (const [G, ph] of [[GED, 'ED'], [GES, 'ES']]) {
-    const V = ALL_V[vn]; let p = V.probe(); if (V.track) p = { ...p, pos: add(p.pos, V.track(G.A)) };
+    const V = ALL_V[vn]; let p = V.probe(); p = applyTrack(p, V, G.A);
     for (let th = -0.6; th <= 0.6; th += 0.02) {
       const bd = add(mul(p.dir, Math.cos(th)), mul(p.lat, Math.sin(th)));
       let r = 0, best = 0;
@@ -2064,6 +2272,22 @@ function yArmRow(grp, vn, tag, ph, st = 3, path = {}, label = '') {
     check(PL, `PSAX-MV: RV cells within 2 deg of the sector edge (${tag})`, areaOf(S, rv.filter((k) => { const q = xd(S, k); return half - Math.abs(Math.atan2(q[0], q[1])) < 2 * Math.PI / 180; })), [0, 0.3], 'cm2', pend);
     KNOWN = false;
   }
+  // Review 13 (TTE-1, partial): the papillary-level PSAX in the normal, PH, VSD and DCM cases. The LV
+  // cavity (papillary muscles counted as cavity) should sit on the beam axis with the whole RV crescent
+  // inside the sector. KNOWN-FAIL where b262fd2 fails: the RV lumen reaches 52-62 deg left of the beam
+  // at the parasternal standoff with liver beyond its free wall, so a wider sector or a medial slide
+  // still leaves ~1 cm2 of RV at the edge and brings liver in (plane, RV and liver to be re-solved together).
+  for (const key of ['normal', 'phtn', 'vsd', 'dcm']) for (const [tag, ph] of [['ED', 0], ['ES', esOf(key)]]) {
+    const G = geo(ph, key), V = TTE_VIEWS.PSAX, S = planeSample(V, G, PATHS[key], 0.1), half = sectorHalfOf(V);
+    const lv = cellsWhere(S, (l, k) => l === T.LV || (l === T.MYO && isPapAt(G, ptK(S, k)))), rv = cellsWhere(S, (l) => l === T.RV);
+    const c = lv.reduce((m, k) => { const q = xd(S, k); return [m[0] + q[0] / lv.length, m[1] + q[1] / lv.length]; }, [0, 0]);
+    const why = 'RV crescent beyond the sector edge with liver behind it: plane, RV and liver geometry to be re-solved together (deferred, TTE-1)';
+    KNOWN = tag === 'ES';
+    check(PL, `PSAX (papillary) ${key}: LV cavity centroid angle off the beam axis (${tag})`, Math.abs(Math.atan2(c[0], c[1]) * 180 / Math.PI), [0, 6], 'deg', KNOWN ? why : '');
+    KNOWN = true;
+    check(PL, `PSAX (papillary) ${key}: RV cells within 2 deg of the sector edge (${tag})`, areaOf(S, rv.filter((k) => { const q = xd(S, k); return half - Math.abs(Math.atan2(q[0], q[1])) < 2 * Math.PI / 180; })), [0, 0.3], 'cm2', why);
+    KNOWN = false;
+  }
   // severe MS in the same (tip-tracking) plane: no atrium, and the plane is a true
   // short axis of the stenotic funnel (its normal within 15 deg of the mitral
   // inflow axis), so the fish-mouth is planimetered en face
@@ -2103,6 +2327,16 @@ function yArmRow(grp, vn, tag, ph, st = 3, path = {}, label = '') {
       check(PL, `A5C: aortic sections beyond the root, count / largest (${tag})`, extra.length + (extra[0] || 0) / 10, [0, 1.3], '',
         `${extra.map((a) => a.toFixed(1)).join(' / ') || 'none'} cm2 (descending aorta <= 3 cm2)`);
     }
+    // KNOWN-FAIL (review 13, TTE-8; deferred): a five-chamber view shows the RA
+    // beside the root. The model's RA lies 1-4 cm behind every apical plane that
+    // holds the aortic-valve centre, and no plane that passes the rows above shows
+    // more than ~1.9 cm2 of it: it needs an anterior RA vestibule beside the right
+    // of the root at valve level (new anatomy, not this round).
+    const S5 = planeSample(v, GED, {}, 0.08);
+    KNOWN = true;
+    check(PL, 'A5C: RA area in the plane with the A5C rows above passing (ED)', areaOf(S5, cellsWhere(S5, (l) => l === T.RA)), [4, 25], 'cm2',
+      'the RA lies behind every apical plane through the aortic valve: needs an anterior RA vestibule beside the root (deferred, TTE-8)');
+    KNOWN = false;
   }
   // A4C end-systole: open cavity, area change consistent with the A2C
   {
@@ -2290,7 +2524,7 @@ function yArmRow(grp, vn, tag, ph, st = 3, path = {}, label = '') {
       // PSAX-AV: the shut valve's 'Y' with its commissures at ~2 (R/L, toward the
       // PV), ~10 (R/N, toward the TV) and ~6 o'clock (N/L, toward the LA), measured
       // on the image: the three arms of the cusp tissue round the valve centre
-      const v = TTE_VIEWS.PSAX_AV; let p = v.probe(); p = { ...p, pos: add(p.pos, v.track(GED.A)) };
+      const v = TTE_VIEWS.PSAX_AV; let p = applyTrack(v.probe(), v, GED.A);
       const av = GED.A.valves.aortic.c, cd = dot(sub(av, p.pos), p.dir), cl = dot(sub(av, p.pos), p.lat), R = LM.AO.annR;
       const H = new Array(72).fill(0);
       for (let i = -80; i <= 80; i++) for (let j = -80; j <= 80; j++) {
@@ -2562,6 +2796,17 @@ SECTION = 'Normal';
 // (the regression that walled the SVC off from the RA slipped through the
 // single-phase normal-heart checks: sweep every pathology at ED and ES)
 SECTION = 'Sweep';
+// heart (review 13, WI0): one RV cavity, crossed by the moderator band, through
+// systole in the four-chamber views (normal, and the cases that keep the normal RV)
+for (const key of ['normal', 'rwma', 'vsd']) {
+  for (const [vn, phs, depth] of [['A4C', [0.30, 0.42, 0.55], 10.5], ['ME4C', [0.32, 0.42], 12]]) {
+    for (const ph of phs) {
+      const view = { ...ALL_V[vn] };
+      const S = planeSample(view, geo(ph, key), PATHS[key], 0.05, depth);
+      check('RV', `${vn} ${key} ${ph.toFixed(2)}: depth over which RV blood lies on both sides of one myocardial section`, rvTwoChannelDepth(S), [0, 1.0]);
+    }
+  }
+}
 {
   const chan = [], svc = [], ivc = [];
   for (const key of Object.keys(PATHS)) for (const ph of [0, esOf(key)]) {
@@ -3054,32 +3299,169 @@ const FOLD_PHASES = [0, 0.1, 0.2, 0.3, 0.42, 0.62, 0.8];
   {
     // the plane must not graze the convex septum: no island of septal (LV
     // epicardium) myocardium inside the RV, which reads as an RV mass, and no
-    // large myocardial island at all (the anterior papillary muscle's section,
-    // ~0.4-0.7 cm2, is the one the view shows)
-    let sep = 0, any = 0, atS = 0, atA = 0;
-    for (const ph of [0, 0.1, 0.2, 0.3, 0.42, 0.5, 0.62, 0.7, 0.8, 0.9, 0.95]) {
-      const G = geometryAt(ph, {}), S = planeSample(EXTRA_VIEWS.RVIT, G, {}, 0.05);
+    // myocardial island that is not continuous with a wall (review 13, TTE-4: the
+    // 0.34-0.61 cm2 island this row used to accept as 'the anterior papillary
+    // muscle's section' was the moderator band cut across its middle; the muscle
+    // now runs through the band where this plane crosses it and down to the
+    // anterior wall). An island that only hangs on a chorda or a leaflet is free.
+    const islands = (path, step) => {
+      let sep = 0, any = 0, atS = 0, atA = 0;
+      for (const ph of Array.from({ length: 20 }, (_, i) => i * 0.05)) {
+        const G = geometryAt(ph, path), S = planeSample(EXTRA_VIEWS.RVIT, G, path, step);
+        const { comps } = components(S, (l) => l === TISSUE.MYO);
+        let s = 0, a = 0;
+        for (const cells of comps) {
+          let free = true;
+          for (const k of cells) {
+            const i = k % S.nx;
+            for (const kk of [i + 1 < S.nx ? k + 1 : -1, i > 0 ? k - 1 : -1, k + S.nx, k - S.nx]) {
+              const l = kk >= 0 && kk < S.lab.length ? S.lab[kk] : -1;
+              if (l !== TISSUE.MYO && l !== TISSUE.RV && l !== TISSUE.VALVE) { free = false; break; }
+            }
+            if (!free) break;
+          }
+          if (!free) continue;
+          a += cells.length * S.step * S.step;
+          for (const k of cells) { const q = ptK(S, k); if (lumenDist(q[0], q[1], q[2], G.A, 'LV_EPI') < 0) s += S.step * S.step; }
+        }
+        if (s > sep) { sep = s; atS = ph; }
+        if (a > any) { any = a; atA = ph; }
+      }
+      return { sep, any, atS, atA };
+    };
+    const { sep, any, atS, atA } = islands({}, 0.05);
+    check('RV inflow', 'RVIT: septal (LV epicardium) myocardium island inside the RV (worst of phases 0-0.95)', sep, [0, 0], 'cm2', sep > 0 ? `phase ${atS}` : '');
+    check('RV inflow', 'RVIT: myocardial islands not continuous with a wall (worst of 20 phases, 0-0.95)', any, [0, 0.1], 'cm2', `phase ${atA.toFixed(2)}; b262fd2 0.34-0.61 cm2 (the moderator band)`);
+    // the same in the other cases: the two the finding names (TR, PH) on the same
+    // 0.05 cm grid, the rest on a 0.1 cm grid. KNOWN-FAIL where a section that is
+    // not the band is still cut free (it fails on b262fd2 as well, with the band
+    // island on top: tamponade 0.53 cm2). (ASD and VSD used to be tagged too, 0.39
+    // and 0.25 cm2: sections of the posterior papillary muscle, which now keeps its
+    // tip on the wall of a dilated RV and is filleted to it.)
+    const WHY = {
+      tamponade: 'the inverted RV free wall (early-diastolic collapse) is cut obliquely',
+    };
+    for (const [key, path] of Object.entries({ ...PATHS, tamponade: { effusion: true, tamponade: true } })) {
+      if (key === 'normal') continue;
+      const named = key === 'tr' || key === 'phtn', r = islands(path, named ? 0.05 : 0.1);
+      KNOWN = !!WHY[key] && r.any > 0.1;
+      check('RV inflow', `RVIT ${key}: myocardial islands not continuous with a wall (worst of 20 phases${named ? '' : ', 0.1 cm grid'})`, r.any, [0, 0.1], 'cm2',
+        `phase ${r.atA.toFixed(2)}` + (KNOWN ? `; ${WHY[key]}` : ''));
+      KNOWN = false;
+    }
+  }
+  {
+    // (review 13 repair) the same test in the other standard views that cross the
+    // RV muscles: the subcostal and apical four-chamber views and the papillary
+    // short axis. The anterior papillary muscle's root used to be cut by the
+    // subcostal plane as a free 0.43-0.46 cm2 oval (12-20 of 20 phases in normal,
+    // PH, TR, ASD), the band stood clear of both walls in the A4C of TR and ASD
+    // (a free 1.7-1.9 cm2 bar; on b262fd2 as well) and its septal end clear of the
+    // shifted septum in PH (0.42 cm2 island in the A4C), and the muscle's tip was a
+    // 0.16 cm2 dot in the PH short axis. Only cells within 0.5 cm of the RV lumen
+    // are classified (a wall section runs on beyond that and so counts as attached).
+    const freeRv = (view, path, step) => {
+      let worst = 0, at = 0;
+      for (const ph of Array.from({ length: 20 }, (_, i) => i * 0.05)) {
+        const G = geometryAt(ph, path), A = G.A, half = sectorHalfOf(view), depth = view.depth;
+        const p = applyTrack(view.probe(), view, A), xm = depth * Math.sin(half);
+        const nx = Math.ceil(2 * xm / step) + 1, nd = Math.ceil(depth / step) + 1, lab = new Int8Array(nx * nd).fill(-1);
+        for (let j = 1; j < nd; j++) for (let i = 0; i < nx; i++) {
+          const x = -xm + i * step, d = j * step;
+          if (Math.hypot(x, d) > depth || Math.abs(Math.atan2(x, d)) > half) continue;
+          const q = add(p.pos, add(mul(p.dir, d), mul(p.lat, x)));
+          if (lumenDist(q[0], q[1], q[2], A, 'RV') < 0.5) lab[j * nx + i] = classify(q[0], q[1], q[2], G, path).tissue;
+        }
+        const { comps } = components({ nx, nd, lab }, (l) => l === TISSUE.MYO);
+        let a = 0;
+        for (const cells of comps) {
+          let free = true;
+          for (const k of cells) {
+            const i = k % nx;
+            for (const kk of [i + 1 < nx ? k + 1 : -1, i > 0 ? k - 1 : -1, k + nx, k - nx]) {
+              const l = kk >= 0 && kk < lab.length ? lab[kk] : -1;
+              if (l !== TISSUE.MYO && l !== TISSUE.RV && l !== TISSUE.VALVE) { free = false; break; }
+            }
+            if (!free) break;
+          }
+          if (free) a += cells.length * step * step;
+        }
+        if (a > worst) { worst = a; at = ph; }
+      }
+      return { worst, at };
+    };
+    // KNOWN-FAIL: in tamponade the inverted RV free wall is drawn inside the cavity
+    // in early diastole and the subcostal plane cuts it obliquely (0.19 cm2 in 4 of
+    // 20 phases on b262fd2 as well)
+    // (and 0.40 cm2 at 0.85 in the A4C on b262fd2: two sections of the same wall)
+    const WHY2 = { 'SUBCOSTAL tamponade': 'the inverted RV free wall (early-diastolic collapse) is cut obliquely',
+      'A4C tamponade': 'the inverted RV free wall (early-diastolic collapse) is cut obliquely' };
+    for (const [vn, view] of [['SUBCOSTAL', TTE_VIEWS.SUBCOSTAL], ['A4C', TTE_VIEWS.A4C], ['PSAX', TTE_VIEWS.PSAX]]) {
+      for (const [key, path] of Object.entries({ ...PATHS, tamponade: { effusion: true, tamponade: true } })) {
+        const named = ['normal', 'phtn', 'tr', 'asd'].includes(key), r = freeRv(view, path, named ? 0.05 : 0.1);
+        const why = WHY2[`${vn} ${key}`];
+        KNOWN = !!why && r.worst > 0.1;
+        check('RV', `${vn} ${key}: myocardial islands inside the RV not continuous with a wall (worst of 20 phases${named ? '' : ', 0.1 cm grid'})`, r.worst, [0, 0.1], 'cm2',
+          `phase ${r.at.toFixed(2)}` + (KNOWN ? `; ${why}` : ''));
+        KNOWN = false;
+      }
+    }
+  }
+  {
+    // (review 13, TTE-4 / ANA-9) the anterior papillary muscle is cut along its
+    // length where it rises from the anterior wall, with a chorda reaching a leaflet
+    // inside the slice; the RV has an anterior and a posterior papillary muscle and
+    // chordae from the septum to the septal leaflet
+    for (const [tag, G] of [['ED', GED], ['ES', GES]]) {
+      const S = planeSample(EXTRA_VIEWS.RVIT, G, {}, 0.05), m = G.A.rvPap;
+      const ab = sub(m.b, m.a), L2 = dot(ab, ab);
+      const inApm = (q) => { const t = Math.max(0, Math.min(1, dot(sub(q, m.a), ab) / L2)); return Math.hypot(...sub(q, add(m.a, mul(ab, t)))) < m.r + (m.rt - m.r) * t + 0.03; };
       const { comps } = components(S, (l) => l === TISSUE.MYO);
-      let s = 0, a = 0;
+      let area = 0;
       for (const cells of comps) {
-        let free = true;
+        let n = 0, wall = false;
         for (const k of cells) {
+          if (inApm(ptK(S, k))) n++;
+          if (wall) continue;
           const i = k % S.nx;
           for (const kk of [i + 1 < S.nx ? k + 1 : -1, i > 0 ? k - 1 : -1, k + S.nx, k - S.nx]) {
             const l = kk >= 0 && kk < S.lab.length ? S.lab[kk] : -1;
-            if (l !== TISSUE.MYO && l !== TISSUE.RV) { free = false; break; }
+            if (l !== TISSUE.MYO && l !== TISSUE.RV && l !== TISSUE.VALVE) { wall = true; break; }
           }
-          if (!free) break;
         }
-        if (!free) continue;
-        a += cells.length * S.step * S.step;
-        for (const k of cells) { const q = ptK(S, k); if (lumenDist(q[0], q[1], q[2], G.A, 'LV_EPI') < 0) s += S.step * S.step; }
+        if (wall) area += n * S.step * S.step;
       }
-      if (s > sep) { sep = s; atS = ph; }
-      if (a > any) { any = a; atA = ph; }
+      check('RV inflow', `RVIT: anterior papillary section continuous with the anterior wall (${tag})`, area, [0.3, 4], 'cm2', `muscle ${Math.sqrt(L2).toFixed(1)} cm long`);
+      const off = (q) => Math.abs(dot(sub(q, S.p.pos), S.p.normal));
+      check('RV inflow', `RVIT: chordae from the anterior papillary muscle with both ends within 0.2 cm of the plane (${tag})`, G.chordae.filter((c) => c.apm && off(c.a) <= 0.2 && off(c.b) <= 0.2).length, [1, 3], '');
     }
-    check('RV inflow', 'RVIT: septal (LV epicardium) myocardium island inside the RV (worst of phases 0-0.95)', sep, [0, 0], 'cm2', sep > 0 ? `phase ${atS}` : '');
-    check('RV inflow', 'RVIT: myocardial islands inside the RV (worst of phases 0-0.95)', any, [0, 1], 'cm2', `phase ${atA}`);
+    check('RV inflow', 'RV papillary bodies (anterior and posterior; model count)', [GED.A.rvPap, GED.A.rvPapP].filter(Boolean).length, [2, 4], '');
+    check('RV inflow', 'tricuspid septal chordae (septum to the septal leaflet; model count)', GED.chordae.filter((c) => c.septal).length, [3, 6], '');
+  }
+  {
+    // (review 13, ANA-9) coarse trabeculation of the apical free wall: in the A4C
+    // plane, the trabeculated endocardium against the smooth one (noTrab) on rays
+    // from a point inside the cavity; the largest max - min over a 3 cm arc of free
+    // wall (0.9 cm or more from the LV) centred in the apical half (< 8 cm deep)
+    const A = GED.A, As = geometryAt(0, { noTrab: true }).A, vw = TTE_VIEWS.A4C, p = applyTrack(vw.probe(), vw, A);
+    const c0 = mul(add(A.valves.tricuspid.c, mul(add(A.mod.a, A.mod.b), 0.5)), 0.5), c = sub(c0, mul(p.normal, dot(sub(c0, p.pos), p.normal)));
+    const wallAt = (AA, u) => { let t = 0.2; for (; t < 8; t += 0.01) { const q = add(c, mul(u, t)); if (lumenDist(q[0], q[1], q[2], AA, 'RV') > 0) break; } return t; };
+    const pts = [];
+    for (let a = 0; a < 360; a += 0.5) {
+      const t = a * Math.PI / 180, u = add(mul(p.dir, Math.cos(t)), mul(p.lat, Math.sin(t))), rs = wallAt(As, u), q = add(c, mul(u, rs));
+      pts.push({ q, dl: rs - wallAt(A, u), free: rs < 7.9 && lumenDist(q[0], q[1], q[2], A, 'LV_EPI') > 0.9, d: dot(sub(q, p.pos), p.dir) });
+    }
+    let best = 0;
+    for (let i = 0; i < pts.length; i++) {
+      let L = 0, mx = -9, mn = 9, j = i, ok = true;
+      while (L < 3 && j < i + pts.length - 1) {
+        const P = pts[j % pts.length], Q = pts[(j + 1) % pts.length];
+        if (!P.free) { ok = false; break; }
+        mx = Math.max(mx, P.dl); mn = Math.min(mn, P.dl); L += Math.hypot(...sub(Q.q, P.q)); j++;
+      }
+      if (ok && L >= 3 && pts[Math.floor((i + j) / 2) % pts.length].d < 8 && mx - mn > best) best = mx - mn;
+    }
+    check('RV inflow', 'RV apical endocardial relief, radial max-min over a 3 cm arc of the free wall in A4C (ED)', best, [0.3, 0.8], 'cm', 'b262fd2 0.07 cm');
   }
   {
     // diastole (peak E and diastasis): inside the open TV orifice ring (0.65 of the
@@ -3595,6 +3977,20 @@ SECTION = 'Pathology';
   check('Right heart', 'PH: RV FAC (A4C)', mPh.rvfac, [15, 35], '%', `normal ${mN.rvfac.toFixed(0)} %`);
   check('Right heart', 'DCM: TAPSE', mD.tapse / 10, [0.8, 1.7], 'cm');
   check('Right heart', 'severe TR: RVD1', mTr.rvd1 / 10, [4.2, 6.5], 'cm');
+  // (review 13: the pressure-loaded RV is dilated in the report - above the 4.7 cm
+  // upper reference limit after rounding to the millimetre. Holding the solved RV
+  // volume by pulling the free wall in at end-diastole made it 4.5 cm, a 'normal
+  // size' RV with a PASP of 89 mmHg)
+  check('Right heart', 'PH: RVD1 (report: RV dilated above 4.7 cm)', mPh.rvd1 / 10, [4.8, 6.0], 'cm', 'b262fd2 4.8 cm');
+  // (review 13 repair: the same for the dilated cardiomyopathy, whose solved RV
+  // holds 201 mL. The remodelled LV base had carried the inlet septum 1.25 cm into
+  // the RV under the tricuspid valve - RVD1 4.3 cm, 'RV dilatation' gone from the
+  // conclusion; the inlet septum now stays on the fibrous skeleton, anatomy.js lvGrow)
+  check('Right heart', 'DCM: RVD1 (report: RV dilated above 4.7 cm)', mD.rvd1 / 10, [4.8, 6.0], 'cm', 'b262fd2 4.8 cm');
+  check('Right heart', 'DCM: RV FAC (A4C)', mD.rvfac, [15, 30], '%', `solved RVEF ${hemoSummary(PATHS.dcm).RVEF.toFixed(0)} %, b262fd2 20 %`);
+  // (the dilated left ventricles whose right ventricle is not: a normal-size RV in the report)
+  check('Right heart', 'severe MR: RVD1 (report: RV of normal size)', MM('mr').rvd1 / 10, [2.6, 4.7], 'cm', 'b262fd2 3.3 cm');
+  check('Right heart', 'VSD: RVD1 (report: RV of normal size)', MM('vsd').rvd1 / 10, [2.6, 4.7], 'cm', 'b262fd2 3.6 cm');
   check('Right heart', 'severe MS: PASP (4 vTR^2 + RAP)', mMs.pasp, [50, 70], 'mmHg', `TR ${mMs.trVmax.toFixed(1)} m/s, RAP ${mMs.rap}`);
   // severe TR: early-peaking triangular CW envelope; PH: rounded mid-systolic
   const trPk = (key) => { let b = 0, bp = 0; for (let p = 0.02; p < 0.48; p += 0.002) { const e = trEnvelope(p, { ...PATHS[key], grade: 'severe' }); if (e > b) { b = e; bp = p; } } return (bp - 0.02) / 0.46 * 100; };
@@ -3626,6 +4022,161 @@ SECTION = 'Pathology';
   for (const key of ['tr', 'asd']) {
     const [ed, es] = ei(key);
     check('Right heart', `${key}: eccentricity index ED minus ES (diastolic flattening)`, ed - es, [0.08, 1], '', `ED ${ed.toFixed(2)}, ES ${es.toFixed(2)}`);
+  }
+
+  // ---- heart (review 13, WI4): pressure overload flattens the septum at end-diastole too ----
+  {
+    const g = 'PH septum (review 13)';
+    // (Ryan 1985: ED 1.26 +/- 0.11, ES 1.44 +/- 0.16; b262fd2 1.14 / 1.53)
+    check(g, 'PH: LV eccentricity index at ED, severe pressure overload (PSAX)', phEd, [1.2, 1.4], '', 'septal shift 0.48 of the LV radius at ED (it was 0.34)');
+    check(g, 'PH: LV eccentricity index at ES (PSAX)', phEs, [1.35, 1.7], '');
+    const [nEd, nEs] = ei('normal');
+    check(g, 'normal: LV eccentricity index (ED)', nEd, [0.93, 1.07], '', `ES ${nEs.toFixed(2)}`);
+    // Straight septal edge of the LV BLOOD pool (what the image shows): the pool's
+    // boundary seen from the RV side, sampled every 0.05 cm across the septum; the
+    // longest stretch that a least-squares line fits within 0.05 cm and that lies
+    // within ~27 deg of the perpendicular to the LV-centroid -> RV-centroid line.
+    const septEdge = (key, ph, tol = 0.05) => {
+      const G = geo(ph, key), path = PATHS[key], S = planeSample(TTE_VIEWS.PSAX, G, path, 0.1), pr = S.p;
+      const big = (pred) => components(S, pred).comps.reduce((m, c) => (c.length > m.length ? c : m), []);
+      const lv = big((l, k) => l === TISSUE.LV || (l === TISSUE.MYO && isPapAt(G, ptK(S, k)))), rv = big((l) => l === TISSUE.RV);
+      const cen = (cs) => { let x = 0, y = 0; for (const k of cs) { x += S.X(k % S.nx); y += S.D(Math.floor(k / S.nx)); } return [x / cs.length, y / cs.length]; };
+      const c = cen(lv), r = cen(rv);
+      let u = [r[0] - c[0], r[1] - c[1]]; const L = Math.hypot(u[0], u[1]); u = [u[0] / L, u[1] / L];
+      const v = [-u[1], u[0]];
+      const at = (x, d) => { const q = add(pr.pos, add(mul(pr.dir, d), mul(pr.lat, x))); return classify(q[0], q[1], q[2], G, path).tissue; };
+      const pts = [];
+      for (let t = -3.5; t <= 3.5; t += 0.05) {
+        let e = null;
+        for (let q = 3.5; q >= -1.5; q -= 0.01) if (at(c[0] + v[0] * t + u[0] * q, c[1] + v[1] * t + u[1] * q) === TISSUE.LV) { e = q; break; }
+        pts.push(e);
+      }
+      let best = 0;
+      for (let a = 0; a < pts.length; a++) {
+        if (pts[a] == null) continue;
+        for (let b = a + 4; b < pts.length; b++) {
+          if (pts[b] == null) break;
+          const n = b - a + 1; let sx = 0, sy = 0, sxx = 0, sxy = 0;
+          for (let k = a; k <= b; k++) { const x = (k - a) * 0.05; sx += x; sy += pts[k]; sxx += x * x; sxy += x * pts[k]; }
+          const m = (n * sxy - sx * sy) / (n * sxx - sx * sx), q0 = (sy - m * sx) / n;
+          if (Math.abs(m) > 0.5) continue;
+          let worst = 0;
+          for (let k = a; k <= b; k++) worst = Math.max(worst, Math.abs(pts[k] - (q0 + m * (k - a) * 0.05)));
+          if (worst <= tol && (b - a) * 0.05 > best) best = (b - a) * 0.05;
+        }
+      }
+      return best;
+    };
+    const eEs = septEdge('phtn', esOf('phtn')), eEd = septEdge('phtn', 0);
+    check(g, 'PH PSAX ES: length of the straight septal edge of the LV blood pool', eEs, [1.5, 4], 'cm', `normal ES ${septEdge('normal', esOf('normal')).toFixed(2)} cm; b262fd2 1.30 cm`);
+    check(g, 'PH PSAX ED: length of the straight septal edge of the LV blood pool', eEd, [1.5, 4], 'cm', `normal ED ${septEdge('normal', 0).toFixed(2)} cm`);
+    // the D-shaped LV and the RV beside it keep their volumes (voxel counts on b262fd2: 84.5 and 182.4 mL)
+    const vPh = volume(geo(0, 'phtn'), 'LV', LVBOX);
+    check(g, 'PH: drawn LV EDV against its value before the septal change (84.5 mL)', (vPh / 84.5 - 1) * 100, [-5, 5], '%', `voxel ${vPh.toFixed(1)} mL, circulation ${hemoSummary(PATHS.phtn).EDV.toFixed(1)} mL`);
+  }
+
+  // ---- heart (review 13, WI3): the LV base remodels with the cavity and thickens ----
+  {
+    const g = 'LV base (review 13)';
+    // the report's caliper: 1.3 cm below the annulus, perpendicular to the long axis
+    // (b262fd2: DCM 51.8 / 45.2, MR 51.1 / 34.0, VSD 50.2 / 35.6, tamponade 46.7 / 32.8 mm)
+    const P3 = { normal: PATHS.normal, DCM: PATHS.dcm, MR: PATHS.mr, VSD: PATHS.vsd, tamponade: { effusion: true, tamponade: true } };
+    const RNG = { normal: [[46, 52], [30, 36]], DCM: [[62, 72], [52, 64]], MR: [[56, 64], [36, 44]], VSD: [[53, 60], null], tamponade: [[37, 44], null] };
+    const teich = (d) => 7 * d ** 3 / (2.4 + d);
+    for (const [key, p] of Object.entries(P3)) {
+      const s = hemoSummary(p), G0 = geometryAt(0, p), G1 = geometryAt(s.tMinVol, p);
+      const ed = lvLine(G0, 1.3), es = lvLine(G1, 1.3);
+      check(g, `${key}: report-caliper LVIDd`, ed && ed.lvid * 10, RNG[key][0], 'mm', `LVIDs ${es ? (es.lvid * 10).toFixed(1) : '-'} mm, circulation EDV ${s.EDV.toFixed(0)} mL`);
+      if (RNG[key][1]) check(g, `${key}: report-caliper LVIDs`, es && es.lvid * 10, RNG[key][1], 'mm');
+      check(g, `${key}: Teichholz volume of the report LVIDd / circulation EDV`, ed && teich(ed.lvid) / s.EDV, [0.75, 1.25], '');
+      const vox = volume(G0, 'LV', [-5, 5, -11, 1.5, -5, 5]);
+      check(g, `${key}: drawn ED LV cavity volume (voxel count, papillary muscle as cavity) / circulation EDV`, vox / s.EDV, [0.92, 1.08], '', `voxel ${vox.toFixed(0)} mL`);
+    }
+    check(g, 'DCM: mitral annulus dilatation (ED annular radius / normal)', geo(0, 'dcm').A.lv.mvR / GED.A.lv.mvR, [1.05, 1.2], '');
+    // Basal wall thickening on cursors FIXED in space, perpendicular to the long axis:
+    // horizontal lines h cm below the ED mitral centre, along the horizontal projection
+    // of the PLAX line from the transducer to the mitral centre. IVS / PW = the
+    // myocardial runs either side of the longest LV run. (b262fd2: IVS 0 % at 2.4 and
+    // 20 % at 2.8 cm - the top of the septum was the fixed outflow-tract frustum.)
+    const thickAt = (h) => {
+      const pp = TTE_VIEWS.PLAX.probe(), Mc = GED.A.lv.M;
+      let d = [Mc[0] - pp.pos[0], 0, Mc[2] - pp.pos[2]]; const l = Math.hypot(d[0], d[2]); d = d.map((q) => q / l);
+      const one = (G) => {
+        const P = [Mc[0] - d[0] * 7, Mc[1] - h, Mc[2] - d[2] * 7], runs = []; let cur = null;
+        for (let q = 0; q < 12; q += 0.01) {
+          const t = classify(P[0] + d[0] * q, P[1], P[2] + d[2] * q, G, {}).tissue;
+          if (!cur || cur.t !== t) { cur = { t, a: q, b: q }; runs.push(cur); }
+          cur.b = q + 0.01;
+        }
+        let i = -1, best = 0; runs.forEach((q, k) => { if (q.t === TISSUE.LV && q.b - q.a > best) { best = q.b - q.a; i = k; } });
+        const myo = (k) => (runs[k] && runs[k].t === TISSUE.MYO ? runs[k].b - runs[k].a : null);
+        return { ivs: myo(i - 1), pw: myo(i + 1) };
+      };
+      const e = one(GED), q = one(GES), pc = (a, b) => (a && b ? (b / a - 1) * 100 : null);
+      return { ivs: pc(e.ivs, q.ivs), pw: pc(e.pw, q.pw), e, q };
+    };
+    const mm1 = (x) => (x ? (x * 10).toFixed(1) : '-');
+    for (const h of [2.4, 2.8]) {
+      const t = thickAt(h);
+      check(g, `normal: septal thickening on a fixed perpendicular cursor ${h} cm below the ED mitral centre`, t.ivs, [25, 50], '%', `${mm1(t.e.ivs)} -> ${mm1(t.q.ivs)} mm`);
+      // (2.4 cm: 30 % on b262fd2, where at ES the cursor lay in the mitral inflow
+      // funnel, whose lumen stood 0.2 cm proud of the contracted body; the funnel now
+      // keeps its lower radius over the lower 0.6 of its axis, anatomy.js MV_INFLOW_HOLD)
+      check(g, `normal: posterior-wall thickening on that cursor (${h} cm)`, t.pw, [35, 60], '%', `${mm1(t.e.pw)} -> ${mm1(t.q.pw)} mm`);
+    }
+  }
+
+  // ---- heart (review 13, WI5): PSAX-AV follows the root by pivoting, not by sliding under the lung ----
+  {
+    const g = 'Parasternal lung window (review 13)';
+    // The renderer's pleural depth on a beam (echo.js _marchArtifacts): the first depth
+    // beyond the 2 cm parasternal near field at which the beam is in lung and still in
+    // lung 0.4 cm deeper. Sliding the transducer 0.73 cm caudally with the root put the
+    // left sector edge of the PSAX-AV under the lung from 0.30 to 0.65 (pleura at
+    // ~1.9 cm, the RA behind it lost in the lung artefact).
+    const C12 = { ...PATHS, tamponade: { effusion: true, tamponade: true } }, GC = new Map();
+    const gAt = (key, i) => { const k = `${key}@${i}`; if (!GC.has(k)) GC.set(k, geometryAt(i * 0.05, C12[key])); return GC.get(k); };
+    const lungMin = (view, G, path) => {
+      const p = applyTrack(view.probe(), view, G.A), half = sectorHalfOf(view); let best = 4;
+      for (let i = 0; i <= 38; i++) {
+        const a = -half + 2 * half * i / 38, d = add(mul(p.dir, Math.cos(a)), mul(p.lat, Math.sin(a)));
+        const isL = (t) => { const q = add(p.pos, mul(d, t)); return classify(q[0], q[1], q[2], G, path).tissue === TISSUE.LUNG; };
+        for (let t = 2.05; t < best; t += 0.05) if (isL(t) && isL(t + 0.4)) { best = t; break; }
+      }
+      return best;
+    };
+    for (const vn of ['PSAX_AV', 'RVIT']) for (const key of Object.keys(C12)) {
+      let worst = 4, at = 0;
+      for (let i = 0; i < 20; i++) { const d = lungMin(ALL_V[vn], gAt(key, i), C12[key]); if (d < worst) { worst = d; at = i * 0.05; } }
+      // KNOWN-FAIL (RVIT, as on b262fd2): its window lies at the lung edge at every
+      // phase. No roll, tilt or coronary-sinus weight of the plane clears it, and the
+      // beam swing that does (60 deg) meets the tricuspid inflow at 23 deg (limit 15):
+      // it needs the parasternal lung window near the skin (the vessels group's isLung)
+      KNOWN = vn === 'RVIT' && worst <= 3;
+      check(g, `${vn} ${key}: first lung depth on any beam, minimum over 20 phases (4 = none within 4 cm)`, worst, [3.001, 4], 'cm',
+        worst < 4 ? `at ${at.toFixed(2)}` + (KNOWN ? '; the RV inflow window lies at the lung edge at every phase (neither pivoting nor a plane re-search clears it): pending vessels (parasternal lung window)' : '') : '');
+      KNOWN = false;
+    }
+    GC.clear();
+    // the image (stride-1 B-mode, normal): the RA stays an echo-free chamber beside the root
+    let rMax = 0, rAt = 0, hMax = 0, hAt = 0, hMid = 0, lMin = 4;
+    for (let i = 0; i < 20; i++) {
+      const ph = i * 0.05, R = renderBmode('PSAX_AV', ph, {}, 1, 1000);
+      const by = (K) => { const v = []; for (let q = 0; q < R.SW * R.SH; q++) if (R.mask[q] && R.kind[q] === K) v.push(R.grey[q]); return v; };
+      const ra = by(TISSUE.RA), la = by(TISSUE.LA), mean = (v) => v.reduce((a, b) => a + b, 0) / Math.max(1, v.length);
+      const ratio = mean(ra) / mean(la), hi = ra.filter((q) => q > 40).length / Math.max(1, ra.length) * 100;
+      if (ratio > rMax) { rMax = ratio; rAt = ph; }
+      if (hi > hMax) { hMax = hi; hAt = ph; }
+      if (ph > 0.29 && ph < 0.61) hMid = Math.max(hMid, hi);
+      for (let a = 0; a < R.NA; a++) if (R.lungD[a] < lMin) lMin = R.lungD[a];
+    }
+    check(g, 'PSAX_AV: RA mean grey / LA mean grey, maximum over 20 phases (stride-1 B-mode)', rMax, [0, 1.5], '', `at ${rAt.toFixed(2)}; b262fd2 2.32 at 0.45`);
+    check(g, 'PSAX_AV: RA pixels above grey 40 at 0.30-0.60 (where the lung artefact lay over the RA)', hMid, [0, 20], '%', 'b262fd2 38.6 %');
+    check(g, 'PSAX_AV: pleural depth the renderer finds on any beam, minimum over 20 phases (4 = none)', Math.min(4, lMin), [3.001, 4], 'cm', 'b262fd2 1.89 cm at 0.33-0.55');
+    // KNOWN-FAIL (20.4-21.6 % at 0.10-0.20 on b262fd2 too): early-systolic blood speckle, not lung
+    KNOWN = hMax > 20;
+    check(g, 'PSAX_AV: RA pixels above grey 40, maximum over 20 phases', hMax, [0, 20], '%', `at ${hAt.toFixed(2)}` + (KNOWN ? '; pending render: early-systolic blood speckle in both atria (0.10-0.20), not lung' : ''));
+    KNOWN = false;
   }
 }
 
@@ -3990,7 +4541,7 @@ SECTION = 'TEE';
   // sinuses (0.3-1.5 cm above the valve) against the narrowest at the STJ
   // (1.5-2.6 cm)
   {
-    const v = TEE_VIEWS.MEAVLAX; let p = v.probe(); if (v.track) p = { ...p, pos: add(p.pos, v.track(GED.A)) };
+    const v = TEE_VIEWS.MEAVLAX; let p = applyTrack(v.probe(), v, GED.A);
     const av = GED.A.valves.aortic.c, u = unit(sub(LM.U_AO, mul(p.normal, dot(LM.U_AO, p.normal)))), w = unit(cross(u, p.normal));
     const c0 = sub(av, mul(p.normal, dot(sub(av, p.pos), p.normal))), wid = [];
     for (let h = 0; h <= 3.0001; h += 0.05) {
@@ -4048,7 +4599,7 @@ SECTION = 'TEE';
   SECTION = 'Pathology';
   const AS = { aorticStenosis: true, lvh: true };
   {
-    const G = geometryAt(0.2, AS), v = TTE_VIEWS.PSAX_AV; let p = v.probe(); p = { ...p, pos: add(p.pos, v.track(G.A)) };
+    const G = geometryAt(0.2, AS), v = TTE_VIEWS.PSAX_AV; let p = applyTrack(v.probe(), v, G.A);
     const av = G.A.valves.aortic.c, cd = dot(sub(av, p.pos), p.dir), cl = dot(sub(av, p.pos), p.lat), st = 0.02, N = 80, NW = 2 * N + 1;
     const lab = new Int8Array(NW * NW).fill(-1), at = (i, j) => (j + N) * NW + (i + N);
     for (let j = -N; j <= N; j++) for (let i = -N; i <= N; i++) {
@@ -4164,8 +4715,8 @@ SECTION = 'TEE';
     // coronary ostia in the tracked end-diastolic PSAX-AV plane, as clock hours
     // round the root centre (12 = towards the probe, clockwise on the display)
     {
-      const G9 = geo(0.99), A9 = G9.A, v = TV3.PSAX_AV, pr = v.probe(A9), off = v.track ? v.track(A9) : [0, 0, 0];
-      const pos = pr.pos.map((x, i) => x + off[i]), d3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const G9 = geo(0.99), A9 = G9.A, v = TV3.PSAX_AV, pr = applyTrack(v.probe(A9), v, A9);
+      const pos = pr.pos, d3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
       const c = [0, 1, 2].map((i) => A9.ao.valve[i] + LM3.U_AO[i] * A9.ao.sinusH - pos[i]), cx = d3(c, pr.lat), cy = d3(c, pr.dir);
       const acc = { L: { n: 0, sa: 0, lum: 0 }, R: { n: 0, sa: 0, lum: 0 } };
       for (let r = 1.0; r <= 3.4; r += 0.04) for (let a = 0; a < 360; a++) {
@@ -4219,7 +4770,7 @@ SECTION = 'TEE';
     const pe = PATHS.eff, Ge = geo(0.99, 'eff'), Ae = Ge.A, h = 0.04, tsA = {};
     let line = 0, touch = 0;
     for (const [vn, v] of [['PLAX', TTE_VIEWS.PLAX], ['PSAX_AV', TTE_VIEWS.PSAX_AV], ['MEAVLAX', TEE_VIEWS.MEAVLAX], ['MEAVSAX', TEE_VIEWS.MEAVSAX]]) {
-      const pr = v.probe(Ae), off = v.track ? v.track(Ae) : [0, 0, 0], pos = pr.pos.map((x, i) => x + off[i]), half = Math.tan(sectorHalfOf(v));
+      const pr = applyTrack(v.probe(Ae), v, Ae), pos = pr.pos, half = Math.tan(sectorHalfOf(v));
       tsA[vn] = 0;
       for (let d = 0.3; d < v.depth; d += h) for (let x = -d * half; x <= d * half; x += h) {
         const q = [0, 1, 2].map((i) => pos[i] + pr.dir[i] * d + pr.lat[i] * x), ti = classify(q[0], q[1], q[2], Ge, pe).tissue;
@@ -5314,13 +5865,17 @@ SECTION = 'Pathology';
       for (let x = lo[0]; x <= hi[0]; x += h) for (let y = lo[1]; y <= hi[1]; y += h) for (let z = lo[2]; z <= hi[2]; z += h) if (lumenDist(x, y, z, A, 'RV') < 0) n++;
       return n * h * h * h;
     };
-    for (const key of ['normal', 'as', 'ms', 'asd', 'phtn', 'tr']) {
+    // (review 13 repair: the dilated-LV cases too - the remodelled LV base took RV
+    // volume under the tricuspid valve until its inlet septum was held, lvGrow)
+    for (const key of ['normal', 'as', 'ms', 'asd', 'phtn', 'tr', 'dcm', 'mr', 'vsd']) {
       const p = PATHS[key], sR = hemoSummary(p);
       let pe = 0, pm = 0, vMax = -1, vMin = 1e9;
       for (let i = 0; i < 240; i++) { const v = hemodynamics(i / 240, p).Vrv; if (v > vMax) { vMax = v; pe = i / 240; } if (v < vMin) { vMin = v; pm = i / 240; } }
       const ved = rvVox(geometryAt(pe, p)), ves = rvVox(geometryAt(pm, p)), ef = (1 - ves / ved) * 100;
       check(gV, `${key}: voxel RVEF minus solved RVEF`, ef - sR.RVEF, [-5, 5], 'pts', `voxel ${ef.toFixed(0)} %, solved ${sR.RVEF.toFixed(0)} %`);
       check(gV, `${key}: voxel RVEDV / solved RVEDV`, ved / sR.RVEDV, [0.85, 1.15], '', `voxel ${ved.toFixed(0)} mL, solved ${sR.RVEDV.toFixed(0)} mL`);
+      // (review 13, WI4: the PH septum flattened at end-diastole too)
+      if (key === 'phtn') check('PH septum (review 13)', 'PH: drawn RV EDV against its value before the septal change (182.4 mL)', (ved / 182.4 - 1) * 100, [-5, 5], '%', `voxel ${ved.toFixed(1)} mL`);
     }
     check(gV, 'severe MS: drawn RV FAC (A4C)', measureModel({ ...PATHS.ms, grade: 'severe' }).rvfac, [15, 35], '%', `solved RVEF ${hemoSummary(PATHS.ms).RVEF.toFixed(0)} %`);
 
@@ -5422,7 +5977,7 @@ SECTION = 'Pathology';
       const p = PATHS[key]; let phPk = 0, qPk = -1;
       for (let i = 0; i < 240; i++) { const q = hemodynamics(i / 240, p).Qpa; if (q > qPk) { qPk = q; phPk = i / 240; } }
       const G = geometryAt(phPk, p), V = TTE_VIEWS.PSAX_AV;
-      let pr = V.probe(); if (V.track) pr = { ...pr, pos: add(pr.pos, V.track(G.A)) };
+      let pr = applyTrack(V.probe(), V, G.A);
       const rel = sub(G.A.valves.pulmonic.c, pr.pos), al = dot(rel, pr.dir), la = dot(rel, pr.lat), h = 0.1;
       const blood = [TISSUE.RV, TISSUE.AORTA, TISSUE.LA, TISSUE.LV, TISSUE.RA];
       let nIn = 0, nAway = 0, nOut = 0;
@@ -5853,7 +6408,7 @@ SECTION = 'Pathology';
   const sec0 = SECTION; SECTION = 'Doppler';
   const g = 'M-mode, tissue Doppler, IVC sniff';
   const TP = { effusion: true, tamponade: true };
-  const probeOf = (vn, path) => { const vw = ALL_V[vn], p = vw.probe(); if (vw.track) { const o = vw.track(geometryAt(0.99, path).A); p.pos = add(p.pos, o); } return p; };
+  const probeOf = (vn, path) => { const vw = ALL_V[vn]; return applyTrack(vw.probe(), vw, geometryAt(0.99, path).A); };
   const mm = (vn, key, path) => { const ln = mmodeLine(vn, key, path, probeOf(vn, path)); return mmodeRead(mmodeSweep(ln, path, 120, 260, Math.max(0, ln.depth - 3.2), ln.depth + 3.2)); };
   // TAPSE: the lateral tricuspid annulus's excursion on the M-mode trace against
   // the model's (report) TAPSE

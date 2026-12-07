@@ -14,7 +14,7 @@ import { EchoView, colourDefault, dopplerColor, teeSiteChoices, MMODE_LINES, TDI
 import { setIvcBreath } from './anatomy.js';
 import { MeasureTool } from './measure.js';
 import { vadd, vsub, vscale, vdot, vcross, norm, vrot } from './mathutils.js';
-import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, makeProbe, teeManipulate, teeOmni, sectorHalfOf, nearestTeePreset } from './views.js';
+import { TTE_VIEWS, EXTRA_VIEWS, TEE_VIEWS, makeProbe, teeManipulate, teeOmni, sectorHalfOf, nearestTeePreset, applyTrack } from './views.js';
 import { Heartbeat, vcgToLeads, LEAD_NAMES, PH_AVO, PH_AVC, PH_MVO, PH_ATR } from './electrophysiology.js';
 import { RWMA_SCENARIOS, DCM_SEVERITIES } from './scenarios.js';
 import { PlaybackClock } from './playback-clock.js';
@@ -123,8 +123,7 @@ function effectiveProbe(A) {
   pos = pos.slice(); dir = dir.slice(); lat = lat.slice(); normal = normal.slice();
   // views that follow a moving landmark (PSAX-MV tracks the mitral annulus)
   const vw = TTE_VIEWS[state.viewName] || EXTRA_VIEWS[state.viewName] || TEE_VIEWS[state.viewName];
-  const trk = A && vw && vw.track;
-  if (trk) { const o = trk(A); pos = vadd(pos, o); target = vadd(target, o); }
+  if (A && vw && vw.track) ({ pos, dir, lat, normal, target } = applyTrack({ pos, dir, lat, normal, target }, vw, A));
   const tm = state.tee;
   if (TEE_VIEWS[state.viewName] && (tm.omni != null || tm.adv || tm.rot || tm.flex)) {
     ({ pos, dir, lat, normal, target } = teeManipulate({ pos, dir, lat, normal, target }, { omni: tm.omni, advance: tm.adv, rotate: tm.rot, flex: tm.flex }));

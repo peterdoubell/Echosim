@@ -755,6 +755,7 @@ export class Heart3D {
     // RV anterior papillary + moderator band → tricuspid leaflet ring
     if (A.rvPap) {
       grp.add(this._strut(A.rvPap.a, A.rvPap.b, A.rvPap.r, papMat));
+      if (A.rvPapP) grp.add(this._strut(A.rvPapP.a, A.rvPapP.b, A.rvPapP.r, papMat));
       if (A.mod) grp.add(this._strut(A.mod.a, A.mod.b, A.mod.r, papMat));
       const tv = VALVE_DEFS.tricuspid, tn = new V(tv.n[0], tv.n[1], tv.n[2]).normalize();
       const tB = ringBasis(tn), tRing = new V(tv.c[0], tv.c[1], tv.c[2]).addScaledVector(tn, -0.5);

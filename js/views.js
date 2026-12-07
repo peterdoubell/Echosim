@@ -27,6 +27,32 @@ export function probeFrom(target, dir, right, standoff) {
   const normal = vcross(d, lat);
   return { pos: vsub(target, vscale(d, standoff)), dir: d, lat, normal, target: target.slice() };
 }
+// Views that follow a moving landmark give its offset o = view.track(A) from where
+// it lies at end-diastole. By default the transducer slides with it (the apical
+// windows, the TEE tip in the oesophagus). With trackMode 'pivot' the transducer
+// stays on its window and the plane is turned about it, by the smallest rotation
+// that takes the landmark (probe.target) onto target + o: a parasternal view
+// follows the root by tilting, as a sonographer does, and does not slide its
+// near field under the lung (review 13, TTE-7).
+function pivotTo(probe, target) {
+  const a = norm(vsub(probe.target, probe.pos)), b = norm(vsub(target, probe.pos));
+  const ax = vcross(a, b), s = Math.hypot(ax[0], ax[1], ax[2]), c = vdot(a, b);
+  if (s < 1e-9) return { ...probe, target };
+  const k = vscale(ax, 1 / s);
+  const rot = (v) => vadd(vadd(vscale(v, c), vscale(vcross(k, v), s)), vscale(k, vdot(k, v) * (1 - c)));
+  return { ...probe, dir: rot(probe.dir), lat: rot(probe.lat), normal: rot(probe.normal), target };
+}
+export function applyTrack(probe, view, A) {
+  if (!view || !view.track || !A) return probe;
+  const o = view.track(A), target = probe.target && vadd(probe.target, o);
+  return view.trackMode === 'pivot' && target ? pivotTo(probe, target) : { ...probe, pos: vadd(probe.pos, o), target };
+}
+// the probe such a view has at another instant of the cycle (Aref), from its live one (at A)
+export function retrack(probe, view, A, Aref) {
+  if (!view || !view.track || !A || !Aref) return probe;
+  const d = vsub(view.track(Aref), view.track(A)), target = probe.target && vadd(probe.target, d);
+  return view.trackMode === 'pivot' && target ? pivotTo(probe, target) : { ...probe, pos: vadd(probe.pos, d), target };
+}
 // Parasternal windows look through ~2 cm of chest wall (skin, fat, pectoralis,
 // intercostal muscle) before the first cardiac structure. Rather than a fixed
 // standoff, back the probe off along the beam until the shallowest point of the
@@ -83,7 +109,7 @@ const A4C_TILT = LM.A4C_TILT;
 // to the crux runs behind the mid-cavity and through the posterior papillary
 // heads (a slit-like end-systolic cavity crossed by a muscle bar); this one cuts
 // the mid and apical LV through its long axis, as the A2C and A3C do.
-const A4C_APEX_FWD = 0.5;                        // cm, heart +z (anterior)
+const A4C_APEX_FWD = LM.A4C_APEX_FWD;            // cm, heart +z (anterior)
 const A4C_APEX_LAT = 1.2;                        // cm, toward screen-right
 function a4cProbe() {
   const CRUX = vadd(CRUX0, [0, 0, -A4C_TILT]);
@@ -275,7 +301,13 @@ const APICAL_TRACK = (A) => [0, A.lv.apexShift || 0, 0];
 // probe on. The probe also slides `lat` of the descent toward screen-right along
 // the chest wall, so the far field of the sector does not dip below the heart into
 // the liver as the plane moves apically. (Kept small: a larger slide puts the
-// window over the lung edge, a larger track shows the liver.)
+// window over the lung edge, a larger track shows the liver.) Review 13 repair
+// trial: at k 0.3 the plane lies 0.41 cm beyond the posteromedial head's tip
+// centre at end-systole (that head sits on the inferior wall, where the tilted
+// plane lies higher) and cuts its cap (ES / ED area 0.41); k 0.45 / 0.55 / 0.65
+// give 0.74 / 0.87 / 0.97, but 0.65 puts 5.1 % liver and stomach in the ES
+// sector (limit 2.5), shortens the PH straight septal edge to 1.35 cm (>= 1.5)
+// and takes the VSD jet out of the plane; kept at 0.3.
 function papTrack(probe, k, lat = 0) {
   let pr = null;
   return (A) => {
@@ -288,7 +320,7 @@ function papTrack(probe, k, lat = 0) {
 // A4C: as the root descends in systole the sonographer's small posterior tilt
 // keeps the plane off it (as at end-diastole), so the root-clearance shell of the
 // atria is never brought into the upper septum as a false crux 'mass'
-const A4C_ROOT_TRACK = 0.25;                         // cm of posterior tilt per cm of root descent
+const A4C_ROOT_TRACK = LM.A4C_ROOT_TRACK;            // cm of posterior tilt per cm of root descent
 let _a4cN = null;
 function a4cTrack(A) {
   if (!_a4cN) _a4cN = a4cProbe().normal;
@@ -301,7 +333,8 @@ export const TTE_VIEWS = {
   // (14.5 cm deep: the PA bifurcation and both branch origins and the LA body
   // behind the root; the sector's far-left corner, low on the patient's right,
   // stops short of the liver dome)
-  PSAX_AV: { probe: psaxAvProbe, depth: 14.5, track: (A) => [0, 0.8 * (A.lv.A[1] - A0.lv.A[1]), 0] },   // follows the root's descent
+  // follows the root's descent by tilting the plane about the transducer (trackMode 'pivot', applyTrack)
+  PSAX_AV: { probe: psaxAvProbe, depth: 14.5, track: (A) => [0, 0.8 * (A.lv.A[1] - A0.lv.A[1]), 0], trackMode: 'pivot' },
   A4C: { probe: a4cProbe, depth: 17, track: a4cTrack },
   // (15 cm deep: the LA and its roof; the PA bifurcation and the right PA lie
   // just beyond the LA roof in this plane and run along the beam to 17 cm)
@@ -326,6 +359,18 @@ export const TTE_VIEWS = {
 // great artery in the far field (rolled 35 / tilted 15 it cuts ~9 cm2 of the
 // aortic root). The IVC, near vertical, crosses this tilted long-axis plane at
 // ~40 deg (as it crosses the PLAX): its mouth is cut, not a length of tube.
+// (Review 13, TTE-4: the round echo that floated in the RV on this plane was the
+// moderator band cut across its middle. A re-search over rolls 10-38, tilts 2-22
+// and CS weights 0.4-0.8 (144 planes) found no plane that spares the septum and
+// misses the band: the band section vanishes only where the plane passes on the
+// septal side of the band's septal end, and then 6-15 % of the sector is septum
+// and LV. The plane is therefore unchanged and the anatomy carries the fix: the
+// anterior papillary muscle runs through the band where this plane crosses it
+// (anatomy.js APM_BAND, 0.57-0.79 cm from the septal end over the cycle) and on
+// to the anterior wall, so the plane cuts the muscle along its length with its
+// chordae. The window also lies at the lung edge - first lung at 2.05 cm in five
+// cases: no roll, tilt or CS weight clears it, and the 60 deg swing that does
+// meets the tricuspid inflow at 23 deg; that is the parasternal lung window's.)
 // Within it the beam runs posteriorly from the chest wall, swung RVIT_SWING
 // toward the inflow axis (the probe angled inferomedially toward the right hip),
 // so the beam crosses the valve from the RV into the RA, meeting the tricuspid
@@ -558,9 +603,31 @@ export function teePathPoint(s) {
 // four-chamber sector (~35 deg left of the beam), the 2C plane at +90 deg holds
 // the appendage beside the anterior mitral annulus, and the ME LAX holds the
 // LVOT, cusps and root ~29 deg right of the beam.
-const ME_S = 1.0, ME_AIM = 0.65, ME_POST = 0.4;
+// ME_TURN: the shaft turned toward the patient's right (deg, about the
+// oesophageal path tangent, as teeManipulate's rotate) from that aim, shared by
+// the ME four-chamber, commissural, two-chamber and long-axis views, so their
+// 'same transducer and beam' relations hold. It stays 0 (review 13, TEE-6): the
+// four-chamber RA is cut by the left sector edge (RA / LA 0.44 ED, 0.56 ES), and
+// a turn would bring it in, but 10 / 15 / 18 / 20 deg were audited and each
+// breaks rows that hold today: the ME4C LV long axis leaves the beam (> 12 deg),
+// the apex leaves the ME4C + 60 / 90 / 130 deg planes (2.6-3.2 cm), the
+// commissural plane takes 17 cm2 of RV, the two-chamber plane loses the appendage
+// (0-0.7 cm2) and gains RV, the long-axis plane loses root lumen, and the
+// omniplane readout of the four-chamber preset goes negative. Review 13 repair
+// trial (the ME2C, MECOMM and MELAX presets free to be re-derived): 8 / 10 / 12 deg
+// give RA / LA 0.59 / 0.62 / 0.65 at ED and 0.71 / 0.73 / 0.75 at ES, but the beam
+// then misses the LV apex, which stands 1.26-1.66-2.04 / 1.60-2.05-2.49 /
+// 1.39-1.72-2.06 cm off the ME4C + 60 / 90 / 130 deg planes (0.35 / 0.18 / 0.11
+// unturned; row range 0-1): no preset constant can bring it back without undoing
+// the turn, so the turn is not adopted. Other stations
+// (height, aim) on the path do not reach RA / LA 0.7 either. The RA needs the
+// oesophagus-to-RA geometry re-solved (audit rows 'ME4C: RA area / LA area',
+// KNOWN-FAIL).
+const ME_S = 1.0, ME_AIM = 0.65, ME_POST = 0.4, ME_TURN = 0;
 function meBaseProbe() {
-  const pos = teePathPoint(ME_S), tgt = vadd(vadd(M, vscale(vsub(APEX, M), ME_AIM)), [0, 0, -ME_POST]);
+  const pos = teePathPoint(ME_S), tgt0 = vadd(vadd(M, vscale(vsub(APEX, M), ME_AIM)), [0, 0, -ME_POST]);
+  const tan = teePathTangent(teePathParam(pos)), turn = ROT_SIGN * ME_TURN * Math.PI / 180;
+  const tgt = vadd(pos, vrot(vsub(tgt0, pos), tan, turn));
   const dir = norm(vsub(tgt, pos));
   const { lft } = teeFrame(dir);                     // 0 deg: the patient's left on the screen-right
   return teeClear(probeFrom(tgt, dir, lft, Math.hypot(...vsub(tgt, pos))));
