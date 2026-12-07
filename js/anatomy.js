@@ -1637,10 +1637,17 @@ function buildCoronaries(L, ao, T, tvN, A = null) {
   // chambers' walls, the appendages, veins and CS) until its centre is no deeper
   // than `clr` under that surface. Groove vessels ride in their groove fat
   // (clr -0.02); the free-wall branches lie just under the visceral layer.
-  const COR_STEP = 0.05, COR_ITER = 30, H = 0.02, COR_MAXSEG = 0.35;
+  const COR_STEP = 0.25, COR_ITER = 12, H = 0.02, COR_MAXSEG = 0.5, COR_ROUNDS = 2;
   // (the aortic root and the pulmonary trunk are in the field too: without them a
   // point pushed out of the infundibular wall went into the root's lumen)
-  const field = (x, y, z) => Math.min(myoDist(x, y, z, A), dAOroot(x, y, z, A) - A.ao.wall, dPAlumen(x, y, z, A) - A.pa.wall);
+  const av = A.ao.valve, pv = A.pa.pv;
+  const field = (x, y, z) => {
+    let f = myoDist(x, y, z, A);
+    // (bounded: both are costly and matter only near the root and the trunk)
+    if ((x - av[0]) ** 2 + (y - av[1]) ** 2 + (z - av[2]) ** 2 < 9) f = Math.min(f, dAOroot(x, y, z, A) - A.ao.wall);
+    if ((x - pv[0]) ** 2 + (y - pv[1]) ** 2 + (z - pv[2]) ** 2 < 9) f = Math.min(f, dPAlumen(x, y, z, A) - A.pa.wall);
+    return f;
+  };
   const lift = (q, clr, bias, hi = Infinity) => {
     for (let it = 0; it < COR_ITER; it++) {
       const m0 = field(q[0], q[1], q[2]);
@@ -1673,7 +1680,7 @@ function buildCoronaries(L, ao, T, tvN, A = null) {
         return out;
       };
       const k0 = o.fixed ?? 0, clr = o.clr ?? COR_CLR_GROOVE;
-      for (let round = 0; round < 3; round++) {
+      for (let round = 0; round < COR_ROUNDS; round++) {
         pts = split(pts);
         const near = (p) => o.keep && Math.hypot(p[0] - o.keep[0], p[1] - o.keep[1], p[2] - o.keep[2]) < o.keepR;
         for (let i = k0; i < pts.length; i++) if (!near(pts[i])) pts[i] = lift(pts[i], clr, o.bias, o.hi);
@@ -2984,7 +2991,8 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
   const m = myoParts(x, y, z, A);
   // epicardial coronary arteries: arterial lumen, bright wall, a sheath of fat
   let dsh = 1e9;                                           // to the surface of a coronary's fat sheath
-  if (m.all < 1.5 && m.all > -1.2) {
+  // (deeper than -0.35 only round the root, where the proximal RCA's corridor is)
+  if (m.all < 1.5 && (m.all > -0.35 || (m.all > -1.2 && (x - A.ao.valve[0]) ** 2 + (y - A.ao.valve[1]) ** 2 + (z - A.ao.valve[2]) ** 2 < 9))) {
     const cd = dCorSheath(x, y, z, A, COR_SHEATH + 0.3), dc = cd.dc;
     // (the proximal RCA's corridor, COR_PROX, runs through the infundibular wall
     // field where it abuts the right sinus: there lumen, wall and fat win)
