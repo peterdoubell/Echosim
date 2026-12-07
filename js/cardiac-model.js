@@ -158,7 +158,9 @@ const LEAFLETS = {
   // cusp centres at 90 (right-coronary, anterior), 210 (non-coronary) and 330 deg
   // (left-coronary), so each cusp sits in its own sinus of Valsalva and the
   // commissures (30 / 150 / 270 deg) fall between the sinuses
-  aortic:    { flow: _aoFlow, cd: 0.95, thick: 0.05, ap: null, asym: 1,
+  // (review 13, MOT-9: cd 0.95 -> 1.3, long enough for the root's systolic
+  // travel, so the aortic M-mode line cuts both cusps through ejection)
+  aortic:    { flow: _aoFlow, cd: 1.3, thick: 0.05, ap: null, asym: 1,
                cusps: 3, u: LM.E_SCR, w: LM.E_ANT, commOff: Math.PI / 6 },
   pulmonic:  { flow: _puFlow, cd: 0.9,  thick: 0.065, ap: null, asym: 1,
                cusps: 3, u: _puB.u, w: _puB.w, commOff: 0.0 },

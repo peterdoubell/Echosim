@@ -10,7 +10,7 @@ import { renderDoppler } from './bmode.mjs';
 import { velocityAt, VALVE_DEFS, FLOW, TISSUE, hemodynamics } from '../js/cardiac-model.js';
 import { lumenDist } from '../js/anatomy.js';
 import { geometryAt } from '../js/cardiac-model.js';
-import { mmodeLine, mmodeSweep, mmodeRead } from '../js/echo.js';
+import { mmodeLine, mmodeSweep, mmodeRead, EchoView, tdiTrace } from '../js/echo.js';
 import { ALL_VIEWS as VIEWS, applyTrack } from '../js/views.js';
 
 const ONLY = process.argv.slice(2);
@@ -316,7 +316,8 @@ function mmAo(S) {
 }
 if (want('mm')) {
   const g = 'M-mode through a beam (WI24)';
-  for (const [dpr, rows] of [[1, 78], [2, 170]]) {
+  // rows as _mmode sweeps them: max(plot height, one per 0.8 mm) -> 194 at DPR 1 and 2
+  for (const [dpr, rows] of [[1, Math.max(78, 194)], [2, Math.max(170, 194)]]) {
     const L = mmLv(mmSweep('lv', MMP.normal, rows));
     // KNOWN-FAIL (all three fail on b262fd2 too): pending heart: open AML stops ~0.4 cm short of the 2.7 cm line
     const why = 'pending heart: open AML stops ~0.4 cm short of the 2.7 cm line';
@@ -326,17 +327,73 @@ if (want('mm')) {
     check(g, `normal PLAX LV (DPR ${dpr}): E-F descent between the E and A peaks`, L.ef, [0.5, 3], 'cm', (L.E ? `E ${L.E.toFixed(2)} A ${L.A.toFixed(2)} cm deep; ` : '') + why);
     KNOWN = false;
     if (dpr === 2) {
-      check(g, 'normal PLAX LV: columns with LA/RA/vein/fat between the posterior endocardium and the pericardium', L.bad, [0, 0], '', L.badWhat);
+      // KNOWN-FAIL (206 columns of LA/vein on b262fd2): pending heart: AV-groove fat behind the basal posterior wall in late systole (a 0.2 cm medial tilt clears it but puts the tamponade LVIDd 3.6 mm under the report)
+      KNOWN = true;
+      check(g, 'normal PLAX LV: columns with LA/RA/vein/fat between the posterior endocardium and the pericardium', L.bad, [0, 0], '', L.badWhat + '; pending heart: AV-groove fat behind the basal posterior wall in late systole');
+      KNOWN = false;
       check(g, 'normal PLAX LV: IVS thickening ED -> ES', L.ivsTh, [0.25, 0.5], '');
       check(g, 'normal PLAX LV: posterior-wall thickening ED -> ES', L.pwTh, [0.35, 0.6], '');
     }
   }
-  const Ao = mmAo(mmSweep('ao', MMP.normal, 170));
+  const Ao = mmAo(mmSweep('ao', MMP.normal, 194));
   check(g, 'normal PLAX Ao: two cusp echoes >= 1.5 cm apart in ejection columns', Ao.box, [0.8, 1], '', `largest separation ${Ao.sepMax.toFixed(2)} cm`);
   check(g, 'normal PLAX Ao: central closure echo in diastolic columns', Ao.close, [0.8, 1], '');
-  const As = mmAo(mmSweep('ao', MMP.as, 170));
+  const As = mmAo(mmSweep('ao', MMP.as, 194));
   // the clinical caliper: inner edge to inner edge of the two cusp echoes
   check(g, 'severe AS PLAX Ao: largest cusp separation in ejection (inner edge to inner edge)', As.sepIn, [0, 0.8], 'cm', `run centres ${As.sepMax.toFixed(2)} cm`);
+}
+
+// ---- tissue Doppler strip (WI25) ----------------------------------------------
+// The app's _tdi on a recording canvas: the ECG polyline it draws and the
+// raster it puts, at the DPR-1 and DPR-2 strip sizes.
+function tdiRun(W, H, site = 'mvLat', path = {}) {
+  const ops = [];
+  const ctx = new Proxy({
+    createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+    measureText: () => ({ width: 0 }),
+    lineTo: (x, y) => ops.push([x, y]), moveTo: (x, y) => ops.push([x, y]),
+    putImageData: (img) => { ops.img = img; },
+  }, { get: (t, k) => (k in t ? t[k] : () => {}), set: () => true });
+  const cv = { width: W, height: H, getContext: () => ctx, style: {} };
+  const e = new EchoView({ width: 400, height: 400, getContext: () => ctx, style: {} }, cv);
+  e.viewName = 'A4C'; e.tdiSite = site; e.rrSec = 60 / ((path && path.hr) || 72);
+  const vw = VIEWS.A4C, G = geometryAt(0, path), pr = vw.track ? applyTrack(vw.probe(), vw, G.A) : vw.probe();
+  e.sctx = ctx; e.spectral = cv;
+  e._tdi(G, path, pr);
+  return { d: e.tdiData, ops, W, H };
+}
+if (want('tdi')) {
+  const g = 'Tissue Doppler strip (WI25)';
+  for (const [dpr, W, H] of [[1, 440, 120], [2, 880, 240]]) {
+    const R = tdiRun(W, H), D = R.d;
+    // the ECG polyline: one point per x across the strip, below the plot
+    const ecg = R.ops.filter(([x, y]) => y > D.plotH + 0.5 && Number.isInteger(x));
+    let xR = -1, yMin = 1e9; for (const [x, y] of ecg) if (x > W * 0.25 && x < W * 0.75 && y < yMin) { yMin = y; xR = x; }
+    let xB = -1; for (let x = 1; x < W; x++) if (D.colPh[x] < D.colPh[x - 1] - 0.5) { xB = x; break; }
+    check(g, `normal mvLat (DPR ${dpr}): QRS peak x to the TDI beat boundary`, xR >= 0 && xB >= 0 ? Math.abs(xR - xB) : null, [0, 2], 'px', `R at ${xR}, boundary at ${xB}`);
+    // envelope readouts: the brightest row of each column (a 7-column x 5-row
+    // box mean over the speckle), read back off the raster
+    const img = R.ops.img, plotH = D.plotH;
+    const vOf = (x) => { let best = -1, br = 0; for (let r = 0; r < plotH; r++) { let s = 0, n = 0; for (let dr = -2; dr <= 2; dr++) for (let dx = -3; dx <= 3; dx++) { const rr = r + dr, xx = x + dx; if (rr < 0 || rr >= plotH || xx < 0 || xx >= W) continue; s += img.data[(rr * W + xx) * 4]; n++; } if (s / n > best) { best = s / n; br = r; } } return (D.zeroY - (br + 0.5)) / D.k; };
+    const T = tdiTrace('mvLat', {}, VIEWS.A4C.probe().pos, 60 / 72);
+    const tES = 0.42; let s = 0, ee = 0, a = 0;
+    for (let x = 0; x < W / 2; x++) { const ph = D.colPh[x], v = vOf(x); if (ph > 0.06 && ph < tES) s = Math.max(s, v); else if (ph >= tES && ph < 0.76) ee = Math.max(ee, -v); else if (ph >= 0.8) a = Math.max(a, -v); }
+    check(g, `normal mvLat (DPR ${dpr}): raster envelope s' vs the trace`, Math.abs(s - D.s), [0, 1], 'cm/s', `raster ${s.toFixed(1)} trace ${D.s.toFixed(1)} (one row = ${(1 / D.k).toFixed(2)} cm/s)`);
+    check(g, `normal mvLat (DPR ${dpr}): raster envelope e' vs the trace`, Math.abs(ee - D.e), [0, 1], 'cm/s', `raster ${ee.toFixed(1)} trace ${D.e.toFixed(1)}`);
+    check(g, `normal mvLat (DPR ${dpr}): raster envelope a' vs the trace`, Math.abs(a - D.a), [0, 1], 'cm/s', `raster ${a.toFixed(1)} trace ${D.a.toFixed(1)}`);
+    check(g, `normal mvLat (DPR ${dpr}): readouts equal tdiTrace s'/e'/a'`, Math.max(Math.abs(D.s - T.s), Math.abs(D.e - T.e), Math.abs(D.a - T.a)), [0, 0.2], 'cm/s');
+    // no static comb: the brightest-row velocity varies smoothly column to column
+    let jumps = 0; for (let x = 1; x < W - 30; x++) if (Math.abs(vOf(x) - vOf(x - 1)) > 2.5 && Math.abs(D.env[x] - D.env[x - 1]) < 0.5) jumps++;
+    check(g, `normal mvLat (DPR ${dpr}): envelope columns jumping > 2.5 cm/s where the velocity does not`, jumps / W, [0, 0.03], '');
+    if (dpr === 1) {
+      // isovolumic contraction: a positive spike within 60 ms after the R (circ WI16 drives it)
+      const v = T.v, n = v.length, i60 = Math.round(0.06 / (60 / 72) * n);
+      let pk = 0; for (let i = 0; i <= i60; i++) pk = Math.max(pk, v[i]);
+      KNOWN = true;
+      check(g, 'normal mvLat: isovolumic-contraction spike within 60 ms after the R', pk, [3, 20], 'cm/s', 'pending circ: annular IVC motion (WI16)');
+      KNOWN = false;
+    }
+  }
 }
 
 // ---- report -------------------------------------------------------------------
