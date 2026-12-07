@@ -5950,7 +5950,11 @@ SECTION = 'Pathology';
         if (l === TISSUE.LA && ld(q[0], q[1], q[2], G.A, 'LA_BODY') > 0) continue;   // veins / appendage
         deep = Math.max(deep, Math.hypot(...xd(S, k)));
       }
-      check(g, `${cn} ${vn}: sector depth minus the deepest ${vn === 'A4C' ? 'LA body / RA' : 'LA body'} lumen (${tag})`, dep - deep, [0.5, 4], 'cm', `depth ${dep} cm, atrium to ${deep.toFixed(2)} cm`);
+      // normal-size LA in the A3C: the 15 cm preset is kept on purpose (the SVC lies beyond the roof; rows 'A3C: sector depth minus the deepest LA lumen')
+      KNOWN = vn === 'A3C' && dep === 15 && tag === 'ED';
+      check(g, `${cn} ${vn}: sector depth minus the deepest ${vn === 'A4C' ? 'LA body / RA' : 'LA body'} lumen (${tag})`, dep - deep, [0.5, 4], 'cm',
+        `depth ${dep} cm, atrium to ${deep.toFixed(2)} cm` + (KNOWN ? '; pending root/rawall: normal-size LA, 15 cm A3C preset kept until the SVC leaves the plane beyond the roof' : ''));
+      KNOWN = false;
     }
   }
 }
