@@ -248,6 +248,90 @@ if (want('nearfield')) {
 }
 
 // ============================================================================
+// 4. Render cost and the Auto sampler (WI28, PHY-8)
+// ============================================================================
+// (a) The Auto controller, on synthetic costs: a frame costs F (the stages that do
+// not scale with sampling) + S / stride^2 (sampling), +-15 % noise, 3000 frames
+// from stride 1. It must settle at the finest stride whose cost fits 85 % of the
+// 33 ms budget (stride 3 when none does) and not change stride after frame 1500.
+// (b) Wall time of A4C with colour on, stable path (the app's), median of 10
+// frames, in REVIEW-MACHINE ms: each frame's time is scaled by a fixed CPU
+// workload timed just before it (benchMs: the renderer's mix of typed-array
+// loops, hashing, exp/sqrt; BENCH_REF ms on the review core, calibrated against
+// b262fd2's 158-164 ms at stride 3), so the rows do not depend on how loaded the
+// machine is. On b262fd2: stride 3 ~160 ms, stride 2 ~222 ms, the stride-
+// independent stages ~85 ms.
+export function benchMs() {
+  const N = 1 << 18, a = new Float32Array(N), b = new Float32Array(N);
+  const t0 = performance.now();
+  let h = 0x9e3779b9 | 0, acc = 0;
+  for (let r = 0; r < 12; r++) {
+    for (let i = 0; i < N; i++) {
+      h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) + i | 0;
+      const u = (h >>> 8) * (1 / 16777216);
+      a[i] = Math.exp(-u * 3) + Math.sqrt(u + b[i]);
+    }
+    for (let i = 1; i < N - 1; i++) b[i] = 0.25 * (a[i - 1] + 2 * a[i] + a[i + 1]);
+    acc += b[r * 997];
+  }
+  return performance.now() - t0 + (acc === 1.2345 ? 1e-9 : 0);
+}
+const BENCH_REF = 42;
+if (want('timing')) {
+  const g = 'Render cost and the Auto sampler (WI28)';
+  const { EchoView } = await import('../js/echo.js');
+  const auto = EchoView.prototype._autoStride;
+  const BUDGET = 33;
+  let wrong = 0, late = 0, total = 0;
+  const cases = [[20, 200], [10, 60], [5, 20], [15, 50], [12, 100], [3, 120], [25, 40], [8, 160], [30, 10], [6, 80]];
+  for (const [F, S] of cases) {
+    const o = { _stride: 1 }; let h = 12345, prev = 1;
+    for (let f = 0; f < 3000; f++) {
+      h = Math.imul(h ^ (h >>> 13), 0x5bd1e995) + 7 | 0;
+      const nz = 1 + 0.3 * ((h >>> 8) / 16777216 - 0.5);
+      const st = o._stride, samp = S / (st * st) * nz;
+      auto.call(o, F * nz + samp, samp);
+      if (o._stride !== prev) { total++; if (f >= 1500) late++; prev = o._stride; }
+    }
+    let want_ = 3; for (const st of [2, 1]) if (F + S / (st * st) <= 0.85 * BUDGET) want_ = st;
+    if (o._stride !== want_) wrong++;
+  }
+  check(g, `Auto, ${cases.length} synthetic cost splits: cases not settled at the projected stride`, wrong, [0, 0], '', `${total} stride changes in all`);
+  check(g, `Auto: stride changes after frame 1500 (oscillation)`, late, [0, 0]);
+  const noop = () => {};
+  const ctx = () => new Proxy({ createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+    measureText: () => ({ width: 0 }), getImageData: (x, y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+    createLinearGradient: () => ({ addColorStop: noop }) }, { get: (t, k) => (k in t ? t[k] : noop), set: () => true });
+  const canvas = (w, h) => ({ width: w, height: h, getContext: () => ctx(), style: {} });
+  const vw = TTE_VIEWS.A4C, path = stablePath({});
+  const res = {};
+  for (const st of [3, 2]) {
+    const e = new EchoView(canvas(800, 800), canvas(440, 120));
+    e._pinStride = st; e._stride = st; e.viewName = 'A4C'; e.colorOn = true; e.showLabels = false;
+    e.dopplerSite = null; e.dopplerMode = 'auto'; e.nyquist = 0.62; e.cboxSize = 0.45;
+    e.freqMHz = 2.7; e.elevFocus = 8.0; e.elevMin = 0.09; e.elevDiv = 0.025; e.nearFieldCm = 1.4;
+    e.depthCm = vw.depth || 16; e.sectorHalf = sectorHalfOf(vw);
+    const tot = [], fixed = [];
+    for (let k = 0; k < 12; k++) {
+      const sc = BENCH_REF / benchMs();
+      const G = geometryAt((k * 0.07) % 1, path), base = vw.probe();
+      const o = vw.track ? vw.track(G.A) : [0, 0, 0];
+      e.render(G, path, { ...base, pos: base.pos.map((v, i) => v + o[i]), target: base.target && base.target.map((v, i) => v + o[i]) }, 0);
+      if (k < 2) continue;                   // (warm-up: JIT, the fan geometry and spectral caches)
+      const m = e.metrics.stageMs;
+      tot.push(m.total * sc); fixed.push((m.total - m.sample) * sc);
+    }
+    res[st] = { tot: medOf(tot), fixed: medOf(fixed) };
+  }
+  KNOWN = true;
+  check(g, 'A4C colour, stride 3: frame time (review-machine ms)', res[3].tot, [0, 75], 'ms',
+    'KNOWN-FAIL: sampling (classify-bound) alone is ~50 ms at stride 3; a Worker/WebGL path is deferred (PHY-8)');
+  KNOWN = false;
+  check(g, 'A4C colour, stride 2: frame time (review-machine ms)', res[2].tot, [0, 120], 'ms');
+  check(g, 'A4C colour, stride 3: stride-independent stages (total - sampling)', res[3].fixed, [0, 35], 'ms');
+}
+
+// ============================================================================
 // 5. The pleural line (WI31, PHY-7, TEE-10)
 // ============================================================================
 // The per-beam pleural depth (EchoView._lungDepth after _marchArtifacts) is cut
