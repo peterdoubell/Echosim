@@ -3050,15 +3050,19 @@ function lungWindowLen() {
 // a margin. Behind the slab the lungs wrap the sides of the vertebral bodies:
 // the paravertebral gutters. Value > 0 inside (cm).
 const MED_KO = { r: -3.1, l: 2.5, front: -1.0, back: -7.3, rc: 1.0, k: 0.8 };
-const SPINE_LUNG = { l0: -1.0, a: -8.3, r: 1.6 + 0.3 };
+const SPINE_LUNG = { l0: -1.0, a: -8.3, r: 1.6 + 0.14 + 0.3 };
+// (the vertebral column: bodies of radius up to 1.74 cm, and a margin)
+function spineKeepOut(lb, ab, sb) {
+  // (the column tapers back with the chest wall above s 4, as thorax3d spineDist)
+  const k = sb > 4 ? Math.sqrt(Math.max(0.02, 1 - ((sb - 4) / 12) ** 2)) : 1;
+  const va = -1.5 - 8 * (0.55 + 0.45 * k) + 1.2;
+  return SPINE_LUNG.r - Math.hypot(lb - SPINE_LUNG.l0, ab - va);
+}
 function medKeepOut(lb, ab, sb) {
   const hw = 0.5 * (MED_KO.l - MED_KO.r), ha = 0.5 * (MED_KO.front - MED_KO.back);
   const qx = Math.abs(lb - 0.5 * (MED_KO.l + MED_KO.r)) - (hw - MED_KO.rc), qy = Math.abs(ab - 0.5 * (MED_KO.front + MED_KO.back)) - (ha - MED_KO.rc);
   const slab = MED_KO.rc - (Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0));
-  // (the column tapers back with the chest wall above s 4, as thorax3d spineDist)
-  const k = sb > 4 ? Math.sqrt(Math.max(0.02, 1 - ((sb - 4) / 12) ** 2)) : 1;
-  const va = -1.5 - 8 * (0.55 + 0.45 * k) + 1.2;
-  return Math.max(slab, SPINE_LUNG.r - Math.hypot(lb - SPINE_LUNG.l0, ab - va));
+  return Math.max(slab, spineKeepOut(lb, ab, sb));
 }
 // Lobulation of the visceral pleura where it borders the acoustic windows and the
 // posterior mediastinum: a smooth field (cm; body left / anterior / superior
@@ -3186,7 +3190,8 @@ function isLung(x, y, z) {
     // (and nowhere nearer the aortic wall than AORTA_PLEURA: since the window cones
     // end behind the heart, the general boundary also reaches the aorta below the
     // level of the LA, and the mediastinal fat round it keeps the pleura off it)
-    return smax(smin(s1, g, 2.5), -sdCapsule(x, y, z, DTA_P[0], DTA_P[1], DTA_P[2], DTA_BOT[0], DTA_BOT[1], DTA_BOT[2], DTA_R + AORTA_PLEURA), 0.3) < 0;
+    // (nor inside the vertebral column, which the shell behind the aorta reaches)
+    return smax(smin(s1, g, 2.5), Math.max(-sdCapsule(x, y, z, DTA_P[0], DTA_P[1], DTA_P[2], DTA_BOT[0], DTA_BOT[1], DTA_BOT[2], DTA_R + AORTA_PLEURA), spineKeepOut(lb, ab, sb)), 0.3) < 0;
   }
   return g < 0;
 }

@@ -1403,9 +1403,17 @@ function erodeSurvivors(S, k, r) {
     }
     // each visible pleural segment: its end beams (where the line stops inside the
     // sector) against the segment's median
+    // (review 13: a step of more than 1 cm in pleural depth between neighbouring
+    // beams ends a segment too. Since the lower lobes fill the chest behind the
+    // heart, a beam that passes the tip of a lung margin finds the posterior
+    // pleura beyond the displayed depth instead of nothing, so the margin's line
+    // no longer 'stops' by the first test alone: in the short axis at the mitral
+    // level it turns along the beam at 21 deg and leaves through the far arc.
+    // Every end the first test finds is still an end.)
+    const STEP = 1.0;
     for (let a = 0; a < NA; a++) {
-      if (L[a] > 1e8 || (a > 0 && L[a - 1] < 1e8)) continue;
-      let b = a; while (b + 1 < NA && L[b + 1] < 1e8) b++;
+      if (L[a] > 1e8 || (a > 0 && L[a - 1] < 1e8 && Math.abs(L[a] - L[a - 1]) <= STEP)) continue;
+      let b = a; while (b + 1 < NA && L[b + 1] < 1e8 && Math.abs(L[b + 1] - L[b]) <= STEP) b++;
       const seg = []; for (let k = a; k <= b; k++) if (pk[k] >= 0) seg.push(pk[k]);
       seg.sort((x, y) => x - y);
       const med = seg.length >= 8 ? seg[seg.length >> 1] : 0;
