@@ -1826,13 +1826,22 @@ function regurgJet(px, py, pz, O, axis, downstreamGate, upstreamInside, p, vInst
     if (!B) { const e1 = Math.abs(axis[1]) < 0.9 ? _cross(axis, [0, 1, 0]) : _cross(axis, [1, 0, 0]); B = [e1, _cross(axis, e1)]; _jetBasis.set(axis, B); }
     const e1 = B[0], e2 = B[1];
     const ph = 6.2832 * _jetPhase;
-    const m1 = 0.13 * along * Math.sin(1.9 * along - 2 * ph), m2 = 0.09 * along * Math.sin(1.3 * along + 3 * ph + 1.1);
+    // (a central jet with a solved orifice, `conv`, is steady through its
+    // near field: the meander builds up over the first ~1.5 cm)
+    const central = conv && !wall;
+    const mAmp = central ? along * smoothstep(0.6, 2.0, along) : along;
+    const m1 = 0.13 * mAmp * Math.sin(1.9 * along - 2 * ph), m2 = 0.09 * mAmp * Math.sin(1.3 * along + 3 * ph + 1.1);
     rx -= m1 * e1[0] + m2 * e2[0]; ry -= m1 * e1[1] + m2 * e2[1]; rz -= m1 * e1[2] + m2 * e2[2];
     const perp = Math.hypot(rx, ry, rz);
     // (a central jet with a solved orifice keeps its vena-contracta width over
-    // the first ~0.5 cm before the flame widens; the eccentric wall jet widens
-    // from the orifice on, as a held width left it out of the A4C plane there)
-    let w = ((vc || p.vc) + (conv && !wall ? Math.max(0, along - 0.5) : along) * p.spread) * (1 + 0.12 * Math.sin(3.3 * along - 4 * ph));
+    // the first ~0.3 cm, then expands quickly just past the vena contracta (by
+    // ~0.15 cm of radius over the next ~0.9 cm) before the slower flame
+    // widening takes over: a neck held at the VC width for longer left the
+    // functional (DCM) jet detached from its orifice in an A4C plane passing
+    // ~0.4 cm from it (review 13 repair). The eccentric wall jet widens from
+    // the orifice on, as a held width left it out of the A4C plane there)
+    let w = ((vc || p.vc) + (central ? Math.max(0, along - 0.3) : along) * p.spread +
+      (central ? 0.2 * smoothstep(0.3, 1.2, along) : 0)) * (1 + 0.12 * Math.sin(3.3 * along - 4 * ph));
     const tip = along / (lenFree + 0.6);
     if (tip > 0.6) w *= Math.sqrt(Math.max(0, 1 - ((tip - 0.6) / 0.4) * ((tip - 0.6) / 0.4)));   // rounded head
     const q = perp / Math.max(w, 1e-3);

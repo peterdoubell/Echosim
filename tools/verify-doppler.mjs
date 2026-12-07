@@ -126,6 +126,24 @@ if (want('mr')) {
     check(g, `DCM functional MR ${vw} (0.25): narrowest jet colour width within 0.5 cm of the orifice`, m.vc, [0.35, 0.6], 'cm', `at ${m.vcAt != null ? m.vcAt.toFixed(2) : "-"} cm; solved EROA ${m.eroa.toFixed(2)} cm2` + (KNOWN ? `; orifice ${Math.abs(m.off).toFixed(2)} cm off the A4C plane, wider than the 0.23 cm VC radius (judged in PLAX)` : ''));
     KNOWN = false;
   }
+  // DCM functional MR in its key view (A4C): the jet colour runs on from the
+  // orifice into the LA without a gap (review 13 repair: a vena-contracta width
+  // held over the first 0.5 cm left the jet detached from its orifice in this
+  // plane, 0.35-0.45 cm off the orifice). MR_JET colour (convergence or jet)
+  // per 0.1 cm ring round the projected orifice, 0.3 to 1.5 cm out.
+  for (const ph of [0.12, 0.25, 0.35]) {
+    const P = { dilated: true }, R = renderDoppler('A4C', ph, P, {}), G = R.G, O = G.A.valves.mitral.c;
+    const Os = screen(R, O), ppc = R.pxPerCm, ring = new Array(12).fill(0);
+    for (let j = 0; j < R.SH; j++) for (let i = 0; i < R.SW; i++) {
+      const r = Math.hypot(i - Os[0], j - Os[1]) / ppc;
+      if (r < 0.3 || r >= 1.5 || !coloured(R, j * R.SW + i)) continue;
+      const q = world(R, i, j), v = velocityAt(q[0], q[1], q[2], G, P);
+      if (v && v.flow === FLOW.MR_JET) ring[Math.floor((r - 0.3) / 0.1 + 1e-9)] += 1 / (ppc * ppc);
+    }
+    const mn = Math.min(...ring), at = 0.3 + 0.1 * ring.indexOf(mn);
+    check(g, `DCM functional MR A4C (${ph}): least MR colour in any 0.1 cm ring 0.3-1.5 cm from the orifice (no gap)`, mn, [0.02, 2], 'cm2',
+      `at ${at.toFixed(1)}-${(at + 0.1).toFixed(1)} cm; rings ${ring.map((a) => a.toFixed(2)).join(' ')}; orifice ${Math.abs(Os[2]).toFixed(2)} cm off the plane`);
+  }
 }
 
 // ---- pulmonary-vein inflow limited to the ostia (WI23) -------------------------
