@@ -421,15 +421,16 @@ function hemoFrame(hd, path, rvd0, phaseRV) {
   // while the circulation carries regurgitant flow through the shut valve, so the
   // jet lasts from tricuspid closure to opening, through both isovolumic periods
   // (RIMP from the TR jet = RIMP from the inflow), and its shape is the gradient's:
-  // rounded with pressure overload, early-peaking and triangular as the giant v
-  // wave of torrential TR equalises the pressures. (trEnvelope on the RV clock is
-  // kept only for a path with a peak but no solved regurgitant flow.)
+  // rounded with pressure overload. (trEnvelope on the RV clock is kept only for
+  // a path with a peak but no solved regurgitant flow.)
   // (the jet runs whenever the shut valve sees a positive RV-RA difference: in
   // this lumped model the A-wave momentum shuts the valve ~45 ms before the RV
   // contracts, and the regurgitant orifice leaks from that closure)
-  const solvedTr = (s.QtrMax || 0) > 0;
+  // (torrential TR: early-peaking and triangular — the late-systolic share of
+  // that velocity is cut off as the giant v wave equalises the pressures, trCut)
+  const solvedTr = (s.QtrMax || 0) > 0, tj = RVD.trJet;
   const vTR = vTRPeak <= 0 || hd.Qtv > 0.5 ? 0
-    : solvedTr ? (hd.Qtr > 0.5 || hd.Prv > hd.Pra ? Math.sqrt(Math.max(0, hd.Prv - hd.Pra) / 4) : 0)
+    : solvedTr ? Math.min(vTRPeak, trBernoulli(hd) * (tj ? tj.gain * trCut((((hd.phase - tj.p0) % 1) + 1) % 1 / tj.len, tj.w) : 1))
       : vTRPeak * trEnvelope(phaseRV != null ? phaseRV : hd.phase, path);
   const ejTr = vTRPeak > 0 ? clamp(vTR / vTRPeak, 0, 1) : 0;
   return {
@@ -502,8 +503,43 @@ function rvDrive(path) {
     RVEDV: s.RVEDV, RVSV: Math.max(1e-6, s.RVEDV - s.RVESV), QpaMax: 0,
   };
   for (let i = 0; i < 240; i++) r.QpaMax = Math.max(r.QpaMax, hemodynamics(i / 240, path).Qpa);
+  // the solved TR jet's window, for the V-wave cut-off of torrential TR (trCut)
+  const w = path.tr && !path.rvpo ? rightHeartLoad(path).trVol : 0;
+  if (w > 0 && (s.QtrMax || 0) > 0) {
+    const N = TR_CUT.N, v = new Float32Array(N); let im = 0;
+    for (let i = 0; i < N; i++) { v[i] = trBernoulli(hemodynamics((TR_CUT.ph0 + i / N) % 1, path)); if (v[i] > v[im]) im = i; }
+    let i0 = im, i1 = im; while (i0 > 0 && v[i0 - 1] > 0) i0--; while (i1 < N - 1 && v[i1 + 1] > 0) i1++;
+    let mx = 0; for (let i = i0; i <= i1; i++) mx = Math.max(mx, v[i] * trCut((i - i0) / Math.max(1, i1 - i0), w));
+    r.trJet = { w, p0: TR_CUT.ph0 + i0 / N, len: Math.max(1, i1 - i0) / N, gain: mx > 0 ? s.trVmax / mx : 1 };
+  }
   _rvDrive.set(s, r);
   return r;
+}
+// Bernoulli velocity (m/s) of the solved RV-RA pressure drop across the shut,
+// leaking tricuspid valve at one sample of the circulation (hemoFrame vTR)
+function trBernoulli(h) {
+  return h.Qtv > 0.5 ? 0 : h.Qtr > 0.5 || h.Prv > h.Pra ? Math.sqrt(Math.max(0, h.Prv - h.Pra) / 4) : 0;
+}
+// The V-wave cut-off of torrential TR. In severe TR the regurgitant volume raises
+// the RA pressure toward the RV's through systole, so the CW envelope peaks early
+// and then falls almost linearly to tricuspid opening (the triangular, 'dagger'
+// envelope). The lumped right atrium empties the regurgitant volume into its
+// caval reservoir (the systolic hepatic-vein reversal) and its v wave stays ~25
+// mmHg below the RV's pressure, so the solved gradient alone is a plateau to the
+// end of systole (0.94 / 0.94 / 0.79 / 0.70 of the peak at 25 / 50 / 75 / 90 % of
+// the jet; area / (peak x duration) 0.80, fuller than the rounded jet of pulmonary
+// hypertension). The share of the solved Bernoulli velocity that remains after u0
+// of the jet's duration (u: 0 at tricuspid closure, 1 at opening) is therefore
+// prescribed — a straight fall to zero at tricuspid opening, its start rounded
+// over ~20 ms (round) so the drawn peak is not a kink the CW columns clip —
+// weighted by the lesion's torrential weight w (rightHeartLoad trVol: 0 mild,
+// 0.5 moderate, 1 severe); the onset, the upstroke and the peak stay the solved
+// ones (rvDrive trJet renormalises the peak to trVmax).
+const TR_CUT = { u0: 0.25, pow: 1.15, round: 0.08, ph0: 0.7, N: 480 };
+function trCut(u, w) {
+  if (!(w > 0) || u <= TR_CUT.u0) return 1;
+  const x = clamp((u - TR_CUT.u0) / (1 - TR_CUT.u0), 0, 1), e = TR_CUT.round;
+  return 1 - w * (1 - Math.pow(Math.max(0, 1 - x * x / (x + e) * (1 + e)), TR_CUT.pow));
 }
 
 // ---- RWMA: compensatory hyperkinesis of the remote walls -------------------
@@ -582,10 +618,11 @@ function recoilTemplate(path) {
   if (rt) return rt;
   const N = 480, cyc = sum.cycle || 0.833, dt = cyc / N;
   // filling volumes and A-wave centroids (by time) from the solved inflows
-  let eL = 0, aL = 0, taL = 0, eR = 0, aR = 0, taR = 0, tTvo = null, vrvTvo = null;
+  let eL = 0, aL = 0, taL = 0, eR = 0, aR = 0, taR = 0, tTvo = null, vrvTvo = null, vLmax = -1e9, tLmax = 0;
   for (let i = 0; i < N; i++) {
     const t = (i + 0.5) / N, ph = phaseOfTime(t, path), h = hemodynamics(ph, path), ts = t * cyc;
     const qm = Math.max(0, h.Qmv), qt = Math.max(0, h.Qtv);
+    if (h.Vlv > vLmax) { vLmax = h.Vlv; tLmax = ts; }
     if (ph >= 0.8) { aL += qm * dt; taL += qm * ts * dt; aR += qt * dt; taR += qt * ts * dt; }
     else if (ph >= 0.3) { eL += qm * dt; eR += qt * dt; if (tTvo == null && qt > 0.5) { tTvo = ts; vrvTvo = h.Vrv; } }
   }
@@ -600,10 +637,27 @@ function recoilTemplate(path) {
     const tA1 = Math.min(cyc - 0.004, (aV > 0 ? taV / aV : 0.93 * cyc) + W / 2);
     return { tO, tE, wA, tA0: tA1 - W, W };
   };
+  // The handover back to the systolic law (rho^aLong, kR) across the cycle wrap.
+  // An AV valve shuts when its flow stops, a few tens of ms into the cycle while
+  // the ventricle's contraction is still building (the RV's starts later than the
+  // LV's), so at phase 0 the ventricles are still short of their largest volume
+  // (the LV by a fraction of a mL, ~1 mL in severe MS; the RV by 1-3 mL) and the
+  // systolic law there does not read end-diastole. With the recoil ending at the
+  // end-diastolic position at phase 1 the tricuspid lateral annulus jumped
+  // 0.14-0.57 mm at the wrap and the severe-MS mitral annulus 0.13-0.18 mm: a
+  // one-sample spike at the end of the TDI trace. So
+  //  - the mitral annulus stays at its end-diastolic position, the recoil
+  //    complete, until the LV reaches its largest volume (tC, when that falls
+  //    after phase 0); the last filling goes into the short axis, and the systolic
+  //    law takes over where it too reads end-diastole;
+  //  - the tricuspid annulus ends its recoil on the solved fraction of phase 0
+  //    (vrv0: the end-diastolic frame of the app's right-heart measurements is
+  //    phase 0) and rests there until the RV has ejected below that volume.
+  const vrv0 = hemodynamics(0, path).Vrv;
   rt = {
     lv: side(tMvo, lvTRs, RECOIL.lvTR, eL, aL, taL),
     rv: side(tTvo != null ? tTvo : tMvo, rvTRs, RECOIL.rvTR, eR, aR, taR),
-    vrvTvo, cyc,
+    vrvTvo, cyc, vrv0, tC: tLmax < 0.25 * cyc ? tLmax : 0,
   };
   _recoilCache.set(sum, rt);
   return rt;
@@ -671,7 +725,11 @@ function geometryCore(phase, path, kappa) {
   // diastole the long axis recoils on its own timing, recoilTemplate: the end-
   // systolic shortening recovered by R(t). The short axis keeps the volume exact.)
   const hs = hd.sum, ph1 = ((phase % 1) + 1) % 1, tNow = timeOfPhase(ph1, path) * RT.cyc;
-  const diast = ph1 >= (hs.tMinVol || 0.42), Rlv = diast ? recoilAt(RT.lv, tNow) : 0;
+  // (from the minimum volume, through the cycle wrap, to the largest volume just
+  // after phase 0, where the annulus rests at end-diastole — recoilTemplate tC —
+  // so it is continuous across the wrap)
+  const lateFill = tNow < RT.tC;
+  const diast = ph1 >= (hs.tMinVol || 0.42) || lateFill, Rlv = lateFill ? 1 : diast ? recoilAt(RT.lv, tNow) : 0;
   const rhoES = hs.EDV > 0 ? hs.ESV / hs.EDV : rho;
   const sLongOf = (r, rES) => (diast ? 1 - (1 - Math.pow(rES, aLong)) * (1 - Rlv) : Math.pow(r, aLong));
   const sLong = sLongOf(rho, rhoES);
@@ -712,7 +770,12 @@ function geometryCore(phase, path, kappa) {
   // the RV's longitudinal (TAPSE) fraction: the solved volume fraction kR until
   // tricuspid opening, then its own recoil (review 13, MOT-1; the short axis, FAC,
   // stays on kR)
-  const kRl = tNow >= RT.rv.tO && RT.vrvTvo != null ? clamp((RVD.RVEDV - RT.vrvTvo) / RVD.RVSV, 0, 1) * (1 - recoilAt(RT.rv, tNow)) : kR;
+  // (it ends on the solved fraction at phase 0, kR0 — the RV is still filling
+  // there — so the tricuspid annulus is continuous across the cycle wrap, and
+  // rests there until the RV has ejected below its phase-0 volume: recoilTemplate)
+  const kR0 = clamp((RVD.RVEDV - RT.vrv0) / RVD.RVSV, 0, 1);
+  const kRl = tNow >= RT.rv.tO && RT.vrvTvo != null
+    ? kR0 + (clamp((RVD.RVEDV - RT.vrvTvo) / RVD.RVSV, 0, 1) - kR0) * (1 - recoilAt(RT.rv, tNow)) : Math.max(kR, kR0);
   const lvWallA = kappa === 1 ? lvWall : BASE.lv.wall * lvWallMul * clamp(1 / sShortA, 1, 1.7);
   const A = anatomyParams(k, kick, path, { sShort: sShortA, sLong: sLongA, lvWall: lvWallA, lvScale, lvLong, laScale, kRV: kR, phaseRV, laAmp: laPhasic(path), kRVlong: kRl,
     rvSize: RVD.rvSize * rvFit, rvC: RVD.rvC, rvL: RVD.rvL, laTiming: { mvo: hd.sum.mvoPhase, aAt: hd.sum.aAt } }, phase);
