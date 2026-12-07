@@ -3838,6 +3838,59 @@ SECTION = 'Pathology';
   }
 }
 
+// ---- review 13 (vessels): suprasternal arch branches (TTE-3) ----
+// Each head and neck branch is a proximal capsule rising in the arch plane from
+// the roof and a distal one bending out of the plane behind the left
+// brachiocephalic vein, which crosses above them in the near field with tissue
+// between (A.ao.archBranch; the classifier no longer paints vein over a branch).
+{
+  const NM = ['innominate', 'left common carotid', 'left subclavian'];
+  const brOf = (A) => [0, 1, 2].map((i) => [A.ao.archBranch[2 * i], A.ao.archBranch[2 * i + 1]]);
+  const sdc = (q, a, b, r) => { const ab = sub(b, a), t = Math.max(0, Math.min(1, dot(sub(q, a), ab) / dot(ab, ab))); return Math.hypot(...sub(q, add(a, mul(ab, t)))) - r; };
+  const tubeD = (A, q) => { let d = 1e9; for (const [a, b, r] of A.ao.arch.slice(0, -3)) d = Math.min(d, sdc(q, a, b, r)); return d; };
+  const cl = (segs) => { const o = []; for (const [a, b] of segs) { const L = Math.hypot(...sub(b, a)); for (let s = 0; s < L; s += 0.02) o.push(add(a, mul(sub(b, a), s / L))); } return o; };
+  let mn = 9, mnW = 9, at = '';
+  for (let i = 0; i < 16; i++) {
+    const A = geo(i / 16).A;
+    brOf(A).forEach((segs, bi) => { const r = segs[0][2]; for (const q of cl(segs)) { const d = lumenDist(q[0], q[1], q[2], A, 'BCV'); if (d < mn) { mn = d; at = `${NM[bi]} @${(i / 16).toFixed(2)}`; } mnW = Math.min(mnW, d - r); } });
+  }
+  check('SSN', '3D: innominate-vein SDF at every arch-branch centreline point (16 phases)', mn, [0.1, 9], 'cm', `min at ${at}; b262fd2 -0.32 (innominate), -0.18 (LCCA)`);
+  check('SSN', '3D: innominate vein to arch-branch wall-to-wall gap (16 phases)', mnW, [0.15, 9], 'cm', 'no shared lumen: the vein-over-branch override is gone');
+  const V = EXTRA_VIEWS.SSN, half = sectorHalfOf(V);
+  for (const [ph, tag] of [[0, 'ED'], [ES, 'ES']]) {
+    const G = geo(ph), A = G.A, p = V.probe(A), n = cross(p.dir, p.lat);
+    const pc = (q) => [dot(sub(q, p.pos), n), dot(sub(q, p.pos), p.lat), dot(sub(q, p.pos), p.dir)];
+    brOf(A).forEach((segs, bi) => {
+      // contiguous arterial lumen along the centreline from the roof, within 0.6 r of the plane and inside the sector
+      const r = segs[0][2]; let run = 0, started = false;
+      for (const q of cl(segs)) {
+        if (tubeD(A, q) < 0) { if (started) break; continue; }
+        const [off, lat, dep] = pc(q);
+        if (!(Math.abs(off) < 0.6 * r && dep > 0 && Math.abs(Math.atan2(lat, dep)) <= half && classify(q[0], q[1], q[2], G, {}).tissue === TISSUE.AORTA)) break;
+        started = true; run += 0.02;
+      }
+      check('SSN', `${NM[bi]}: lumen run in the SSN plane from the arch roof (${tag})`, run, [1.0, 5], 'cm', 'b262fd2 0.08 / 0.50 / 0.34');
+    });
+    const [, l0, d0] = pc(brOf(A)[2][0][0]);
+    assert('SSN', `left subclavian origin inside the sector (${tag})`, d0 > 0 && Math.abs(Math.atan2(l0, d0)) < half, `${(Math.atan2(l0, d0) * 180 / Math.PI).toFixed(1)} of ${(half * 180 / Math.PI).toFixed(1)} deg`);
+    let g = 9; for (const s of A.bcv) for (let t = 0; t <= 1.0001; t += 0.01) { const q = add(s.a, mul(sub(s.b, s.a), t)); g = Math.min(g, tubeD(A, q) - s.r); }
+    check('SSN', `tissue between the innominate-vein lumen and the arch roof (${tag})`, g, [0.3, 9], 'cm', 'b262fd2 0.06 / 0.00');
+    // stride-1 B-mode: mean grey along each branch axis over its first 1 cm above the roof
+    // (a fixed frame number: the shared stride-1 renderer's frame count, and so the speckle of later rows, is left as it was)
+    const R = renderBmode('SSN', ph, {}, 1, 0), pr = R.probe, k = R.pxPerCm;
+    brOf(R.G.A).forEach((segs, bi) => {
+      let s = 0, sum = 0, nn = 0;
+      for (const q of cl(segs)) {
+        if (tubeD(R.G.A, q) < 0) continue;
+        const rr = sub(q, pr.pos), x = Math.round(R.cx + dot(rr, pr.lat) * k), y = Math.round(R.apexY + dot(rr, pr.dir) * k);
+        if (x < 0 || y < 0 || x >= R.SW || y >= R.SH) break;
+        sum += R.grey[y * R.SW + x]; nn++; s += 0.02; if (s >= 1.0) break;
+      }
+      check('SSN', `${NM[bi]}: B-mode mean grey along the axis, first 1 cm above the roof (stride 1, ${tag})`, nn >= 40 ? sum / nn : null, [0, 25], '', 'b262fd2 57 / 46 / 3 (ED)');
+    });
+  }
+}
+
 SECTION = 'Normal';
 // B-mode contrast and display (headless render): the heart border stands out
 // from the tissue around it, liver is no brighter than myocardium, the RV

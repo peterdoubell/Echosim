@@ -451,11 +451,23 @@ const ARCH_HEADS = 3;                                // brachiocephalic, left ca
 // right toward the right sternoclavicular joint, the left common carotid straight
 // up, the left subclavian up, left and back toward the left thoracic outlet —
 // origins ~0.1 cm left of the midline, 1.2 cm and 2.2 cm left
+// Each is drawn as two capsules: a PROXIMAL part rising from the roof IN the
+// arch (suprasternal) plane, at 'tilt' degrees from the plane's 'up' toward the
+// ascending aorta (the left subclavian tilted toward the sector centre so it
+// stays in view), then a DISTAL part bending out of the plane [toward the
+// patient's left (+) or right (-), toward the ascending side, up] behind the
+// innominate vein, which crosses above and in front of them in the near field.
+// [origin ds, radius, tilt (deg), proximal length, distal course, distal length]
 const ARCH_BRANCHES = [
-  [-1.6, 0.6, bodyDir(-0.35, 0.1, 1), 3.2],
-  [0.0, 0.38, bodyDir(0.05, 0, 1), 3.4],
-  [1.6, 0.42, bodyDir(0.4, -0.25, 1), 3.2],
+  [-1.6, 0.6, 5, 1.7, [-1, -0.2, 0.3], 1.8],     // innominate: up and right
+  [0.0, 0.38, 0, 1.7, [0.7, -0.5, 0.15], 1.8],     // left common carotid: up and left
+  [1.6, 0.42, 15, 2.0, [0.3, -1, 0.3], 1.6],     // left subclavian: left and back
 ];
+// the arch plane's normal (patient-left side), its 'up' (toward the notch) and
+// its forward (toward the ascending aorta)
+const ARCH_N = (() => { const n = unit(cross(sub(AO_ASC_TOP, AO_ARCH_MID), sub(DTA_TOP, AO_ARCH_MID))); return dot(n, BL) < 0 ? mul(n, -1) : n; })();
+const ARCH_UP = unit(sub(BS, mul(ARCH_N, dot(BS, ARCH_N))));
+const ARCH_FWD = (() => { const f = sub(AO_ASC_TOP, DTA_TOP); return unit(sub(f, mul(ARCH_UP, dot(f, ARCH_UP)))); })();
 // the point of the arch centreline at arc length s from the ascending top
 const ARCH_CUM = (() => { const p = ARCH_CURVE.pts, c = [0]; for (let i = 1; i < p.length; i++) c.push(c[i - 1] + Math.hypot(...sub(p[i], p[i - 1]))); return c; })();
 function archAt(s) {
@@ -467,6 +479,19 @@ function archAt(s) {
 }
 // arc length of the summit (the arch's most cranial point)
 const ARCH_SUMMIT_S = (() => { const p = ARCH_CURVE.pts; let k = 0; for (let i = 1; i < p.length; i++) if (dot(p[i], BS) > dot(p[k], BS)) k = i; return ARCH_CUM[k]; })();
+// head and neck vessels: origins spread along the upper convexity of the arch
+// (cumulative arc length), centred on its summit; [proximal, distal] capsules each
+const ARCH_BRANCH_SEGS = (() => {
+  const centre = lerp3(lerp3(AO_ASC_TOP, DTA_TOP, 0.5), AO_ARCH_MID, 0.5);
+  return ARCH_BRANCHES.map(([ds, r, tilt, len, dc, dlen]) => {
+    const p = archAt(ARCH_SUMMIT_S + ds);
+    const o = mad(p, unit(sub(p, centre)), 0.5);
+    const t = tilt * Math.PI / 180;
+    const e = mad(o, unit(mad(mul(ARCH_UP, Math.cos(t)), ARCH_FWD, Math.sin(t))), len);
+    const u = unit(add(add(mul(ARCH_N, dc[0]), mul(ARCH_FWD, dc[1])), mul(ARCH_UP, dc[2])));
+    return [[o, e, r], [e, mad(e, u, dlen), r]];
+  });
+})();
 const ARCH_SEGS = (() => {
   const pts = ARCH_CURVE.pts;
   const segs = [];
@@ -477,11 +502,9 @@ const ARCH_SEGS = (() => {
   // head and neck vessels: origins spread along the upper convexity of the arch
   // (cumulative arc length), centred on its summit
   const centre = lerp3(lerp3(AO_ASC_TOP, DTA_TOP, 0.5), AO_ARCH_MID, 0.5);
-  for (const [ds, r, dir, len] of ARCH_BRANCHES) {
-    const p = archAt(ARCH_SUMMIT_S + ds);
-    const o = mad(p, unit(sub(p, centre)), 0.5);
-    segs.push([o, mad(o, dir, len), r]);
-  }
+  // the head and neck vessels as [origin, END, radius] (their overall course,
+  // last in ARCH_SEGS); their lumens are the ARCH_BRANCH_SEGS capsules
+  for (const b of ARCH_BRANCH_SEGS) segs.push([b[0][0], b[1][1], b[0][2]]);
   return segs;
 })();
 // The suprasternal descending-aorta PW gate: in the proximal descending aorta
@@ -498,38 +521,37 @@ const DTA_PW = (() => {
 // and neck branches and just above the arch, to join the right one at the top of
 // the SVC — the vein in the near field of the suprasternal view. Built against the
 // live SVC top; its course is pushed forward until it clears every arch segment.
-const BCV_R = 0.5, BCV_UP = 2.2, BCV_PUSH = 0.5, BCV_RUN = 2.8;       // d ~1 cm; height above the arch summit; in-plane run
+const BCV_R = 0.5, BCV_UP = 2.8, BCV_PUSH = 0.5, BCV_RUN = 3.9;       // d ~1 cm; height above the arch summit; in-plane run
+const BCV_GAP = 0.2, BCV_LIFT = 0.6, BCV_FWD = 2.2;    // guard: least tissue kept from the arch and its branches (the design keeps ~0.3); extra rise allowed; forward offset of the crossing
 function buildBCV(svc) {
   const top = svc.c || svc.b;                               // the SVC top
   // the suprasternal (arch) plane: it crosses it in the near field, above the
-  // ascending limb and in front of the brachiocephalic trunk, then runs out of the
-  // plane to the patient's left
-  let n = unit(cross(sub(AO_ASC_TOP, AO_ARCH_MID), sub(DTA_TOP, AO_ARCH_MID)));
-  if (dot(n, BL) < 0) n = mul(n, -1);
-  const up = unit(sub(BS, mul(n, dot(BS, n))));
-  const fwd = unit(sub(sub(AO_ASC_TOP, DTA_TOP), mul(up, dot(sub(AO_ASC_TOP, DTA_TOP), up))));
-  let mid = mad(mad(AO_ARCH_MID, up, BCV_UP), fwd, 0.8);
-  // over the arch it runs ALONG the suprasternal plane for BCV_RUN cm, rising
-  // gently toward the patient's left (the horizontal near-field tube of the
-  // suprasternal long-axis view, crossing in front of the head-vessel origins),
-  // then turns out of the plane toward the left sternoclavicular joint
-  let m2 = mad(mad(mid, fwd, -BCV_RUN), up, 0.25);
+  // head and neck branches (which bend out of the plane behind it), then runs
+  // out of the plane to the patient's left
+  const n = ARCH_N, up = ARCH_UP, fwd = ARCH_FWD;
+  let mid = mad(mad(AO_ARCH_MID, up, BCV_UP), fwd, BCV_FWD);
+  // over the arch it runs ALONG the suprasternal plane for BCV_RUN cm, level
+  // (the horizontal near-field tube of the suprasternal long-axis view, crossing
+  // in front of and above the head-vessel origins), then turns out of the plane
+  // toward the left sternoclavicular joint
+  let m2 = mad(mad(mid, fwd, -BCV_RUN), up, 0.05);
   let left = mad(mad(m2, n, 3.0), up, 0.4);
   // it meets the SVC top from above (the confluence with the right vein)
   const hi = mad(top, BS, 1.4);
+  const arts = ARCH_SEGS.slice(0, -ARCH_HEADS).concat(ARCH_BRANCH_SEGS.flat());
   const clear = () => {
     let g = 1e9;
-    for (const [p, q] of [[top, hi], [hi, mid]]) for (let t = 0; t <= 1.001; t += 0.1) {
+    for (const [p, q, rv] of [[top, hi, BCV_R], [hi, mid, BCV_R], [mid, m2, BCV_R], [m2, left, BCV_R * 0.9]]) for (let t = 0; t <= 1.001; t += 0.05) {
       const c = lerp3(p, q, t);
-      for (const [a, b, r] of ARCH_SEGS) g = Math.min(g, sdCapsule(c[0], c[1], c[2], a[0], a[1], a[2], b[0], b[1], b[2], r));
+      for (const [a, b, r] of arts) g = Math.min(g, sdCapsule(c[0], c[1], c[2], a[0], a[1], a[2], b[0], b[1], b[2], r) - rv);
     }
     return g;
   };
-  let it = 0;
-  // clear the head vessels by moving forward along the arch, but at most
-  // BCV_PUSH: further would carry the crossing out of the suprasternal sector
-  // (the vein then lies just in front of the brachiocephalic trunk's origin)
-  for (; it < BCV_PUSH * 10 && clear() < BCV_R + 0.08; it++) { mid = mad(mid, fwd, 0.1); m2 = mad(m2, fwd, 0.1); left = mad(left, fwd, 0.1); }
+  // keep BCV_GAP of tissue from the arch and every branch: rise first (at most
+  // BCV_LIFT), then move forward along the arch (at most BCV_PUSH: further
+  // would carry the crossing out of the suprasternal sector)
+  for (let it = 0; it < BCV_LIFT * 10 && clear() < BCV_GAP; it++) { mid = mad(mid, up, 0.1); m2 = mad(m2, up, 0.1); left = mad(left, up, 0.1); }
+  for (let it = 0; it < BCV_PUSH * 10 && clear() < BCV_GAP; it++) { mid = mad(mid, fwd, 0.1); m2 = mad(m2, fwd, 0.1); left = mad(left, fwd, 0.1); }
   return [{ a: top, b: hi, r: BCV_R }, { a: hi, b: mid, r: BCV_R }, { a: mid, b: m2, r: BCV_R }, { a: m2, b: left, r: BCV_R * 0.9 }];
 }
 function dBCV(x, y, z, A) {
@@ -1569,7 +1591,7 @@ function buildAorta(A, path, swing = null) {
       const r = (k) => (AO.stjR + (AO.ascR - AO.stjR) * k / n) * dil * post(k);
       return P.slice(1).map((b, i) => ({ a: P[i], b, r1: r(i), r2: r(i + 1) }));
     })(),
-    arch: ARCH_SEGS,
+    arch: ARCH_SEGS, archBranch: ARCH_BRANCH_SEGS.flat(),
     dta: { a: DTA_P, b: DTA_BOT, r: DTA_R, top: DTA_TOP, mid: DTA_MID },
     wall: 0.2,
   };
@@ -2513,21 +2535,20 @@ function dAOarchDTA(x, y, z, A) {
   // its calibre; the head and neck branches flare into it with a small fillet)
   let d = 1e9;
   const nArch = ao.arch.length - ARCH_HEADS;
-  for (let i = 0; i < ao.arch.length; i++) {
+  for (let i = 0; i < nArch; i++) {
     const s = ao.arch[i];
-    const c = sdCapsule(x, y, z, s[0][0], s[0][1], s[0][2], s[1][0], s[1][1], s[1][2], s[2]);
-    d = i < nArch ? Math.min(d, c) : smin(d, c, 0.3);
+    d = Math.min(d, sdCapsule(x, y, z, s[0][0], s[0][1], s[0][2], s[1][0], s[1][1], s[1][2], s[2]));
   }
+  d = dArchBranches(x, y, z, ao, d);
   return smin(d, dDTA(x, y, z, A), 0.6);
 }
-function dAOlumen(x, y, z, A) { return Math.min(dAOroot(x, y, z, A), dAOarchDTA(x, y, z, A)); }
-// the arch tube alone, without its head and neck branches
-function dArchTube(x, y, z, A) {
-  const ao = A.ao, nArch = ao.arch.length - ARCH_HEADS;
-  let d = 1e9;
-  for (let i = 0; i < nArch; i++) { const s = ao.arch[i]; d = Math.min(d, sdCapsule(x, y, z, s[0][0], s[0][1], s[0][2], s[1][0], s[1][1], s[1][2], s[2])); }
+// the head and neck branches (proximal and distal capsules, ao.archBranch)
+// flaring into the arch tube with a small fillet
+function dArchBranches(x, y, z, ao, d) {
+  for (const s of ao.archBranch) d = smin(d, sdCapsule(x, y, z, s[0][0], s[0][1], s[0][2], s[1][0], s[1][1], s[1][2], s[2]), 0.3);
   return d;
 }
+function dAOlumen(x, y, z, A) { return Math.min(dAOroot(x, y, z, A), dAOarchDTA(x, y, z, A)); }
 function dPAlumen(x, y, z, A) {
   const pa = A.pa;
   let d = sdRoundCone(x, y, z, pa.main.a[0], pa.main.a[1], pa.main.a[2], pa.main.b[0], pa.main.b[1], pa.main.b[2], pa.main.r1, pa.main.r2);
@@ -2701,12 +2722,11 @@ export function visceralDist(x, y, z, A) {
 function dArchHeads(x, y, z, A) {
   const ao = A.ao, nArch = ao.arch.length - ARCH_HEADS;
   let d = 1e9;
-  for (let i = 0; i < ao.arch.length; i++) {
+  for (let i = 0; i < nArch; i++) {
     const s = ao.arch[i];
-    const c = sdCapsule(x, y, z, s[0][0], s[0][1], s[0][2], s[1][0], s[1][1], s[1][2], s[2]);
-    d = i < nArch ? Math.min(d, c) : smin(d, c, 0.3);
+    d = Math.min(d, sdCapsule(x, y, z, s[0][0], s[0][1], s[0][2], s[1][0], s[1][1], s[1][2], s[2]));
   }
-  return d;
+  return dArchBranches(x, y, z, ao, d);
 }
 // the posterior mediastinal bed behind the atria that the oesophagus occupies
 // (POST_BED_TOP down to the aorta behind the LA), right of and in front of the
@@ -2998,9 +3018,8 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
   if (dao < best) { best = dao; code = BODY.AO; }
   if (dpa < best) { best = dpa; code = BODY.AO; }
   if (dcs < best) { best = dcs; code = BODY.RA; }
-  // the innominate vein passes IN FRONT of the head and neck branches where it
-  // crosses them over the arch: there the branch runs behind it (vein shown)
-  if (code === BODY.AO && best === dao && dao > -0.8 && dBCV(x, y, z, A) < 0 && dArchTube(x, y, z, A) > 0.1 && dAOroot(x, y, z, A) > 0) return bc(BODY.VEIN, 0.03);
+  // (the innominate vein crosses above and in front of the head and neck
+  // branches with tissue between: buildBCV keeps it clear, so no lumen is shared)
   if (code !== BODY.OUT) return bc(code, 0.03);
   // the innominate vein (outside every cardiac lumen; it ends in the SVC)
   const dbv = dBCV(x, y, z, A);
