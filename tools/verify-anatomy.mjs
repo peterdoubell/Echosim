@@ -3838,7 +3838,7 @@ SECTION = 'Pathology';
       // (pinned speckle seed: the row does not depend on, or shift, the other image rows)
       const R = renderBmode('PSAX_MV', ph, PATHS.ms, 1, 1000);
       const o = bmOrifice(R, 45), om = bmOrifice(R, 128);
-      check('MS PSAX-MV', `severe MS B-mode planimetry (dark orifice at grey <= 45, ${tag})`, o ? o.area : null, [0.8, 1.2], 'cm2', `modelled MVA ${MS_AREA.severe}`);
+      check('MS PSAX-MV', `severe MS B-mode planimetry (dark orifice at grey <= 45, ${tag})`, o ? o.area : null, [0.8, 0.9], 'cm2', `modelled MVA ${MS_AREA.severe}`);
       check('MS PSAX-MV', `severe MS B-mode planimetry (orifice traced at the mid-grey border, ${tag})`, om ? om.area : null, [MS_AREA.severe - 0.1, MS_AREA.severe + 0.3], 'cm2');
       const lum = msLumen[tag === 'ED' ? 'ED' : 'mid-diastole'];
       // the label lumen and the image orifice are tied together: the lumen may
@@ -3955,7 +3955,7 @@ SECTION = 'Pathology';
   check('Mitral inflow', 'normal: E velocity', geo(0).hemo.vMitPeak, [0.7, 1.0], 'm/s');
   const sMs = hemoSummary(PATHS.ms);
   check('Mitral inflow', 'severe MS: pressure half-time of the CW envelope', ms(sMs.pht), [180, 280], 'ms', `220/PHT ${(0.22 / sMs.pht).toFixed(2)} cm2`);
-  check('Mitral inflow', 'severe MS: 220/PHT vs planimetered MVA', 0.22 / sMs.pht, [MS_AREA.severe - 0.25, MS_AREA.severe + 0.25], 'cm2');
+  check('Mitral inflow', 'severe MS: 220/PHT vs planimetered MVA', 0.22 / sMs.pht, [+(MS_AREA.severe - 0.12).toFixed(2), +(MS_AREA.severe + 0.12).toFixed(2)], 'cm2');
   assert('Mitral inflow', 'severe MS: A-wave bump on the CW envelope', sMs.aPresent);
   const sMr = hemoSummary(PATHS.mr);
   check('Mitral inflow', 'severe MR: LA v-wave (peak systolic LAP)', sMr.PlaVWave, [25, 50], 'mmHg', `mean LAP ${sMr.PlaMean.toFixed(0)}`);
@@ -5908,9 +5908,13 @@ SECTION = 'Pathology';
     const aRv = geometryAt(0.2, PATHS.asd).hemo.aRvot, qpA = hemoSummary(PATHS.asd).Qp;
     check(gV, 'ASD: RVOT VTI x RVOT area / Qp', rA.vti * aRv / qpA, [0.85, 1.15], '', `VTI ${rA.vti.toFixed(1)} cm x ${aRv.toFixed(2)} cm2, Qp ${qpA.toFixed(0)} mL`);
     // tricuspid inflow at the leaflet tips (PH: impaired RV relaxation, A-dominant)
+    // (review 13, MOT-7: the TR jet now runs from the solved RV-RA gradient up to
+    // tricuspid opening, through isovolumic relaxation, so the tips trace carries the
+    // TR (away from the apical probe, negative) into the start of this window; E and
+    // A are the antegrade inflow waves, toward the probe, as a sonographer reads them)
     const tvEA = (p, V) => {
       const sp = trace(V, p, 'tvTips'), n = sp.cols; let E = 0, A = 0;
-      for (let c = 0; c < n; c++) { const ph = c / n, v = Math.abs(sp.vs[c]); if (ph >= 0.45 && ph < 0.78) E = Math.max(E, v); else if (ph >= 0.8) A = Math.max(A, v); }
+      for (let c = 0; c < n; c++) { const ph = c / n, v = Math.max(0, sp.vs[c]); if (ph >= 0.45 && ph < 0.78) E = Math.max(E, v); else if (ph >= 0.8) A = Math.max(A, v); }
       return { E, A };
     };
     const tP = tvEA(PATHS.phtn, 'A4C'), tN = tvEA({}, 'A4C');
@@ -6087,16 +6091,15 @@ SECTION = 'Pathology';
   for (const [nm, bs] of [['normal', [hn]], ['severe TR', [htr]], ['PH', hvBeats(PATHS.phtn)], ['severe DCM', hvBeats(PATHS.dcm)], ['tamponade', ht]]) {
     check(g, `${nm} HV PW: peak reversal velocity (all beats)`, Math.max(...bs.map((b) => Math.max(b.Srev, b.Drev, b.AR))), [0, 0.8], 'm/s', bs.map((b) => `S ${b.S.toFixed(2)} D ${b.D.toFixed(2)} rev ${Math.max(b.Srev, b.Drev, b.AR).toFixed(2)}`).join('; '));
   }
-  // KNOWN-FAIL (open after the tamponade retune on the merged model): the
-  // expiratory hepatic-vein reversal comes from the RA kick alone and is about
-  // the size of the normal AR (~0.13 m/s). A kick strong enough to double it
-  // (an a wave ~2.5 mmHg above the mean RAP against the stiff, plethoric veins)
-  // makes the tricuspid A exceed the E in both respiratory phases, which the
-  // QtvA / QtvE rows forbid; the model has no separate mechanism for the
-  // expiratory diastolic reversal (the expiratory fall in venous return is a
-  // steady state here, not a transient).
+  // KNOWN-FAIL (open; review 13 moved it from 1.21 to 1.30 x the normal AR). The
+  // reversal is now the RA's diastolic return to the cavae (a smooth ~80 ms wave,
+  // the Circulation block's tamponade rows) instead of a 16-ms atrial spike, but
+  // it is the same in each breath: every breath is a steady state here, so the
+  // expiratory fall in venous return is a small shift of the mean, not the
+  // transient that empties the right heart; and a wave twice the normal AR needs
+  // caval slopes above the 25 mL/s per 4 ms of the smoothness rows in inspiration.
   KNOWN = true;
-  check(g, 'tamponade HV: expiratory diastolic reversal peak / normal', hn.AR > 0 ? ht[0].diaRev / hn.AR : null, [2, 10], '', `open: the RA kick alone, see comment; exp ${ht[0].diaRev.toFixed(2)} vs normal AR ${hn.AR.toFixed(2)} m/s`);
+  check(g, 'tamponade HV: expiratory diastolic reversal peak / normal', hn.AR > 0 ? ht[0].diaRev / hn.AR : null, [2, 10], '', `open: per-breath steady states, the reversal is not expiratory, see comment; exp ${ht[0].diaRev.toFixed(2)} vs normal AR ${hn.AR.toFixed(2)} m/s`);
   KNOWN = false;
   // the giant RA c-v wave of severe TR reverses systolic caval flow (the TR
   // right-atrial retune of the right-heart work item)
@@ -6451,14 +6454,12 @@ SECTION = 'Pathology';
   // tissue Doppler from the apical four-chamber window
   const tdi = (site, path) => tdiTrace(site, path, probeOf('A4C', path).pos, 60 / 72);
   const tN = tdi('mvLat', PATHS.normal), tA = tdi('mvLat', { ...PATHS.as, grade: 'severe' }), tD = tdi('mvLat', PATHS.dcm), tDs = tdi('mvSep', PATHS.dcm), tR = tdi('tvLat', PATHS.normal);
-  // (KNOWN: 2016 ASE/EACVI diastolic guideline, a normal lateral e' is >= 10 cm/s.
-  // The annulus velocity is the time derivative of the drawn long-axis
-  // shortening, which follows the solved LV filling curve: the early-filling rate
-  // and the volume-to-long-axis mapping belong to the circulation and LV
-  // mechanics, and give 9.4 cm/s. The display reads what the heart does.)
-  KNOWN = !(tN.e >= 10 && tN.e <= 16);
+  // (2016 ASE/EACVI diastolic guideline: a normal lateral e' is >= 10 cm/s. It was
+  // a KNOWN-FAIL at 9.4 cm/s until review 13, while the annulus followed a fixed
+  // power of the LV volume; the long axis now recoils on its own diastolic timing,
+  // recoilTemplate in cardiac-model.js. The full set of TDI rows is in the
+  // 'Circulation timing (review 13)' section.)
   check(g, "normal: TDI lateral e'", tN.e, [10, 16], 'cm/s', `s' ${tN.s.toFixed(1)}, a' ${tN.a.toFixed(1)}, E ${tN.E.toFixed(2)} m/s, E/e' ${tN.EoverE.toFixed(1)}`);
-  KNOWN = false;
   check(g, "normal: lateral E/e'", tN.EoverE, [4, 13], '', 'ASE/EACVI 2016: lateral E/e\' > 13 is raised');
   check(g, "severe AS: TDI lateral e' (impaired relaxation)", tA.e, [4, 8], 'cm/s', `E/e' ${tA.EoverE.toFixed(1)}`);
   check(g, "DCM: E/e' (average of septal and lateral)", 0.5 * (tD.EoverE + tDs.EoverE), [14, 30], '', `lateral ${tD.EoverE.toFixed(1)}, septal ${tDs.EoverE.toFixed(1)}`);
@@ -6477,6 +6478,268 @@ SECTION = 'Pathology';
     const a = geometryAt(0, { sniff: 1 }).A.ivc, b = geometryAt(0, {}).A.ivc;
     check(g, 'normal: IVC radius on a full sniff / expiratory radius', a.r / b.r, [0.4, 0.5], '');
     assert(g, 'RA-pressure estimate unchanged by the breath (expiratory diameter)', rapEstimate(a) === rapEstimate(b), `${rapEstimate(a)} / ${rapEstimate(b)} mmHg`);
+  }
+  SECTION = sec0;
+}
+
+// ---- review 13, circulation timing (group circ): the annuli's diastolic recoil
+// and tissue Doppler (MOT-1, PHY-11), right-heart filling and the venous traces
+// (MOT-2, MOT-4), severe DCM's late diastole (MOT-8), the TR jet from the solved
+// gradient (MOT-7, PAT-6) and the severe MS valve area (PAT-8) ------------------
+{
+  const sec0 = SECTION; SECTION = 'Circulation';
+  const { tdiTrace } = await import('../js/echo.js');
+  const { phaseOfTime: pot, timeOfPhase: top, respPath } = await import('../js/cardiac-model.js');
+  const probeOf = (vn, path) => { const vw = ALL_V[vn], p = vw.probe(); if (vw.track) p.pos = add(p.pos, vw.track(geometryAt(0.99, path).A)); return p; };
+  // one cycle of the solved circulation, sampled uniformly in time
+  const cycleOf = (p, N = 480) => {
+    const s = hemoSummary(p), T = [];
+    for (let i = 0; i < N; i++) { const ph = pot(i / N, p), h = hemodynamics(ph, p); T.push({ ph, Qvr: h.Qvr, Qtv: h.Qtv, Qmv: h.Qmv, Qpa: h.Qpa, Qmr: h.Qmr, Pra: h.Pra, Plv: h.Plv, Pla: h.Pla }); }
+    return { s, T, N, dt: s.cycle * 1000 / N };
+  };
+  // the longest run of samples satisfying f, as { len (ms), i0 }
+  const runOf = (C, f) => { let best = 0, bi = -1, c = 0, ci = -1; for (let k = 0; k < 2 * C.N; k++) { if (f(C.T[k % C.N], k % C.N)) { if (c === 0) ci = k; c++; if (c > best) { best = c; bi = ci; } } else c = 0; } return { len: Math.min(best, C.N) * C.dt, i0: bi % C.N }; };
+
+  // ---- WI16 (MOT-1, PHY-11): annular velocities from the diastolic recoil ----
+  {
+    const g = 'Tissue Doppler: annular recoil on its own diastolic timing (review 13, MOT-1)';
+    const tdi = (site, path) => tdiTrace(site, path, probeOf('A4C', path).pos, 60 / 72);
+    const L = tdi('mvLat', PATHS.normal), S = tdi('mvSep', PATHS.normal), R = tdi('tvLat', PATHS.normal);
+    check(g, "normal: lateral e'", L.e, [11, 16], 'cm/s', `s' ${L.s.toFixed(1)}, a' ${L.a.toFixed(1)}`);
+    check(g, "normal: septal e'", S.e, [8, 12], 'cm/s', `s' ${S.s.toFixed(1)}, a' ${S.a.toFixed(1)}`);
+    check(g, "normal: lateral a'", L.a, [6, 10], 'cm/s');
+    check(g, "normal: septal a'", S.a, [5, 9], 'cm/s');
+    check(g, "normal: tricuspid lateral e'", R.e, [11, 20], 'cm/s', `s' ${R.s.toFixed(1)}`);
+    check(g, "normal: tricuspid lateral a'", R.a, [9, 18], 'cm/s');
+    check(g, "normal: septal E/e'", S.EoverE, [4, 10], '');
+    check(g, "normal: lateral E/e' (review 13 bound)", L.EoverE, [3, 8], '');
+    for (const [nm, path] of [['severe AS', { ...PATHS.as, grade: 'severe' }], ['PH', PATHS.phtn]]) for (const site of ['mvLat', 'mvSep']) {
+      const t = tdi(site, path);
+      check(g, `${nm}: e'/a' at ${site} (impaired relaxation: below 1, as E/A)`, t.a > 0 ? t.e / t.a : null, [0.2, 0.999], '', `e' ${t.e.toFixed(1)}, a' ${t.a.toFixed(1)} cm/s; mitral E/A ${eaRatio(path).toFixed(2)}`);
+    }
+    // systole is unchanged: the report's MAPSE / TAPSE within 1 mm and GLS within 0.5 points of b262fd2 (15 mm, 24 mm, -19.95 %)
+    const M = measureModel(PATHS.normal);
+    check(g, 'normal: MAPSE (unchanged systole)', M.mapse, [14, 16], 'mm');
+    check(g, 'normal: TAPSE (unchanged systole)', M.tapse, [23, 25], 'mm');
+    check(g, 'normal: GLS (unchanged systole)', M.gls, [-20.45, -19.45], '%');
+    // the isovolumic-contraction spike: its peak within 60 ms of the ventricle's contraction onset (the RV: after its delay)
+    for (const [site, t] of [['mvLat', L], ['mvSep', S], ['tvLat', R]]) {
+      const n = t.v.length, s = hemoSummary(PATHS.normal); let pk = 0, iPk = 0;
+      for (let i = 0; i < n; i++) if ((i + 0.5) / n < 0.1 && t.v[i] > pk) { pk = t.v[i]; iPk = i; }
+      const on = site === 'tvLat' ? (s.rvDelay || 0.03) : 0;
+      check(g, `normal ${site}: isovolumic-contraction spike, peak after contraction onset`, pk > 0.5 ? (top((iPk + 0.5) / n, PATHS.normal) - top(on, PATHS.normal)) * s.cycle * 1000 : null, [0, 60], 'ms', `${pk.toFixed(1)} cm/s (s' ${t.s.toFixed(1)})`);
+    }
+    // the annuli are continuous across the cycle wrap (review-13 check of this branch: the diastolic recoil ended at
+    // its end-diastolic value at phase 1 while the systolic law at phase 0 still read a filling ventricle — the AV
+    // valves shut a few tens of ms into the cycle — so the tricuspid lateral annulus jumped 0.14-0.57 mm and the
+    // severe-MS mitral annulus 0.13-0.18 mm there, a one-sample spike of +5 to +15 cm/s at the end of the TDI trace;
+    // b262fd2: 0.008 mm or less). The step is read over 1/2000 of the cycle, where the annulus is at rest.
+    const { annulusPoint } = await import('../js/echo.js');
+    for (const [nm, path] of [['normal', PATHS.normal], ['severe MS', PATHS.ms], ['tamponade', { effusion: true, tamponade: true }]]) {
+      for (const site of ['mvLat', 'mvSep', 'tvLat']) {
+        const a = annulusPoint(geometryAt(0.9995, path).A, site), b = annulusPoint(geometryAt(0, path).A, site);
+        check(g, `${nm} ${site}: annulus step across the cycle wrap (phase 0.9995 -> 0)`, Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) * 10, [0, 0.02], 'mm');
+      }
+      // and the TDI trace carries no spike into the QRS: its last two samples (the annulus is still)
+      const t = tdi('tvLat', path), n = t.v.length;
+      check(g, `${nm} tvLat TDI trace: largest |velocity| in its last two samples (no wrap spike)`, Math.max(Math.abs(t.v[n - 1]), Math.abs(t.v[n - 2])), [0, 1.5], 'cm/s', `s' ${t.s.toFixed(1)} cm/s`);
+    }
+  }
+
+  // ---- WI17 (MOT-2, MOT-4): hepatic-vein timing, RA y descent, tricuspid inflow, tamponade reversals ----
+  {
+    const g = 'Right-heart filling: venous waves, y descent and tricuspid inflow (review 13, MOT-2 / MOT-4)';
+    // hepatic-vein PW of the default SC IVC site, first beat, forward = toward the RA. S: the systolic forward peak
+    // during RV ejection (pulmonic opening, from the solved Qpa, to phase 0.45); D: 0.45-0.8; pre: the forward peak
+    // before ejection — phase >= 0.8 (which hvBeats above did not read: on b262fd2 the largest forward wave was an
+    // end-diastolic surge at 0.92-0.96, 1.1-2.5 x S in these eight cases, followed by an early-systolic dip) AND the
+    // isovolumic time up to the pulmonic opening (an atrial-relaxation wave just after the QRS is not S: the first
+    // version of these rows read S from phase 0 and so passed severe MS and severe DCM on that wave)
+    const hv = (p) => {
+      const sp = renderDoppler('SC_IVC', 0.2, p, { color: false }).spec, nb = sp.beats || 1, colMs = nb * hemoSummary(p).cycle * 1000 / sp.cols;
+      const Cq = cycleOf(p), ej = runOf(Cq, (x) => x.Qpa > 1), pvo = ej.len > 0 && Cq.T[ej.i0].ph < 0.3 ? Cq.T[ej.i0].ph : 0.1;
+      let S = 0, sPh = 0, D = 0, pre = 0, prePh = 0, AR = 0, fPk = 0, fPh = 0, arN = 0, n = 0;
+      for (let c = 0; c < sp.cols; c++) {
+        const u = c * nb / sp.cols; if (u >= 1) break;
+        const ph = pot(u, p), f = -sp.vs[c]; n++;
+        if (f > fPk) { fPk = f; fPh = ph; }
+        if (ph >= pvo && ph < 0.45) { if (f > S) { S = f; sPh = ph; } } else if (ph >= 0.45 && ph < 0.8) D = Math.max(D, f); else if (f > pre) { pre = f; prePh = ph; }
+        if (ph >= 0.7 || ph < 0.1) { AR = Math.max(AR, -f); if (-f > 0.02) arN++; }
+      }
+      return { S, sPh, D, pre, prePh, AR, arMs: arN * colMs, fPh, pvo };
+    };
+    const hn = hv(PATHS.normal);
+    check(g, 'normal HV: phase of the largest antegrade wave (mid-systolic S)', hn.fPh, [0.15, 0.35], '', `S ${hn.S.toFixed(2)} m/s at ${hn.sPh.toFixed(2)}`);
+    check(g, 'normal HV: forward peak before RV ejection / S', hn.S > 0 ? hn.pre / hn.S : null, [0, 0.6], '', `${hn.pre.toFixed(2)} m/s at phase ${hn.prePh.toFixed(2)}; pulmonic opening ${hn.pvo.toFixed(3)}`);
+    check(g, 'normal HV: S/D (review 13 band)', hn.D > 0 ? hn.S / hn.D : null, [1.2, 2.0], '', `S ${hn.S.toFixed(2)}, D ${hn.D.toFixed(2)} m/s`);
+    check(g, 'normal HV: atrial reversal peak (review 13 band)', hn.AR, [0.08, 0.3], 'm/s');
+    check(g, 'normal HV: atrial reversal duration (retrograde beyond 0.02 m/s)', hn.arMs, [50, 120], 'ms');
+    for (const [nm, key] of [['effusion', 'eff'], ['severe AS', 'as'], ['severe MR', 'mr'], ['severe MS', 'ms'], ['severe DCM', 'dcm'], ['VSD', 'vsd'], ['RWMA', 'rwma']]) {
+      const h = hv(PATHS[key]);
+      check(g, `${nm} HV: forward peak before RV ejection / S`, h.S > 0 ? h.pre / h.S : null, [0, 0.8], '', `S ${h.S.toFixed(2)} at ${h.sPh.toFixed(2)}, before ejection ${h.pre.toFixed(2)} m/s at ${h.prePh.toFixed(2)}; pulmonic opening ${h.pvo.toFixed(3)}`);
+    }
+    // solved normal right heart: the RA empties after tricuspid opening (y descent) while the RV fills with a
+    // distinct E, a mid-diastolic trough and a separate A (2010 ASE right-heart guideline: DT 120-229 ms, E/A 0.8-2.1)
+    const tv = (p) => {
+      const C = cycleOf(p), T = C.T, N = C.N;
+      let iO = -1; for (let i = Math.round(0.3 * N); i < N; i++) if (T[i].Qtv > 0.5) { iO = i; break; }
+      if (iO < 0) return null;
+      let iE = iO; for (let i = iO; i < N; i++) { if (T[i].Qtv > T[iE].Qtv) iE = i; else if (T[i].Qtv < 0.97 * T[iE].Qtv) break; }
+      let A = 0, iA = -1; for (let i = iE + 1; i < N; i++) if (T[i].ph >= 0.78 && T[i].Qtv > A) { A = T[i].Qtv; iA = i; }
+      const end = iA > 0 ? iA : N, E = T[iE].Qtv;
+      let tr = Infinity; for (let i = iE; i < end; i++) tr = Math.min(tr, T[i].Qtv);
+      const cross = (fr) => { for (let i = iE; i < end; i++) if (T[i].Qtv <= fr * E) return i; return null; };
+      const i85 = cross(0.85), i45 = cross(0.45);
+      // deceleration time: the E peak to the baseline along the line through the 85 % and 45 % points of the descent
+      const DT = i85 != null && i45 != null && i45 > i85 ? ((i85 - iE) + 0.85 * (i45 - i85) / 0.40) * C.dt : null;
+      let mn = Infinity; for (let i = iO; i < iO + Math.round(0.12 * N); i++) mn = Math.min(mn, T[i % N].Pra);
+      return { eMs: (iE - iO) * C.dt, trough: tr / E, DT, EA: A > 0 ? E / A : null, y: T[iO].Pra - mn, E, A };
+    };
+    const tn = tv(PATHS.normal), tp = tv(PATHS.phtn);
+    check(g, 'normal: RA y descent within 0.12 cycle after tricuspid opening', tn ? tn.y : null, [1, 6], 'mmHg');
+    check(g, 'normal tricuspid inflow: E peak after valve opening', tn ? tn.eMs : null, [40, 130], 'ms');
+    check(g, 'normal tricuspid inflow: mid-diastolic trough / E', tn ? tn.trough : null, [0, 0.6], '');
+    check(g, 'normal tricuspid inflow: deceleration time', tn ? tn.DT : null, [120, 229], 'ms');
+    check(g, 'normal tricuspid inflow: E/A', tn ? tn.EA : null, [0.8, 2.1], '', tn ? `E ${tn.E.toFixed(0)}, A ${tn.A.toFixed(0)} mL/s` : '');
+    check(g, 'PH tricuspid inflow: E/A (impaired RV relaxation)', tp ? tp.EA : null, [0.2, 0.8], '');
+    // the PW trace at the leaflet tips, as the learner measures it: the antegrade E (toward the apical probe), and
+    // the largest rise between adjacent columns on its upstroke, from valve opening to the peak. (The gate is fixed
+    // in space while the annulus recoils ~1 cm through the E wave: at opening it lies a few mm on the atrial side of
+    // the valve, and the trace must stay continuous as the valve passes over it.) Severe TR: the regurgitant volume
+    // returns through the dilated annulus on the steep y descent of the giant v wave, a tall E above 1 m/s.
+    {
+      const tipsE = (p, V) => {
+        const sp = renderDoppler(V, 0.2, p, { color: false, site: 'tvTips' }).spec, n = sp.cols;
+        let E = 0, cE = -1;
+        for (let c = Math.round(0.45 * n); c < 0.78 * n; c++) if (sp.vs[c] > E) { E = sp.vs[c]; cE = c; }
+        let step = 0;
+        for (let c = Math.round(0.45 * n) + 1; c <= cE; c++) if (sp.vs[c - 1] >= 0) step = Math.max(step, sp.vs[c] - sp.vs[c - 1]);
+        return { E, step: E > 0 ? step / E : null, n };
+      };
+      const eT = tipsE(PATHS.tr, 'A4C'), eTr = tipsE(PATHS.tr, 'RVIT'), eN = tipsE(PATHS.normal, 'A4C'), eNr = tipsE(PATHS.normal, 'RVIT');
+      check(g, 'severe TR: tricuspid E at the A4C leaflet tips (PW trace)', eT.E, [1, 1.8], 'm/s', `RVIT ${eTr.E.toFixed(2)} m/s; solved E/A ${(hemoSummary(PATHS.tr).QtvE / hemoSummary(PATHS.tr).QtvA).toFixed(2)}`);
+      check(g, 'normal A4C tricuspid tips trace: largest column-to-column rise on the E upstroke / E', eN.step, [0, 0.2], '', `E ${eN.E.toFixed(2)} m/s, ${eN.n} columns per beat`);
+      check(g, 'normal RVIT tricuspid tips trace: largest column-to-column rise on the E upstroke / E', eNr.step, [0, 0.2], '', `E ${eNr.E.toFixed(2)} m/s`);
+      check(g, 'severe TR A4C tricuspid tips trace: largest column-to-column rise on the E upstroke / E', eT.step, [0, 0.2], '', `E ${eT.E.toFixed(2)} m/s`);
+    }
+    // tamponade (110 bpm): the atrial reversal is a smooth wave, not a streak — in each respiratory phase
+    const TP = { effusion: true, tamponade: true };
+    for (const r of ['exp', 'insp']) {
+      const C = cycleOf(respPath(TP, r)), st = Math.max(1, Math.round(4 / C.dt));
+      let dq = 0; for (let i = 0; i < C.N; i++) dq = Math.max(dq, Math.abs(C.T[(i + st) % C.N].Qvr - C.T[i].Qvr));
+      let pk = 0; for (const x of C.T) if (x.ph >= 0.45) pk = Math.max(pk, -x.Qvr);
+      let nh = 0; for (const x of C.T) if (x.ph >= 0.45 && -x.Qvr > pk / 2) nh++;
+      // (b262fd2: 16 / 14 ms and 48 / 98 mL/s — the plethoric, stiff cavae were a plain low resistance, so the
+      // caval flow copied the brief RA kick. With the inertia of the caval column, hemodynamics.js Lsv, the kick
+      // no longer reverses the flow; the reversal is the RA's diastolic return, ~80 ms wide.)
+      const fw = pk > 5 ? nh * C.dt : null;
+      check(g, `tamponade ${r}: caval diastolic reversal, full width at half maximum`, fw, [40, 150], 'ms', `peak ${pk.toFixed(0)} mL/s`);
+      check(g, `tamponade ${r}: largest change of the caval flow between 4-ms samples`, dq, [0, 25], 'mL/s');
+      // and the atrial relaxation throws no forward surge before contraction (b262fd2: 0.33 / 0.79 of S)
+      let S = 0, pre = 0; for (const x of C.T) { if (x.ph >= 0.075 && x.ph < 0.45) S = Math.max(S, x.Qvr); if (x.ph >= 0.8) pre = Math.max(pre, x.Qvr); }
+      check(g, `tamponade ${r}: largest forward caval wave after phase 0.8 / S`, S > 0 ? pre / S : null, [0, 0.4], '', `S ${S.toFixed(0)}, late-diastolic ${pre.toFixed(0)} mL/s`);
+    }
+  }
+
+  // ---- WI18 (MOT-8): severe DCM late diastole ----
+  {
+    const g = 'Severe DCM: the A wave ends near the QRS, LVEDP near the LA a wave (review 13, MOT-8)';
+    const p = PATHS.dcm, C = cycleOf(p, 960), s = C.s;
+    const lvedp = hemodynamics(0.999, p).Plv;
+    check(g, 'severe DCM: LVEDP minus the LA a-wave peak', lvedp - s.PlaAWave, [-2, 4], 'mmHg', `LVEDP ${lvedp.toFixed(1)}, a wave ${s.PlaAWave.toFixed(1)}, mean LAP ${s.PlaMean.toFixed(1)} mmHg`);
+    // the A wave as the learner sees it on the PW trace at the mitral tips (A4C): its peak is the late-diastolic
+    // maximum after the E wave's trough, and it ends where the trace falls below a visible 0.1 m/s. (The first
+    // version of this row took the last solved flow above 0.5 mL/s and so passed on a 0.03-0.07 m/s trickle after
+    // a wave that ended 87 ms before contraction, as on b262fd2; and that wave was passive mid-diastolic flow,
+    // peaking 62 ms before the LA a wave.) The atrial contraction must make the wave: its peak within 40 ms of
+    // the LA a-wave peak and after the end of the P wave of the strip's ECG (ecgAt: centred on 0.77, over by 0.814).
+    {
+      const sp = renderDoppler('A4C', 0.2, p, { color: false, site: 'mvTips' }).spec, nb = sp.beats || 1, n = Math.floor(sp.cols / nb);
+      const phC = (c) => pot(c / n, p), tMs = (ph) => top(ph, p) * s.cycle * 1000;
+      let cE = 0; for (let c = 0; c < n; c++) if (phC(c) >= 0.45 && phC(c) < 0.76 && sp.vs[c] > sp.vs[cE]) cE = c;
+      let cA = -1; for (let c = cE; c < n; c++) if (phC(c) >= 0.78 && (cA < 0 || sp.vs[c] > sp.vs[cA])) cA = c;
+      let cEnd = null; for (let c = cA; c < n; c++) if (sp.vs[c] < 0.1) { cEnd = c; break; }
+      let iLa = 0; for (let i = 0; i < C.N; i++) if (C.T[i].ph >= 0.75 && C.T[i].Pla > C.T[iLa].Pla) iLa = i;
+      const vA = cA >= 0 ? sp.vs[cA] : 0, tA = cA >= 0 ? tMs(phC(cA)) : null, tLa = tMs(C.T[iLa].ph);
+      check(g, 'severe DCM: end of the mitral A wave (0.1 m/s on the PW trace at the tips) to contraction onset', vA > 0.1 ? (cEnd != null ? s.cycle * 1000 - tMs(phC(cEnd)) : 0) : null, [20, 50], 'ms', `A ${vA.toFixed(2)} m/s at phase ${cA >= 0 ? phC(cA).toFixed(3) : '-'}, E ${sp.vs[cE].toFixed(2)} m/s`);
+      check(g, 'severe DCM: mitral A peak minus the LA a-wave peak (the atrial contraction makes the A wave)', tA != null ? tA - tLa : null, [-40, 40], 'ms', `LA a-wave peak at phase ${C.T[iLa].ph.toFixed(3)}`);
+      check(g, 'severe DCM: mitral A peak after the end of the P wave (strip ECG, phase 0.814)', tA != null ? tA - tMs(0.814) : null, [0, 150], 'ms');
+    }
+    check(g, 'severe DCM: mitral E/A (restrictive)', eaRatio(p), [2, 6], '');
+    check(g, 'severe DCM: mitral deceleration time', s.eDT * 1000, [100, 150], 'ms');
+    // unchanged within +/-5 % (EF, EDV) and +/-3 points (regurgitant fraction) of b262fd2: 26.6 %, 228.4 mL, 32.6 %
+    check(g, 'severe DCM: EF (unchanged)', s.EF, [25.3, 27.9], '%');
+    check(g, 'severe DCM: EDV (unchanged)', s.EDV, [217, 240], 'mL');
+    check(g, 'severe DCM: regurgitant fraction (unchanged)', s.regurgFraction * 100, [29.6, 35.6], '%');
+    // the impaired and borderline presets are untouched (b262fd2: EF 41.28 / 51.50 %, E/A 1.746 / 1.535)
+    for (const [sev, ef, ea] of [['impaired', 41.28, 1.746], ['borderline', 51.50, 1.535]]) {
+      const q = { dilated: true, dcmSeverity: sev };
+      check(g, `${sev} DCM preset: EF (unchanged)`, hemoSummary(q).EF, [ef - 0.3, ef + 0.3], '%');
+      check(g, `${sev} DCM preset: mitral E/A (unchanged)`, eaRatio(q), [ea - 0.03, ea + 0.03], '');
+    }
+  }
+
+  // ---- WI19 (MOT-7, PAT-6): the TR jet from the solved RV-RA gradient ----
+  {
+    const g = 'TR jet from the solved RV-RA gradient (review 13, MOT-7 / PAT-6)';
+    const jetOf = (p, N = 600) => {
+      const C = cycleOf(p, N); let vmax = 0, iMax = 0;
+      for (let i = 0; i < N; i++) { C.T[i].vTR = geometryAt(C.T[i].ph, p).hemo.vTR || 0; if (C.T[i].vTR > vmax) { vmax = C.T[i].vTR; iMax = i; } }
+      const jet = runOf(C, (x) => x.vTR > 0.1), shut = runOf(C, (x) => !(x.Qtv > 0.5)), ej = runOf(C, (x) => x.Qpa > 1);
+      // the envelope's shape over the jet: velocity / peak at a fraction of its duration, and its fullness, area /
+      // (peak x duration): 0.5 a triangle, ~0.64 a half-sine, 0.8 a plateau
+      const nJ = Math.round(jet.len / C.dt), at = (fr) => (nJ > 1 && vmax > 0 ? C.T[(jet.i0 + Math.round(fr * (nJ - 1))) % N].vTR / vmax : null);
+      let area = 0; for (let k = 0; k < nJ; k++) area += C.T[(jet.i0 + k) % N].vTR;
+      return { s: C.s, vmax, jet: jet.len, tco: shut.len, et: ej.len, peakFrac: jet.len > 0 ? ((iMax - jet.i0 + N) % N) * C.dt / jet.len : null,
+        at, full: nJ > 1 && vmax > 0 ? area / (vmax * nJ) : null };
+    };
+    const J = jetOf(PATHS.phtn), rj = (J.jet - J.et) / J.et, ri = (J.tco - J.et) / J.et;
+    check(g, 'PH: TR jet duration minus tricuspid closure-to-opening time (inflow)', J.jet - J.tco, [-20, 20], 'ms', `jet ${J.jet.toFixed(0)} ms, TCO ${J.tco.toFixed(0)} ms, RV ejection ${J.et.toFixed(0)} ms`);
+    check(g, 'PH: RIMP from the TR jet', rj, [0.4, 1.2], '');
+    check(g, 'PH: RIMP from the tricuspid inflow', ri, [0.4, 1.2], '');
+    check(g, 'PH: RIMP from the TR jet minus RIMP from the inflow', rj - ri, [-0.05, 0.05], '');
+    const v48 = geometryAt(0.48, PATHS.phtn).hemo.vTR || 0;
+    check(g, 'PH: TR jet still running at phase 0.48 (velocity / peak)', J.vmax > 0 ? v48 / J.vmax : null, [0.5, 1], '', `${v48.toFixed(2)} m/s`);
+    check(g, 'PH: PASP (unchanged, 84.5 mmHg on b262fd2)', J.s.PASP, [81.5, 87.5], 'mmHg');
+    const Jt = jetOf(PATHS.tr);
+    check(g, 'severe TR: CW peak position within the jet (early-peaking, triangular)', Jt.peakFrac, [0.15, 0.40], '', `Vmax ${Jt.vmax.toFixed(2)} m/s`);
+    // ... and the shape itself, which the peak position alone does not test (the solved gradient of the lumped right
+    // heart is a plateau, 0.79 of the peak at 75 % of the jet and fullness 0.80; b262fd2's prescribed triangle 0.44 and
+    // 0.59): a steady fall from the early peak to tricuspid opening, the V-wave cut-off of torrential TR
+    check(g, 'severe TR: CW velocity at 75 % of the jet / peak (triangular fall)', Jt.at(0.75), [0.15, 0.6], '', `at 25 / 50 / 90 %: ${[0.25, 0.5, 0.9].map((f) => Jt.at(f).toFixed(2)).join(' / ')}`);
+    check(g, 'severe TR: CW envelope fullness, area / (peak x duration) (triangle 0.5, plateau 0.8)', Jt.full, [0.42, 0.65], '', `PH ${J.full.toFixed(2)} (rounded)`);
+    check(g, 'severe TR: jet duration minus tricuspid closure-to-opening time (the cut-off keeps the jet to valve opening)', Jt.jet - Jt.tco, [-30, 20], 'ms', `jet ${Jt.jet.toFixed(0)} ms, TCO ${Jt.tco.toFixed(0)} ms`);
+    const Ja = jetOf(PATHS.asd);
+    check(g, 'secundum ASD: TR peak velocity on the drawn jet', Ja.vmax, [2.9, 3.4], 'm/s');
+    check(g, 'secundum ASD: PASP', Ja.s.PASP, [42, 52], 'mmHg');
+    check(g, 'secundum ASD: Qp:Qs with the trivial TR', Ja.s.QpQs, [1.6, 1.8], '');
+    check(g, 'secundum ASD: TR regurgitant volume (trivial)', Ja.s.trRegurgVol, [0.2, 5], 'mL');
+    const Jn = jetOf(PATHS.normal, 240);
+    check(g, 'normal: no TR jet (peak vTR through the cycle)', Jn.vmax, [0, 0.1], 'm/s');
+  }
+
+  // ---- WI20 (PAT-8): severe MS below 1.0 cm2 by every method ----
+  {
+    const g = 'Severe MS: valve area below 1.0 cm2 by every method (review 13, PAT-8)';
+    const sS = hemoSummary(PATHS.ms), sM = hemoSummary({ mitralStenosis: true, grade: 'moderate' });
+    check(g, 'severe MS: Hakki MVA', sS.mvaHakki, [0.75, 0.92], 'cm2');
+    check(g, 'severe MS: 220/PHT on the solved inflow', 0.22 / sS.pht, [0.75, 0.95], 'cm2', `PHT ${(sS.pht * 1000).toFixed(0)} ms`);
+    check(g, 'severe MS: mean gradient at the case heart rate', sS.meanGradMV, [12, 22], 'mmHg');
+    check(g, 'severe MS: PASP', sS.PASP, [45, 65], 'mmHg');
+    check(g, 'moderate MS: Hakki MVA (grade unchanged)', sM.mvaHakki, [1.2, 1.4], 'cm2');
+    check(g, 'moderate MS: 220/PHT on the solved inflow (grade unchanged)', 0.22 / sM.pht, [1.2, 1.4], 'cm2');
+    // the PHT a learner measures on the drawn CW envelope (A4C mitral CW): the slope never reaches E/sqrt(2) before
+    // the A wave, so it is extrapolated — from the E peak to the pre-A minimum, and by least squares over 20-80 % of the descent
+    const sp = renderDoppler('A4C', 0.62, PATHS.ms, { color: false, site: 'mvCw' }).spec, n = sp.cols, env = sp.envPos, dt = sS.cycle / n;
+    let iE = -1, E = 0; for (let c = 0; c < n; c++) { const ph = c / n; if (ph > 0.45 && ph < 0.8 && env[c] > E) { E = env[c]; iE = c; } }
+    let iA0 = iE, mn = E; for (let c = iE; c < n && c / n <= 0.86; c++) if (env[c] < mn) { mn = env[c]; iA0 = c; }
+    const pht = (slope) => (E - E / Math.SQRT2) / slope * 1000;
+    const s1 = (E - mn) / ((iA0 - iE) * dt);
+    let sx = 0, sy = 0, sxx = 0, sxy = 0, k = 0;
+    for (let c = iE; c <= iA0; c++) { const f = (env[c] - mn) / (E - mn); if (f < 0.2 || f > 0.8) continue; const t = (c - iE) * dt; sx += t; sy += env[c]; sxx += t * t; sxy += t * env[c]; k++; }
+    const s2 = -(k * sxy - sx * sy) / (k * sxx - sx * sx);
+    check(g, 'severe MS: 220/PHT on the drawn CW envelope (E peak to the pre-A minimum)', 220 / pht(s1), [0.75, 0.98], 'cm2', `E ${E.toFixed(2)} m/s, PHT ${pht(s1).toFixed(0)} ms`);
+    check(g, 'severe MS: 220/PHT on the drawn CW envelope (least squares, 20-80 % of the descent)', 220 / pht(s2), [0.75, 0.98], 'cm2', `PHT ${pht(s2).toFixed(0)} ms`);
   }
   SECTION = sec0;
 }

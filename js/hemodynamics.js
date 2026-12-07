@@ -124,8 +124,15 @@ const TR = 0.14;              // relaxation: activation decays back to zero
 // the RA keeps its pressure (raDesc), so T1 follows M1 by ~25 ms. (Before the
 // annular descent was modelled the RA kick had to lag the LA's, -0.02, to hold
 // the tricuspid valve open that long.)
-// A pathology may override it (p.raLead: the ASD's shunt calibration).
-export const RV_TIMING = { delay: 0.03, contract: 0.41, relax: 0.075, raLead: 0.02 };
+// (review 13, MOT-2: -0.008. The RA booster is now broader (raW, raW2 ~0.09-0.1):
+// it starts to rise ~70 ms before the LA's and peaks with it (~7 ms after), and
+// its relaxation — the start of the x descent — overlaps the QRS:
+// with the review-12 lead of 0.02 and a narrow kick the RA had fully relaxed
+// ~60 ms before the RV contracted and the veins' rebound made the largest
+// hepatic-vein forward wave a pre-ejection surge.)
+// A pathology may override it (p.raLead: the ASD's shunt calibration); the
+// lesions that keep the review-12 right atrium (RA_LEGACY) use 0.02.
+export const RV_TIMING = { delay: 0.03, contract: 0.41, relax: 0.075, raLead: -0.008 };
 const NSAMPLE = 240;          // samples stored per output cycle
 const STEPS = 3000;           // integration steps per cycle
 const NCYCLE = 60;            // cycles run to reach the limit cycle (the right heart's volumes settle slowly)
@@ -147,9 +154,16 @@ function activation(tau, tr = TR, tc = TC) {
 // just as the ventricle contracts (mitral closure at the QRS, T1 ~25 ms later);
 // wrap-safe so its tail continues across tau = 0. It raises the LA elastance, so
 // the a-wave and the A wave come out of the LA volume it holds.
-function atrialAct(tau, at = 0.905, w = 0.045) {
-  let dd = tau - at; dd -= Math.round(dd);
-  const d = dd / w;
+// w2 (optional): the width after the peak (the relaxation), when it differs from
+// the rise's (the right atrium, rightHeartParams raW2)
+// (the rise takes the 4 w before the peak and the relaxation the rest of the
+// cycle: with the two sides split half a cycle from the peak, a slow relaxation —
+// w2 ~0.3 in the failing right atrium of MS — was still at 5 % there and the RA
+// pressure stepped, a spike on the caval flow in late systole)
+function atrialAct(tau, at = 0.905, w = 0.045, w2 = w) {
+  let dd = tau - at; dd -= Math.floor(dd);
+  if (dd > Math.max(0.5, 1 - 4 * w)) dd -= 1;
+  const d = dd / (dd > 0 ? w2 : w);
   return Math.exp(-d * d);
 }
 
@@ -163,6 +177,14 @@ const LA_LEGACY = { ElaMin: 0.20, aWave: 1.1, kLa: 0, Rpv: 0.040, laDesc: 20, V0
   // characteristic impedance and a larger LVOT inertance; review 12 rounded the
   // normal ejection, see circParams)
   Lao: 0.0015, Zc: 0.08, Cao: 1.5, Rsys: 0.95 };
+// The review-12 right heart (RV elastances, RA booster and its timing, the annular
+// descent without its diastolic return, the central veins) that the lesions with
+// their own remodelled right heart were calibrated on (circParams applies it before
+// their overrides). Review 13 retuned the normal right heart (circParams); these
+// cases keep their graded PASP / RAP / TR / shunt / tamponade calibration.
+const RA_LEGACY = { Ermax: 0.62, Ermin: 0.034, V0rv: 20, Era: 0.13, aRa: 1.0, raW: 0.045, raW2: null, V0ra: 8,
+  raDesc: 38, raDescRet: null, Csv: 6, svLink: 0.3, raLead: 0.02, Rpvr: 0.085 };
+const legacyRA = (path) => !!(path.rvpo || path.tr || path.asd || path.tamponade || path.dilated || path.mitralStenosis);
 
 // Per-pathology circulation parameters. Normal values are calibrated to
 // EDV≈121, ESV≈47, EF≈61%, aortic ~125/76, LVEDP≈8.
@@ -266,16 +288,33 @@ function circParams(path) {
     // pressure is not prescribed: it rises until the RV pumps that return. RV
     // systolic pressure, PA pressure, RAP, the TR jet (RV-RA gradient) and the
     // VSD / ASD gradients all come from these solved curves.
-    Ermax: 0.62, // RV end-systolic elastance
-    Ermin: 0.034, // RV passive elastance
-    // RV unstressed volume (review 12: 30 gave a low-normal RVEF of 51 %; 20 gives
-    // ~55 %, RVEDV ~127 mL — mid-normal by CMR — which the drawn RV now ejects)
-    V0rv: 20,
+    // (review 13, MOT-2/MOT-4: the normal right heart retuned together — RV
+    // elastances, RA booster and its timing, the annular descent and its diastolic
+    // return, the central veins — on a sweep over the hepatic-vein, tricuspid-inflow
+    // and RA-pressure targets. Review 12's very compliant RV (Ermin 0.034) rose only
+    // ~1 mmHg through the E wave and, with the RA capacity squeezed back as fast as
+    // the RV refilled, the RA-RV gradient never reversed: a monophasic tricuspid
+    // plateau peaking ~170 ms after opening, no y descent. A stiffer RV (Ermin
+    // 0.0495) with a stronger end-systolic elastance (1.0; V0rv 31 keeps RVEDV ~123
+    // mL and RVEF ~57 %) gives E ~115 ms after opening, a trough ~0.43 E, DT ~210
+    // ms and a separate A, E/A ~1.3, with the RV ejection one wave, longer than the
+    // LV's (pulmonic opening ~17 ms before the aortic, T1 ~28 ms after M1). Lesions
+    // with their own remodelled right heart keep the review-12 values, RA_LEGACY.)
+    Ermax: 0.784, // RV end-systolic elastance
+    Ermin: 0.0472, // RV passive elastance
+    // RV unstressed volume (review 12: 30 gave a low-normal RVEF of 51 %, 20 gave
+    // ~55 %; review 13: 25.2 with the stiffer, stronger RV gives RVEF ~57 %, RVEDV
+    // ~123 mL — mid-normal by CMR — which the drawn RV ejects)
+    V0rv: 25.2,
     Rtv: 0.005, Ltv: 0.0008,   // tricuspid resistance / inertance
     Rpvl: 0.003, Lpa: 0.00135, // pulmonary valve resistance / RVOT inertance (review 12: 0.0012 -> 0.00135,
                                // the normal RVOT envelope's rounded peak, acceleration time ~125 ms)
     Zpa: 0.025, Cpa: 3.2,      // PA characteristic impedance / compliance
-    Rpvr: 0.085, // pulmonary vascular resistance (~1.4 Wood units)
+    // pulmonary vascular resistance (~1.3 Wood units; review 13: 0.078, not 0.085 —
+    // the retuned, stiffer and stronger normal RV with its higher RAP had lifted the
+    // normal RV systolic pressure by ~1 mmHg to 30; lesions with the review-12 right
+    // heart keep 0.085 through RA_LEGACY unless they set their own)
+    Rpvr: 0.078,
     // Pulmonary wave reflection: the forward pressure wave (Zpa x Qpa) returns
     // from the arterioles as a reflected wave of relative size reflG after a
     // round-trip time reflT (s). In the normal, compliant, low-resistance bed it
@@ -291,16 +330,24 @@ function circParams(path) {
     // LV's (the septum bowed into the LV in the late, prolonged RV systole of
     // pressure overload) a share kVI of the difference is added to the LV pressure.
     kVI: 0,
-    Era: 0.13,   // passive RA elastance
+    // passive RA elastance (review 13: 0.407 over a 13 mL unstressed volume, a
+    // stiffer RA whose pressure falls with its volume as it empties into the
+    // filling RV — the y descent, ~1.15 mmHg in the 0.12 cycle after opening)
+    Era: 0.407,
     // RA booster (activation raises Era by aRa x Era, timed by RV_TIMING.raLead).
     // The normal RA's a-wave stands at or just above its v-wave (review 12, MOT-7).
     // The x descent of the annulus (raDesc) lowers the v-wave, so a booster of 1.0
-    // gives a ~4.4, v ~3.6 mmHg; without the descent 1.0 left v > a (the left-atrial
-    // pattern), and 1.5 with it doubles the hepatic-vein atrial reversal (~0.26 m/s
-    // against the normal ~0.13) and pushes the tricuspid E/A below 1.
-    aRa: 1.0,
-    raW: 0.045,  // RA activation width (atrialAct; heart rate scales it)
-    V0ra: 8,     // RA unstressed volume
+    // gave a ~4.4, v ~3.6 mmHg; without the descent 1.0 left v > a (the left-atrial
+    // pattern). (review 13: over the stiffer RA a booster of 0.87 gives a ~5.8, v
+    // ~4.9 mmHg and a hepatic-vein atrial reversal ~0.10 m/s lasting ~55 ms.)
+    aRa: 0.873,
+    // RA activation width (atrialAct; heart rate scales it): review 13, 0.092
+    // (was 0.045) with a relaxation width raW2 0.098 — a booster that rises over
+    // ~75 ms and relaxes into the QRS, so the AR wave is smooth and the atrial
+    // relaxation hands over to the annular descent without a pre-ejection forward
+    // surge in the hepatic veins
+    raW: 0.0919, raW2: 0.0977,
+    V0ra: 13,    // RA unstressed volume
     Rsv: 0.018,  // systemic vein -> RA resistance (phasic caval S / D inflow)
     // Tricuspid annular descent: as the RV long axis shortens in systole the
     // tricuspid annulus is pulled toward the apex (TAPSE ~2-2.5 cm over a ~9 cm2
@@ -310,7 +357,16 @@ function circParams(path) {
     // trace (S > D). Follows the RV volume ratio, rho_RV^0.24, as laDesc does the LV's.
     // (38 mL at an RV ejection fraction of 0.6: hepatic S/D ~1.6 with the solved
     // RV of review 12, RVEF ~55 %; a pathology may override it, rightHeartParams.)
-    raDesc: 38,
+    // (review 13: 38.6 mL with the retuned RV, hepatic S/D ~1.4)
+    raDesc: 38.6,
+    // ... and its diastolic return (review 13, MOT-4; null: none). Review 12's
+    // descent followed the RV volume in diastole too, so as the RV refilled the RA
+    // capacity shrank as fast and the RA pressure was held up after tricuspid
+    // opening (no y descent, a monophasic tricuspid inflow). The annulus returns on
+    // its own clock: [t0, t1, fe, te] (cycle fractions after tricuspid opening) — a
+    // share fe of the capacity held at opening is released over te, the rest over
+    // [t0, t1] (smoothsteps); the RA empties into the filling RV, the y descent.
+    raDescRet: [0.266, 0.469, 0.455, 0.2445],
     kLv: 0, Vk: 0, // restrictive LV: extra passive stiffness kLv (mmHg/mL2) above volume Vk (mL)
     Atr: 0,      // effective TR orifice (cm2), Bernoulli
     Ppc: 0,      // pericardial pressure (mmHg), added to every chamber (tamponade)
@@ -335,7 +391,16 @@ function circParams(path) {
     // drawn IVC over 4.6-9 mmHg) they are stiff (CsvMin), and a tall a or c-v wave
     // meets the whole Rsv instead of driving a fast backward jet through the
     // junction alone (hepatic reversal ~0.5 m/s in severe TR or PH, not 1.5).
-    Csv: 6, CsvMin: 0.3, svLink: 0.3,
+    // (review 13, MOT-2: Csv 2.08, svLink 0.585, was 6 / 0.3. The soft segment stored
+    // the atrial backflow and returned it as a rebound: the largest hepatic forward
+    // wave, ~0.47 m/s, came ~65 ms before contraction, larger than S. Stiffer
+    // veins behind a longer junction keep the AR and return it as a small wave:
+    // the normal S peaks at ~0.25 of the cycle, any earlier forward peak <= 0.5 S.)
+    Csv: 2.08, CsvMin: 0.3, svLink: 0.585,
+    // Lsv: inertance of the blood column in the caval junction (mmHg s2/mL; 0: none,
+    // the junction is the plain resistance above — every case but tamponade, whose
+    // block explains it)
+    Lsv: 0,
   };
   // graded severity (mild/moderate/severe) for valve lesions; default severe so
   // presets that set only the flag keep their original "severe by design" behaviour.
@@ -352,6 +417,7 @@ function circParams(path) {
   // remodelled LA (MR, MS, DCM) keep the earlier calibration (LA_LEGACY).
   Object.assign(p, LA_NORMAL);
   if (path.mr || path.mitralStenosis || path.dilated || path._legacyLA) Object.assign(p, LA_LEGACY);
+  if (legacyRA(path)) Object.assign(p, RA_LEGACY);
   if (path.aorticStenosis) {                                      // small AVA → LV pressure overload
     p.Rao = ({ mild: 0.068, moderate: 0.125, severe: 0.268 })[g];
     p.Emax = ({ mild: 3.85, moderate: 4.3, severe: 4.72 })[g];   // compensatory, well above normal (2.7)
@@ -392,7 +458,27 @@ function circParams(path) {
       // prominent Ar of a raised LVEDP (Ar >= 0.35 m/s; ASE/EACVI 2016). The LA
       // keeps a weak booster (aWave 0.9 of a stiff, dilated atrium); a lower vein
       // resistance (Rpv) lets the kick reach the veins.
-      severe: { Emax: 0.60, Emin: 0.075, V0: 30, Rsys: 1.30, Cao: 1.4, Pla0: 18, ElaMin: 0.35, V0la: 40, aWave: 0.9, laDesc: 8, Rpv: 0.035, kLv: 0.45, Vk: 222 },
+      // (review 13, MOT-8. With the review-12 timing (aAt 0.905) the A wave stopped
+      // at the a-wave peak, ~80 ms before contraction, the LA had relaxed fully
+      // before the QRS — a silent pre-QRS gap — and the A wave's momentum pushed
+      // ~1.4 mL into the steep top of the LV curve: LVEDP 9-10 mmHg above the a-wave
+      // peak. A later kick against a limb that rises like a wall (kLv 0.45 above
+      // 222 mL, or 0.097 above 221 mL) met a ventricle that the mid-diastolic
+      // conduit flow had already filled onto the limb: the PW trace showed that
+      // passive flow as a hump of ~0.3 m/s rising from the P-wave onset and
+      // peaking ~60 ms before the a wave, with the kick itself moving < 1 mL or
+      // adding a second small bump behind a notch. So the limb is gradual (kLv
+      // 0.015 above 200 mL): the restrictive ventricle stiffens progressively from
+      // the end of the E wave, the E wave runs into it and stops (flow ~0.04 m/s
+      // in mid-diastole, no conduit hump), and the atrium contracts late and long
+      // (aAt 0.953, aW 0.066; booster 0.69) with a low vein resistance (Rpv
+      // 0.025). The trace has ONE late-diastolic wave, made by the atrial
+      // contraction: A ~0.34 m/s peaking with the LA a wave (phase ~0.92), below
+      // 0.1 m/s ~35 ms before contraction with the atrium still contracting;
+      // LVEDP sits ~2 mmHg above the a-wave peak; E/A ~3.2, DT ~120 ms, PV Ar
+      // ~0.4 m/s ending ~10 ms after the A.)
+      severe: { Emax: 0.60, Emin: 0.0742, V0: 30, Rsys: 1.30, Cao: 1.4, Pla0: 18, ElaMin: 0.35, V0la: 40, aWave: 0.69, laDesc: 8, Rpv: 0.025, kLv: 0.015, Vk: 200,
+        aAt: 0.953, aW: 0.066, Lmv: 0.00063 },
     }[dcmSeverityOf(path)]);
   }
   // DCM: annular dilatation and leaflet tethering leave a central FUNCTIONAL MR
@@ -477,7 +563,12 @@ function circParams(path) {
     // pericardial constraint, filling is a short E (the ventricle soon full) and
     // a preserved A from both atria — in each respiratory phase — instead of one
     // wave fused across the short diastole
-    Object.assign(p, { TR: 0.105, TRrv: 0.047, aAt: 0.913, aW: 0.038, raW: 0.0225, raLead: -0.014 });
+    // (review 13, MOT-2: the RA booster rises as briefly as before, raW, peaks ~3 ms
+    // after the LA's, raLead, and relaxes over about twice that, raW2; see
+    // rightHeartParams. A relaxation slower still, 0.08, held the emptied atrium
+    // below its unstressed volume at the QRS, and the drawn inversion then closed
+    // the RA lumen under the free wall.)
+    Object.assign(p, { TR: 0.105, TRrv: 0.047, aAt: 0.913, aW: 0.038, raW: 0.02, raW2: 0.045, raLead: -0.0054 });
     // and the LV contracts harder (inotropy): the small, underfilled LV stays
     // hyperdynamic, LVEF ~57 % (not the borderline-low EF of a normal LV that
     // fills to only ~65 mL)
@@ -500,7 +591,7 @@ function circParams(path) {
   if (s !== 1) {
     p.TC *= s; p.TR *= s; p.TCrv *= s; p.TRrv *= s;
     p.rvDelay *= s * s;                                  // conduction: constant in seconds
-    p.aAt = 1 - (1 - p.aAt) * s; p.aW *= s; p.raW *= s;
+    p.aAt = 1 - (1 - p.aAt) * s; p.aW *= s; p.raW *= s; if (p.raW2) p.raW2 *= s;
     p.raLead = (p.raLead != null ? p.raLead : RV_TIMING.raLead) * s;
     // the filling waves keep pace: the E wave's time course (acceleration and
     // deceleration, the heart-rate-corrected DT/sqrt(RR)) is set by the inflow
@@ -531,7 +622,28 @@ function rightHeartParams(path, g) {
   // one, so it still holds pressure as the LV starts to fill)
   if (path.rvpo) Object.assign(r, { Rpvr: 0.78, Ermax: 0.81, Ermin: 0.0898, V0rv: 26.6, Era: 0.0567, V0ra: 37, Atr: 0.0997, Cpa: 1.2,
     Zpa: 0.045, reflG: 1.0, reflT: 0.065, Lpa: 0.0009, TRrv: 0.12, aRa: 1.0 });
-  if (path.mitralStenosis) Object.assign(r, { Rpvr: ({ mild: 0.12, moderate: 0.22, severe: 0.40 })[g], Ermax: 0.425, Ermin: 0.0544, V0rv: 26, Cpa: 2.2, Atr: g === 'severe' ? 0.04 : 0, TRrv: 0.09 });
+  // (review 13, MOT-2: the right atrium of MS. With the review-12 kick — brief,
+  // fully relaxed before contraction — the largest hepatic-vein forward wave was
+  // the rebound of its relaxation, an end-diastolic surge 3 x the systolic wave;
+  // moving the kick ~35 ms behind the LA's only carried that wave past the QRS,
+  // into the long isovolumic contraction of the failing RV (pulmonic opening at
+  // phase 0.18), and made the RA contract after the LA. Now the RA contracts
+  // first again (raLead 0.019: its a wave peaks ~30 ms before the LA's, the
+  // tricuspid A with the mitral A, tricuspid closure ~25 ms after contraction
+  // onset) with a softer booster (aRa 0.81) that rises over ~60 ms and relaxes
+  // slowly, raW2 0.31 — the pressure-loaded, hypertrophied atrium relaxes through
+  // systole, so its refilling and the annular descent (raDesc 48) make one
+  // systolic wave that peaks in mid-ejection, behind the stiffer central veins of
+  // the normal heart: no forward peak before the pulmonic valve opens above
+  // ~0.7 x S. a ~12, v ~8.6, mean ~8.7 mmHg.)
+  // (review 13, PAT-8: the severe valve at 0.85 cm2 passes less flow — cardiac output
+  // 3.4, was 3.7 L/min — so at the old resistance the PA pressure and the RV volume
+  // fell with it, TR Vmax 3.39 m/s: an 'intermediate' probability of pulmonary
+  // hypertension and an RV no longer dilated. Severe: Rpvr 0.455 and an RV
+  // end-systolic elastance of 0.40 keep the case as it was — PASP ~61 mmHg, TR Vmax
+  // ~3.5 m/s, RAP ~8.8, RVEDV ~215 mL.)
+  if (path.mitralStenosis) Object.assign(r, { Rpvr: ({ mild: 0.12, moderate: 0.22, severe: 0.455 })[g], Ermax: g === 'severe' ? 0.40 : 0.425, Ermin: 0.0544, V0rv: 26, Cpa: 2.2, Atr: g === 'severe' ? 0.04 : 0, TRrv: 0.09,
+    raW: 0.07, raW2: 0.31, raLead: 0.019, aRa: 0.81, raDesc: 48.3, Csv: 2.5, svLink: 0.43 });
   // TR: the RV-RA gradient falls as the regurgitant volume swells the RA v-wave;
   // (review 12: the TR flows only in systole and isovolumic relaxation, simulate)
   // severe TR comes with a mildly raised PA pressure and a plethoric IVC (RAP ~12)
@@ -552,15 +664,33 @@ function rightHeartParams(path, g) {
     // resist less than normal veins, so the end-diastolic forward flow is small
     // when the c-v wave arrives and the systolic reversal is well above any
     // forward systolic flow: reversed / forward ~1.7.)
-    severe: { Atr: 0.9, Era: 0.4, V0ra: 80, aRa: 0.1, raDesc: 0, Rsv: 0.012, V0rv: 23.5, Ermin: 0.065, Ermax: 0.55, Rpvr: 0.199 },
+    // (review 13, MOT-4: Rtv / Ltv at 0.4 / 0.45 of the normal valve's — the annulus
+    // of severe functional TR is dilated to about twice the normal area, and inflow
+    // resistance and inertance fall with it. At tricuspid opening the giant v wave
+    // stands ~9 mmHg above the relaxing RV; through the normal valve's inertance that
+    // gradient accelerated the inflow slowly to a long, low E, 0.72 m/s at the tips.
+    // Through the dilated annulus the returning regurgitant volume is a tall, brief
+    // E above 1 m/s — one of the supportive signs of severe TR — on a steep y descent.)
+    severe: { Atr: 0.9, Era: 0.4, V0ra: 80, aRa: 0.1, raDesc: 0, Rsv: 0.012, V0rv: 23.5, Ermin: 0.065, Ermax: 0.55, Rpvr: 0.199, Rtv: 0.002, Ltv: 0.00036 },
   })[g]);
   if (path.dilated) Object.assign(r, ({
     borderline: { Ermax: 0.5, Ermin: 0.04 }, impaired: { Ermax: 0.4, Ermin: 0.055, V0rv: 40 },
-    severe: { Ermax: 0.235, Ermin: 0.078, V0rv: 36, Era: 0.182, V0ra: 23, aRa: 0.4 },
+    // (review 13, MOT-2: as in MS, the failing right atrium contracts before the
+    // left — raLead 0.045 on the late, long LA kick, aAt 0.953: its a wave peaks
+    // ~30 ms before the LA's, the tricuspid A with the mitral A — and relaxes slowly
+    // through systole, raW2 0.30, behind the stiffer central veins of the normal
+    // heart. With a brief kick that had relaxed by the QRS the largest hepatic-vein
+    // forward wave was the rebound of that relaxation in isovolumic contraction,
+    // 1.2-1.5 x the systolic wave that followed; now the forward flow builds to a
+    // low mid-systolic S, about equal to D — the blunted S of a raised RA pressure)
+    severe: { Ermax: 0.235, Ermin: 0.078, V0rv: 36, Era: 0.182, V0ra: 23, aRa: 0.4, raW: 0.07, raW2: 0.30, raLead: 0.045, Csv: 2.5, svLink: 0.43 },
   })[dcmSeverityOf(path)]);
   // (ASD: a vigorous RA kick ~30 ms ahead of the LA's opens the dip in the L->R
   // flow; the volume-loaded atria contract a little later in diastole)
-  if (path.asd) Object.assign(r, { Ermin: 0.02, V0rv: 60, Era: 0.1, V0ra: 25, aRa: 3, aAt: 0.915, raLead: 0.035 });
+  // (review 13, PAT-6: the dilated annulus of the volume-loaded right heart leaks a
+  // trivial TR, Atr 0.03 cm2, whose jet carries the raised RV systolic pressure —
+  // the PASP the learner measures)
+  if (path.asd) Object.assign(r, { Ermin: 0.02, V0rv: 60, Era: 0.1, V0ra: 25, aRa: 3, aAt: 0.915, raLead: 0.035, Atr: 0.03 });
   if (path.tamponade) {
     // (review 12, MOT-9: at its sinus tachycardia the RA keeps ~20-30 mL into late
     // diastole — a compliant atrium over a larger unstressed volume — so both atria
@@ -583,10 +713,32 @@ function rightHeartParams(path, g) {
     // A slightly stiffer RV (Ermin 0.018) ends the short E sooner and the RA
     // booster (aRa 4.8) is retuned to the larger atrial preload the descent leaves:
     // tricuspid A/E ~0.9-0.95, the A 7-13 % above the E-wave trough.)
-    Object.assign(r, { Ppc: 14, Kpc: 0.125, Era: 0.123, V0ra: 11.6, Ermin: 0.018, V0rv: 20, laOff: 3.7, respLa: 0.58, septShift: 0.33, V0la: 15, aWave: 9.4, aRa: 4.8,
-      raDesc: 10, Rsv: 0.009 });
-    // (vr: the venous return, up in inspiration as the pleural pressure falls)
-    if (path.resp === 'insp') r.vr = 1.47;
+    // (review 13, MOT-2: the caval junction also carries the inertia of its blood
+    // column, Lsv. The plethoric cavae are stiff — no soft segment takes up the
+    // atrial kick — so the kick has to move the whole column, which a contraction
+    // of 10-20 ms cannot: the 16-ms reversal spikes and the forward rebounds that
+    // drew vertical streaks before each QRS on the hepatic-vein strip are gone.
+    // What reverses the flow now is the atrium's own filling. The RA fills while
+    // the ventricles eject (the only time the tamponaded heart's volume falls: the
+    // S wave, ~0.4-0.5 m/s), the constrained RV takes part of that in its short E,
+    // and the rest returns to the cavae through the low junction resistance (Rsv
+    // 0.005, was 0.009): a smooth diastolic reversal of ~0.14 m/s over ~80 ms, every
+    // wave slower than 25 mL/s per 4 ms. For that the RA is more compliant (Era
+    // 0.083, was 0.123) inside a slightly stiffer sac (Kpc 0.143), with a weaker
+    // booster (aRa 3.06) whose relaxation is slower than its rise (circParams raW2).
+    // Tricuspid A/E 0.74 in expiration and 0.94 in inspiration, the A 9-22 % above
+    // the E-wave trough; the mitral E falls ~29 % and the tricuspid E rises ~44 %
+    // in inspiration; pulsus ~28 mmHg.
+    // Still open: the reversal is as large in inspiration as in expiration. Each
+    // breath is its own steady state, so the expiratory fall in venous return is a
+    // shift of the mean by ~50 mL/s, small against the ~±150 mL/s the RA exchanges
+    // with the cavae in a beat; and a reversal twice the normal AR needs slopes
+    // above 25 mL/s per 4 ms in inspiration.)
+    Object.assign(r, { Ppc: 14, Kpc: 0.1426, Era: 0.0834, V0ra: 11.59, Ermin: 0.018, V0rv: 20, laOff: 3.7, respLa: 0.58, septShift: 0.33, V0la: 15, aWave: 9.4, aRa: 3.061,
+      raDesc: 8.601, Rsv: 0.005, Lsv: 0.0004017 });
+    // (vr: the venous return, up in inspiration as the pleural pressure falls;
+    // 1.52, was 1.47, with the retuned atrium: RVEDV 104 mL in inspiration as before)
+    if (path.resp === 'insp') r.vr = 1.52;
     if (path.resp === 'exp') r.vr = 0.75;
   }
   return r;
@@ -614,7 +766,10 @@ const orifice = (A, dP) => (A > 0 ? A * 50 * dP / Math.sqrt(Math.abs(dP) + 0.05)
 // Mitral valve area (cm^2) per grade: the ONE area the leaflet geometry (planimetry)
 // is drawn to. circParams' Rmv/Pla0 are tuned so the Hakki area of the solved
 // circulation agrees with it (verify-anatomy checks this).
-export const MS_AREA = { mild: 1.8, moderate: 1.3, severe: 0.95 };
+// (review 13, PAT-8: severe 0.85, not 0.95, so the teaching case sits clearly
+// below the 1.0 cm2 severe cut-off by every method — the Hakki area ~0.90, the
+// pressure half-time ~250 ms (220/PHT ~0.88) and planimetry — instead of on it)
+export const MS_AREA = { mild: 1.8, moderate: 1.3, severe: 0.85 };
 
 // Normalise a pathology's severity grade to 'mild' | 'moderate' | 'severe'.
 // Default 'severe' preserves the original single-severity presets.
@@ -650,11 +805,15 @@ function simulate(path) {
   // pulmonary-valve flows, and the systemic venous pressure that feeds the RA
   let Vrv = 140, Vra = 45, Ppa = 14, Qtv = 0, Qpa = 0;
   let rvEdvPrev = 140, rvEdvRun = 0;  // last cycle's RV EDV (tricuspid annular-descent reference)
+  // the RA descent's diastolic return (raDescRet): the capacity held at tricuspid
+  // opening, and the time since (cycle fractions); rvSys: the RV has contracted
+  let descHold = 0, tSinceTvo = 1, rvSys = false;
   let qsysSum = 0, qvrTarget = 85 * p.vr, praSum = 0, Psv = 4 + p.Ppc + p.Rsv * qvrTarget;
   // compliant central veins (see circParams): junction / upstream resistances,
   // the vein pressure and its compliance (set each cycle from the mean RAP)
   const RsvJ = p.Rsv * p.svLink, RsvU = p.Rsv - RsvJ;
   let Pcv = Psv - RsvU * qvrTarget, Ccv = p.Csv;
+  let QvrI = qvrTarget;   // the inertial caval flow (Lsv)
   let ppaSum = 0, ppaMean = Ppa, pulseSum = 0, pulseMean = 0;
   let vtotSum = 0, vtotMean = Vlv + Vla + Vrv + Vra;
   // pulmonary wave reflection: coefficient and round-trip delay (see circParams)
@@ -717,8 +876,16 @@ function simulate(path) {
       // (descRa: the tricuspid annulus descends as the RV ejects and enlarges the
       // RA, the x-descent; it follows the RV volume, so it runs on the RV's clock)
       if (Vrv > rvEdvRun) rvEdvRun = Vrv;
-      const descRa = p.raDesc ? p.raDesc * Math.max(0, 1 - Math.pow(Math.min(1, Vrv / rvEdvPrev), 0.24)) / descNorm : 0;
-      const Pra = p.Era * (1 + p.aRa * atrialAct(tau, p.aAt - (p.raLead != null ? p.raLead : RV_TIMING.raLead), p.raW)) * (Vra - p.V0ra - descRa) + Ppc;
+      let descRa = p.raDesc ? p.raDesc * Math.max(0, 1 - Math.pow(Math.min(1, Vrv / rvEdvPrev), 0.24)) / descNorm : 0;
+      // (after tricuspid opening the annulus returns on its own, slower clock: the
+      // capacity the descent opened is held, then released over raDescRet, so the RA
+      // empties into the filling RV — the y descent — instead of being squeezed
+      // back to its end-diastolic capacity as fast as the RV refills)
+      if (p.raDescRet && descHold > 0) {
+        const [t0, t1, fe = 0, te = 0.1] = p.raDescRet, ss = (u) => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
+        descRa = Math.max(descRa, descHold * (1 - fe * ss(tSinceTvo / te) - (1 - fe) * ss((tSinceTvo - t0) / (t1 - t0))));
+      }
+      const Pra = p.Era * (1 + p.aRa * atrialAct(tau, p.aAt - (p.raLead != null ? p.raLead : RV_TIMING.raLead), p.raW, p.raW2 || p.raW)) * (Vra - p.V0ra - descRa) + Ppc;
       // mitral valve: a diode with resistance AND inertance (semi-implicit, like
       // the aortic outflow below); it opens when LA > LV and shuts as the
       // forward flow decelerates to zero
@@ -730,6 +897,9 @@ function simulate(path) {
         Qtv = (Qtv + dt / p.Ltv * (Pra - Prv)) / (1 + dt * p.Rtv / p.Ltv);
         if (Qtv < 0) Qtv = 0;
       }
+      tSinceTvo += 1 / STEPS;
+      if (aR > 0.5) rvSys = true;
+      else if (rvSys && Qtv > 0) { rvSys = false; descHold = descRa; tSinceTvo = 0; }   // tricuspid opening
       // pulmonary-vein inflow (bidirectional: atrial systole pushes a little back)
       // (the RV's systolic pulse reaches the veins through the pulmonary bed: a
       // share kPv of the PA systolic pressure rise rides on the venous pressure,
@@ -770,9 +940,20 @@ function simulate(path) {
       // caval inflow (phasic) through the compliant central veins: the vein
       // pressure is updated semi-implicitly (stable at any compliance; a stiff
       // vein, Ccv -> 0, is the plain resistance Rsv)
+      // (Lsv > 0: the junction also carries the inertia of its blood column, so the
+      // caval flow follows the vein-to-atrium pressure difference with a lag,
+      // L dQ/dt = Pcv - Pra - RsvJ Q, semi-implicit like the valve inflows; the vein
+      // is then filled from upstream and drained by that flow)
       const kcv = dt / Ccv;
-      Pcv = (Pcv + kcv * (Psv / RsvU + Pra / RsvJ)) / (1 + kcv * (1 / RsvU + 1 / RsvJ));
-      const Qvr = (Pcv - Pra) / RsvJ;
+      let Qvr;
+      if (p.Lsv > 0) {
+        QvrI = (QvrI + dt / p.Lsv * (Pcv - Pra)) / (1 + dt * RsvJ / p.Lsv);
+        Pcv = (Pcv + kcv * (Psv / RsvU - QvrI)) / (1 + kcv / RsvU);
+        Qvr = QvrI;
+      } else {
+        Pcv = (Pcv + kcv * (Psv / RsvU + Pra / RsvJ)) / (1 + kcv * (1 / RsvU + 1 / RsvJ));
+        Qvr = (Pcv - Pra) / RsvJ;
+      }
       praSum += Pra; ppaSum += Ppa;
       const Qlung = (Ppa - Pla) / p.Rpvr;                 // through the pulmonary bed
       const dPasd = p.asdA ? Pla - Pra : 0, dPvsd = p.vsdA ? Plv - Prv : 0;
@@ -849,6 +1030,9 @@ function simulate(path) {
     mrGradMax,              // peak LV-LA gradient while regurgitating (MR jet Vmax = sqrt(/4))
     accelTime: (iQmax - iOpen) * dtS, ejectTime: (iClose - iOpen + 1) * dtS,
     aAt: p.aAt,             // LA activation peak (phase): times the drawn atrium's booster
+    // (review 13, MOT-1: the ventricles' relaxation times, cycle fractions of the
+    // case's own cycle, which time the annuli's diastolic recoil, cardiac-model.js)
+    TRlv: p.TR, TRrv: p.TRrv, rvDelay: p.rvDelay,
     Pla0: p.Pla0,           // chronic LA pressure (drives LA remodelling in the anatomy)
     // intracardiac shunt (ASD / VSD): net left-to-right volume per beat, the
     // pulmonary-to-systemic flow ratio and the shunt-jet velocities (m/s, + = L->R)
@@ -995,7 +1179,12 @@ function inflowMetrics(tr, tw = TW_REF) {
   let pht = cross(Math.SQRT1_2);
   if (pht != null) pht -= tE;
   else {
-    const qA = Q[iAon - 1], tA = (iAon - 1) * dtS;
+    // (review 13, PAT-8: the slope of the ski slope itself, from the E peak to its
+    // lowest point before the A wave; the flow at a fixed phase was read on the
+    // A wave's upstroke in severe MS, which flattened the slope)
+    let iM = iE + 1;
+    for (let i = iE + 1; i < iAon; i++) if (Q[i] < Q[iM]) iM = i;
+    const qA = Q[iM], tA = iM * dtS;
     pht = E > qA ? (tA - tE) * (1 - Math.SQRT1_2) * E / (E - qA) : null;
   }
   // diastasis: the flow nadir between the E and A waves (up to the A-wave upstroke)
