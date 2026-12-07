@@ -5711,6 +5711,82 @@ SECTION = 'Pathology';
     const tri = m ? m.indices.length / 3 : 0;
     check(g3, `3D mesh '${key}': triangles`, tri, [100, 1e7], '');
   }
+  // ---- review 13 (vessels): closed arch and isthmus, occlusion-aware labels (ANA-7)
+  {
+    const { cappedField } = await import('../js/vessels3d.js');
+    const gC = '3D: closed static vessel meshes (ANA-7)';
+    const B = VESSEL_BOX, h = 0.1;
+    for (const key of ['arch', 'desc', 'SVC', 'IVC']) {
+      const v = VESSELS.find((q) => q.key === key);
+      const raw = (x, y, z) => v.fn(x, y, z, GED.A), cap = cappedField(raw);
+      // lumen (field < 0) on each box face: the raw field (only the inferior -z
+      // exits of the descending aorta and IVC may cross) and the capped field the
+      // app meshes (nothing may cross)
+      let side = 0, capped = 0;
+      for (let ax = 0; ax < 3; ax++) for (const hi of [0, 1]) {
+        const u = (ax + 1) % 3, w = (ax + 2) % 3;
+        for (let a = B.min[u]; a <= B.max[u]; a += h) for (let b = B.min[w]; b <= B.max[w]; b += h) {
+          const q = [0, 0, 0]; q[ax] = hi ? B.max[ax] : B.min[ax]; q[u] = a; q[w] = b;
+          if (!(ax === 2 && !hi) && raw(...q) < 0) side += h * h;
+          if (cap(...q) < 0) capped += h * h;
+        }
+      }
+      check(gC, `'${key}': lumen on the VESSEL_BOX faces other than the inferior exits (raw field)`, side, [0, 0.01], 'cm2', 'b262fd2: arch 3.57 (isthmus 2.69 + LSA end 0.84), desc 1.60, all on the +x face');
+      check(gC, `'${key}': lumen on any VESSEL_BOX face (capped field, as meshed)`, capped, [0, 0.01], 'cm2', 'b262fd2 (uncapped): desc -z 4.80, IVC -z 2.83');
+      const m = buildMesh(cap, B, VESSEL_CELL), E = new Map(), I = m.indices;
+      for (let t = 0; t < I.length; t += 3) for (let k = 0; k < 3; k++) { const a = I[t + k], b = I[t + (k + 1) % 3]; const kk = a < b ? a * 1e7 + b : b * 1e7 + a; E.set(kk, (E.get(kk) || 0) + 1); }
+      let open = 0; for (const n of E.values()) if (n === 1) open++;
+      check(gC, `'${key}': open (boundary) edges of the mesh`, open, [0, 0], '', 'b262fd2: arch 32, desc 40 (14 +x, 26 -z), IVC 18');
+    }
+    // labels: at the view-preset cameras (oblique to the imaging plane, as
+    // heart3d.setCameraForView; target and distance as the app frames the heart)
+    // the labels heart3d shows (thorax3d labelOccluders, then declutterLabels) are
+    // checked with an independent fine ray march (0.05 cm) for another structure
+    // more than LABEL_OCCLUDE_FRONT in front of the anchor (the owner's lumen and
+    // the wall within LABEL_OWN_WALL of it excepted)
+    const TH = await import('../js/thorax3d.js');
+    const AN = await import('../js/anatomy.js');
+    const gL = '3D: labels not printed over another structure (ANA-7)';
+    const A0 = geometryAt(0, {}).A, LB = TH.structureLabels(A0), labels = [...LB.heart, ...LB.context];
+    const parts = [['myocardium', (x, y, z) => AN.myoDist(x, y, z, A0)],
+      ...['LV', 'RV', 'LA', 'RA', 'LAA', 'PV', 'AOROOT', 'PA', 'ARCH', 'DESC', 'SVC', 'BCV', 'IVC'].map((k) => [k, (x, y, z) => AN.lumenDist(x, y, z, A0, k)]),
+      ['stomach', (x, y, z) => Math.max(AN.stomachDist(x, y, z) - 0.45, -AN.diaphragmBelow(x, y, z))]];
+    const T3 = [-0.66, -0.14, 0.72], D3 = 53.8;   // the app's framing (heart3d.setCameraForView, measured in the browser)
+    for (const [vn, tee] of [['PSAX', 0], ['ME4C', 1], ['PLAX', 0], ['A4C', 0]]) {
+      const pr = (tee ? TEE_VIEWS : TTE_VIEWS)[vn].probe(A0);
+      const d = TH.cameraDirForPlane(pr.normal, !!tee, pr.pos), C = T3.map((t, i) => t + d[i] * D3);
+      const occ = TH.labelOccluders(A0, labels, C);
+      const open = labels.map((l, i) => i).filter((i) => !occ[i]);
+      const shown = TH.declutterLabels(open.map((i) => labels[i]), d, TH.CAMERA_UP, 0.15, TH.labelPriority(!!tee)).map((k) => open[k]);
+      const bad = [];
+      for (const i of shown) {
+        const [text, p] = labels[i], own = TH.labelOwner(text);
+        const seg = sub(C, p), len = Math.hypot(...seg), u = mul(seg, 1 / len);
+        for (let s = TH.LABEL_OCCLUDE_FRONT; s < Math.min(len, 30); s += 0.05) {
+          const q = add(p, mul(u, s));
+          if (own.length && Math.min(...parts.filter(([k]) => own.includes(k)).map(([, f]) => f(...q))) < TH.LABEL_OWN_WALL) continue;
+          const hit = parts.find(([k, f]) => !own.includes(k) && f(...q) < 0);
+          if (hit) { bad.push(`${text}<${hit[0]}`); break; }
+        }
+      }
+      check(gL, `${vn} preset camera: shown labels whose ray hits another structure first`, bad.length, [0, 0], '', `${bad.join(' ') || 'none'}; shown ${shown.map((i) => labels[i][0]).join(' ')} (b262fd2 PSAX: Stomach, LSPV, LIPV over the heart/aorta; ME4C: IVC over the LA)`);
+      check(gL, `${vn} preset camera: labels shown`, shown.length, [5, 30], '', '(the occlusion test must not hide everything)');
+    }
+    {
+      // every preset: the labels left after the occlusion test and the
+      // de-collision (fewest), and the TEE presets' own landmark, the oesophagus
+      let fewest = 99, fw = '', oesoHid = [];
+      for (const [k, v] of Object.entries(ALL_V)) {
+        const tee = !!TEE_VIEWS[k], pr = v.probe(A0), d = TH.cameraDirForPlane(pr.normal, tee, pr.pos), C = T3.map((t, i) => t + d[i] * D3);
+        const occ = TH.labelOccluders(A0, labels, C), open = labels.map((l, i) => i).filter((i) => !occ[i]);
+        const shown = TH.declutterLabels(open.map((i) => labels[i]), d, TH.CAMERA_UP, 0.15, TH.labelPriority(tee)).map((q) => open[q]);
+        if (shown.length < fewest) { fewest = shown.length; fw = k; }
+        if (tee && !shown.some((i) => labels[i][0] === 'Oesophagus')) oesoHid.push(`${k}${occ[labels.findIndex((l) => l[0] === 'Oesophagus')] ? '<' + occ[labels.findIndex((l) => l[0] === 'Oesophagus')] : ''}`);
+      }
+      check(gL, 'labels shown after the occlusion test and de-collision, every preset (fewest)', fewest, [5, 30], '', fw);
+      check(gL, 'TEE presets: oesophagus label hidden (occlusion or de-collision)', oesoHid.length, [0, 0], '', oesoHid.join(', '));
+    }
+  }
   {
     const fs = await import('fs');
     const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
