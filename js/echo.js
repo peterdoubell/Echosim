@@ -3661,8 +3661,18 @@ export function mmodeSweep(line, path, cols, rows, d0, d1) {
         if (k0 === TISSUE.LV || k0 === TISSUE.RV || k0 === TISSUE.LA || k0 === TISSUE.RA || k0 === TISSUE.AORTA || k0 === TISSUE.VEIN) salt = bSalt;
         else if (my < baseY + 0.3) { my = apxY + (my - apxY) * lsyInv; mx *= rS; mz *= rS; }
         else my -= dMy;
-        const ix = Math.floor(mx * SCAT_CELL), iy = Math.floor(my * SCAT_CELL), iz = Math.floor(mz * SCAT_CELL);
-        sp[c * rows + r] = Math.hypot(scatGauss(ix, iy, iz, salt), scatGauss(ix, iy, iz, salt ^ 0x5bd1e995)) * 0.7071;
+        if (salt === 0 && L) {
+          // tissue: render's smooth scatterer field (scatSmooth, the B-mode's own
+          // tissue field and seed), on the line's lattice: SCAT_CELL_CM along the
+          // beam and across it in the plane, SCAT_CELL_EL_CM through the plane
+          const I = scatSmooth((mx * u[0] + my * u[1] + mz * u[2]) / SCAT_CELL_CM, (mx * L[0] + my * L[1] + mz * L[2]) / SCAT_CELL_CM,
+            (mx * E[0] + my * E[1] + mz * E[2]) / SCAT_CELL_EL_CM, 0x9b05688c);
+          sp[c * rows + r] = Math.hypot(I, SCAT_Q[0]) * 0.7071;
+        } else {
+          // blood (re-drawn each column) keeps the nearest-cell field, as in the B-mode
+          const ix = Math.floor(mx * SCAT_CELL), iy = Math.floor(my * SCAT_CELL), iz = Math.floor(mz * SCAT_CELL);
+          sp[c * rows + r] = Math.hypot(scatGauss(ix, iy, iz, salt), scatGauss(ix, iy, iz, salt ^ 0x5bd1e995)) * 0.7071;
+        }
       }
       if (!L) { t[c * rows + r] = k0; continue; }
       // a beam, not a ray (review 13, PHY-6): the cell shows a thin bright

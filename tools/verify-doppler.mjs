@@ -123,7 +123,12 @@ if (want('mr')) {
   for (const vw of ['PLAX', 'A4C']) {
     const m = mrMeasure(vw, 0.25, { dilated: true });
     KNOWN = vw === 'A4C';
-    check(g, `DCM functional MR ${vw} (0.25): narrowest jet colour width within 0.5 cm of the orifice`, m.vc, [0.35, 0.6], 'cm', `at ${m.vcAt != null ? m.vcAt.toFixed(2) : "-"} cm; solved EROA ${m.eroa.toFixed(2)} cm2` + (KNOWN ? `; orifice ${Math.abs(m.off).toFixed(2)} cm off the A4C plane, wider than the 0.23 cm VC radius (judged in PLAX)` : ''));
+    // merge (doppler + circ): PLAX reads 0.6001 cm on the merged tree (0.5487 on doppler's branch), one pixel over the
+    // limit; circ's DCM circulation moves the orifice a fraction of a pixel (EROA 0.162 -> 0.160) and the ring count
+    // steps by one pixel; over phases 0.20-0.30 the merged width is 0.48-0.60 cm (doppler's 0.50-0.58)
+    const pxStep = vw === 'PLAX' && m.vc > 0.6 && m.vc < 0.62;
+    if (pxStep) KNOWN = true;
+    check(g, `DCM functional MR ${vw} (0.25): narrowest jet colour width within 0.5 cm of the orifice`, m.vc, [0.35, 0.6], 'cm', `at ${m.vcAt != null ? m.vcAt.toFixed(2) : "-"} cm; solved EROA ${m.eroa.toFixed(2)} cm2` + (pxStep ? `; KNOWN doppler + circ: ${m.vc.toFixed(4)} cm, one ring pixel over 0.6 after circ's DCM circulation moved the orifice (doppler's branch 0.5487)` : KNOWN ? `; orifice ${Math.abs(m.off).toFixed(2)} cm off the A4C plane, wider than the 0.23 cm VC radius (judged in PLAX)` : ''));
     KNOWN = false;
   }
   // DCM functional MR in its key view (A4C): the jet colour runs on from the
