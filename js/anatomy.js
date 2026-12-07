@@ -1611,10 +1611,14 @@ const COR_ENV_K = 0.3;                  // smooth union of the epicardium and th
 // Deepest a centre may lie under the whole-heart myocardial surface (myoDist)
 // after the chamber-clearance push: groove vessels / free-wall branches (cm)
 const COR_CLR_GROOVE = -0.02, COR_CLR_FREE = -0.09, COR_HI_FREE = -0.05;   // (free-wall: centre held in [-0.09, -0.05])
-const COR_LIFT_FREE = -0.03;
+const COR_LIFT_FREE = -0.03;           // free-wall branch centre off the LV epicardium (cm)
 // groove vessels (LCx, PDA) off the LV epicardium: low, so the 4.5 mm groove-fat
 // sheath does not stand proud of the heart (they were lifted 2.4-2.8 mm)
-const COR_LIFT_GROOVE = 0.08;            // free-wall branch centre off the LV epicardium (cm)
+const COR_LIFT_GROOVE = 0.08;
+// proximal RCA: forward (E_ANT) share of its first leg, and the length kept on
+// that course from the ostium (cm). (Steered more anterior, it ran into the RVOT
+// lumen: the infundibulum lies directly in front of the right sinus here.)
+const COR_RCA_ANT = 0.15, COR_PROX = 1.0;
 function buildCoronaries(L, ao, T, tvN, A = null) {
   const segs = [];
   // Each vessel is a Catmull-Rom curve through its control points, subdivided so
@@ -1634,12 +1638,15 @@ function buildCoronaries(L, ao, T, tvN, A = null) {
   // than `clr` under that surface. Groove vessels ride in their groove fat
   // (clr -0.02); the free-wall branches lie just under the visceral layer.
   const COR_STEP = 0.05, COR_ITER = 30, H = 0.02, COR_MAXSEG = 0.35;
+  // (the aortic root and the pulmonary trunk are in the field too: without them a
+  // point pushed out of the infundibular wall went into the root's lumen)
+  const field = (x, y, z) => Math.min(myoDist(x, y, z, A), dAOroot(x, y, z, A) - A.ao.wall, dPAlumen(x, y, z, A) - A.pa.wall);
   const lift = (q, clr, bias, hi = Infinity) => {
     for (let it = 0; it < COR_ITER; it++) {
-      const m0 = myoDist(q[0], q[1], q[2], A);
+      const m0 = field(q[0], q[1], q[2]);
       if (m0 >= clr && m0 <= hi) break;
       const sg = m0 < clr ? 1 : -1;
-      const g = [myoDist(q[0] + H, q[1], q[2], A) - m0, myoDist(q[0], q[1] + H, q[2], A) - m0, myoDist(q[0], q[1], q[2] + H, A) - m0];
+      const g = [field(q[0] + H, q[1], q[2]) - m0, field(q[0], q[1] + H, q[2]) - m0, field(q[0], q[1], q[2] + H) - m0];
       if (bias) { const gn = Math.hypot(g[0], g[1], g[2]) || 1; for (let k = 0; k < 3; k++) g[k] += bias[k] * gn; }
       const gl = Math.hypot(g[0], g[1], g[2]) || 1;
       const st = sg * Math.min(COR_STEP, sg > 0 ? clr - m0 + 0.01 : m0 - hi + 0.01);
@@ -1668,9 +1675,10 @@ function buildCoronaries(L, ao, T, tvN, A = null) {
       const k0 = o.fixed ?? 0, clr = o.clr ?? COR_CLR_GROOVE;
       for (let round = 0; round < 3; round++) {
         pts = split(pts);
-        for (let i = k0; i < pts.length; i++) pts[i] = lift(pts[i], clr, o.bias, o.hi);
+        const near = (p) => o.keep && Math.hypot(p[0] - o.keep[0], p[1] - o.keep[1], p[2] - o.keep[2]) < o.keepR;
+        for (let i = k0; i < pts.length; i++) if (!near(pts[i])) pts[i] = lift(pts[i], clr, o.bias, o.hi);
         const P = pts;
-        pts = P.map((p, i) => (i < Math.max(1, k0) || i === P.length - 1) ? p : lift(p.map((v, k) => 0.25 * P[i - 1][k] + 0.5 * v + 0.25 * P[i + 1][k]), clr, o.bias, o.hi));
+        pts = P.map((p, i) => (i < Math.max(1, k0) || i === P.length - 1 || near(p)) ? p : lift(p.map((v, k) => 0.25 * P[i - 1][k] + 0.5 * v + 0.25 * P[i + 1][k]), clr, o.bias, o.hi));
       }
     }
     const sh = o.sheath ?? COR_SHEATH;
@@ -1679,7 +1687,8 @@ function buildCoronaries(L, ao, T, tvN, A = null) {
       const a = pts[i], b = pts[i + 1], ra = r0 + (r1 - r0) * f0, rb = r0 + (r1 - r0) * f1;
       const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
       const sa = Array.isArray(sh) ? sh[0] + (sh[1] - sh[0]) * (f0 + f1) / 2 : sh;
-      segs.push({ a, b, r1: ra, r2: rb, m, R: Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 2 + Math.max(ra, rb), name, sh: sa });
+      const prox = !!o.keep && Math.hypot(a[0] - o.keep[0], a[1] - o.keep[1], a[2] - o.keep[2]) < o.keepR;
+      segs.push({ a, b, r1: ra, r2: rb, m, R: Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 2 + Math.max(ra, rb), name, sh: sa, prox });
     }
   };
   const onLV = (angDeg, y, lift) => {
@@ -1723,10 +1732,14 @@ function buildCoronaries(L, ao, T, tvN, A = null) {
   const el = unit(sub([-1, 0, 0], mul(tvN, dot([-1, 0, 0], tvN))));        // lateral (right)
   const rg = TV_R + 0.75;
   const groove = (deg) => { const a = deg * Math.PI / 180; return mad(mad(mad(T, ea, Math.cos(a) * rg), el, Math.sin(a) * rg), tvN, 0.2); };
-  const rca = [rcaO, mad(rcaO, unit(add(mul(E_ANT, 0.55), mul(E_SCR, -0.8))), 1.0), groove(15), groove(60), groove(105), groove(150)];
+  // (review 13: the first centimetre leaves the right sinus forward, in the
+  // PSAX-AV plane, through the fat between the root and the infundibulum: it is
+  // kept on that course, not pushed, and the classifier gives it its fat corridor
+  // through the infundibular wall field that abuts the sinus, COR_PROX)
+  const rca = [rcaO, mad(rcaO, unit(add(mul(E_ANT, COR_RCA_ANT), mul(E_SCR, -Math.sqrt(1 - COR_RCA_ANT * COR_RCA_ANT)))), 1.0), groove(15), groove(60), groove(105), groove(150)];
   const crux = onLV(-128, yb - 0.9, 0.3);
   rca.push(crux);
-  chain(rca, 0.19, 0.15, 'RCA', { fixed: 1 });
+  chain(rca, 0.19, 0.15, 'RCA', { fixed: 1, keep: rcaO, keepR: COR_PROX });
   // conus: up and leftward over the RV infundibulum, toward the pulmonary valve
   const cn0 = mad(rcaO, unit(sub(rca[1], rcaO)), 0.35);
   // (each point lifted off the RVOT axis onto its epicardial surface)
@@ -1746,9 +1759,9 @@ function buildCoronaries(L, ao, T, tvN, A = null) {
 // Distance to the nearest coronary lumen (dc) and to the nearest coronary's fat
 // sheath surface (dsh, each segment's own sheath: groove vessels thick, free-wall
 // branches thin), in one pass; exact only below `reach`.
-const _corD = { dc: 1e9, dsh: 1e9 };
+const _corD = { dc: 1e9, dsh: 1e9, prox: false };
 function dCorSheath(x, y, z, A, reach) {
-  let d = 1e9, dsh = 1e9;
+  let d = 1e9, dsh = 1e9, prox = false;
   const c = A.cor;
   for (let i = 0; i < c.length; i++) {
     const s = c[i];
@@ -1757,8 +1770,9 @@ function dCorSheath(x, y, z, A, reach) {
     const e = sdCapsule(x, y, z, s.a[0], s.a[1], s.a[2], s.b[0], s.b[1], s.b[2], s.r1, s.r2);
     if (e < d) d = e;
     if (e - s.sh < dsh) dsh = e - s.sh;
+    if (e < d + 1e-9 && e === d) prox = s.prox;
   }
-  _corD.dc = d; _corD.dsh = dsh;
+  _corD.dc = d; _corD.dsh = dsh; _corD.prox = prox;
   return _corD;
 }
 // Distance to the nearest coronary; segments farther than `reach` are skipped
@@ -2970,13 +2984,17 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
   const m = myoParts(x, y, z, A);
   // epicardial coronary arteries: arterial lumen, bright wall, a sheath of fat
   let dsh = 1e9;                                           // to the surface of a coronary's fat sheath
-  if (m.all < 1.5 && m.all > -0.35) {
+  if (m.all < 1.5 && m.all > -1.2) {
     const cd = dCorSheath(x, y, z, A, COR_SHEATH + 0.3), dc = cd.dc;
-    dsh = cd.dsh;
-    if (dsh < 0) {
-      if (dc < 0) return bc(BODY.AO, 0.03);
-      if (dc < 0.06) return bc(BODY.VESSELWALL, 0.5);
-      if (m.all > -0.05) return bc(BODY.FAT, 0.5);
+    // (the proximal RCA's corridor, COR_PROX, runs through the infundibular wall
+    // field where it abuts the right sinus: there lumen, wall and fat win)
+    if (m.all > -0.35 || cd.prox) {
+      dsh = cd.dsh;
+      if (dsh < 0) {
+        if (dc < 0) return bc(BODY.AO, 0.03);
+        if (dc < 0.06) return bc(BODY.VESSELWALL, 0.5);
+        if (m.all > -0.05 || cd.prox) return bc(BODY.FAT, 0.5);
+      }
     }
   }
   // venous tubes (SVC, IVC, pulmonary veins, CS) have thin fibrous walls, not
