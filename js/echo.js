@@ -2955,7 +2955,11 @@ export function annulusPoint(A, site) {
 // RA junction and just caudal to the hepatic veins' entry (ASE 2015: the maximum,
 // end-expiratory diameter 1-2 cm from the RA junction, perpendicular to the vein).
 export const MM_RIM = 0.4, MM_ANAT = 5, MM_IVC = 4.0;
-const MM_LV = +(globalThis.process && process.env.MM_LV) || 2.7;
+// MM_LV: the LV line's aim, cm down the LV long axis from the ED mitral centre;
+// MM_LV_MED: its medial tilt at that point, cm (a degree or so: off the
+// AV-groove fat that the descending base brings behind the posterior wall in
+// late systole on a line straight down the plane).
+const MM_LV = 2.7, MM_LV_MED = 0.2;
 export function mmodeLine(view, key, path, probe) {
   const A = geometryAt(0.99, path).A, P = probe.pos;
   let q = null;
@@ -2967,11 +2971,17 @@ export function mmodeLine(view, key, path, probe) {
     // crossed the long axis at ~72 deg and met the posterior wall beside the AV
     // junction, so in systole the beam ran through the shut valve into the LA.
     // Aimed MM_LV cm down the long axis toward the apex, it cuts the leaflet tips
-    // and the basal walls with LV myocardium behind the cavity all cycle)
+    // and the basal walls with LV myocardium behind the cavity all cycle; tilted
+    // MM_LV_MED toward the patient's right, as the operator does to clear the
+    // AV-groove fat)
     const M = A.lv.M, ax = [A.lv.c[0] - M[0], A.lv.apexY - M[1], A.lv.c[2] - M[2]], l = Math.hypot(ax[0], ax[1], ax[2]);
     q = _add(M, [ax[0] / l, ax[1] / l, ax[2] / l], MM_LV);
+    if (probe.normal) q = _add(q, probe.normal, -MM_LV_MED);
   }
-  else if (key === 'ao') q = _add(A.valves.aortic.c, LM.U_AO, 0.9);
+  // (review 13, MOT-9: 0.9 cm up the root the line ran past the cusp tips; at
+  // 0.3 cm it cuts both cusp bodies through ejection and the coaptation line in
+  // diastole)
+  else if (key === 'ao') q = _add(A.valves.aortic.c, LM.U_AO, 0.3);
   else if (key === 'ivc') { const v = A.ivc, l = Math.hypot(v.b[0] - v.a[0], v.b[1] - v.a[1], v.b[2] - v.a[2]); q = _add(v.a, [(v.b[0] - v.a[0]) / l, (v.b[1] - v.a[1]) / l, (v.b[2] - v.a[2]) / l], MM_IVC); }
   // The line is aimed at the landmark itself (the operator angles the cursor, and
   // tilts a degree or two, to put it through the structure); theta is where that
