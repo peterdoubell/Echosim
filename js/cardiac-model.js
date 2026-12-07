@@ -1796,9 +1796,10 @@ function regurgJet(px, py, pz, O, axis, downstreamGate, upstreamInside, p, vInst
     const m1 = 0.13 * along * Math.sin(1.9 * along - 2 * ph), m2 = 0.09 * along * Math.sin(1.3 * along + 3 * ph + 1.1);
     rx -= m1 * e1[0] + m2 * e2[0]; ry -= m1 * e1[1] + m2 * e2[1]; rz -= m1 * e1[2] + m2 * e2[2];
     const perp = Math.hypot(rx, ry, rz);
-    // (a jet with a solved orifice keeps its vena-contracta width over the
-    // first ~0.5 cm before the flame widens)
-    let w = ((vc || p.vc) + (conv ? Math.max(0, along - 0.5) : along) * p.spread) * (1 + 0.12 * Math.sin(3.3 * along - 4 * ph));
+    // (a central jet with a solved orifice keeps its vena-contracta width over
+    // the first ~0.5 cm before the flame widens; the eccentric wall jet widens
+    // from the orifice on, as a held width left it out of the A4C plane there)
+    let w = ((vc || p.vc) + (conv && !wall ? Math.max(0, along - 0.5) : along) * p.spread) * (1 + 0.12 * Math.sin(3.3 * along - 4 * ph));
     const tip = along / (lenFree + 0.6);
     if (tip > 0.6) w *= Math.sqrt(Math.max(0, 1 - ((tip - 0.6) / 0.4) * ((tip - 0.6) / 0.4)));   // rounded head
     const q = perp / Math.max(w, 1e-3);
@@ -2395,7 +2396,9 @@ export function velocityAt(px, py, pz, G, path = {}, flowMask = 0) {
       const aJ = mdx * axMR[0] + mdy * axMR[1] + mdz * axMR[2];
       downstream = aJ >= -0.05 && !inAo && iasSide(px, py, pz) < 0 &&
         (lumenDist(px, py, pz, G.A, 'LA') < 0.05 || (aJ < 0.8 && sideMV > -0.25)) &&
-        lumenDist(px, py, pz, G.A, 'RV') >= 0;
+        lumenDist(px, py, pz, G.A, 'RV') >= 0 ||
+        // and never less than the far-field gate (no gap where the two meet)
+        aJ >= 0.4 && !inRV && !inAo && iasSide(px, py, pz) < 0 && (inLA || sideMV > 0.1);
       upstream = sideMV < 0 && (inLV || lumenDist(px, py, pz, G.A, 'LV') < 0);
     } else {
       downstream = !inRV && !inAo && iasSide(px, py, pz) < 0 && (inLA || sideMV > 0.1);
