@@ -414,6 +414,15 @@ These changes have **not** been independently re-reviewed. Values are from
     the inflow; the outflow, the mid lateral wall and the free wall under the
     open anterior leaflet stay smooth. Endocardial
     relief over a 3 cm arc in A4C: 0.36 cm (0.07).
+- **Papillary muscles in a dilated LV:** the muscles follow the wall out
+  (`PAP_FOLLOW` 1.4: the cleft is 0.4 of the dilatation narrower than in the
+  normal heart). Their axis radii used to scale with the cavity, which left a
+  cleft wider than the fillet and the web bridge, so both muscles were free
+  balls in the PSAX and TG mid SAX of the DCM case and the anterolateral one in
+  MR and VSD. Wall contact at end-diastole in PSAX, anterolateral /
+  posteromedial share of the section's perimeter: DCM 25 / 33 % (0 / 0), MR
+  24 / 33 % (0 / 15), VSD 22 / 34 % (0 / 30); no section is ringed by blood at
+  any of eight phases. The normal and the under-filled LV are unchanged.
 - **LV base:** the remodelling scale of a dilated or small LV now holds to
   0.6 cm below the annulus, and only the fibrous annulus holds back (a DCM
   annulus is 1.15 times normal). The mitral and outflow funnels follow the
@@ -425,12 +434,6 @@ These changes have **not** been independently re-reviewed. Values are from
     in those cases (0.56–1.50).
   - Septal thickening on a cursor perpendicular to the long axis, 2.4 and
     2.8 cm below the mitral centre: 36 % and 35 % (0 % and 20 %).
-  - Posterior wall on the same cursors: 44 % and 46 % (30 % and 43 %). The wall
-    round the mitral inflow keeps 0.8 of the diastolic wall plus the whole
-    systolic increment over the lower three quarters of the funnel (`MV_MUSC`)
-    and thins to the annulus above that. One frustum thinning linearly from its
-    lower end left only the body's wall behind the funnel lumen, which stands
-    0.2 cm proud of the contracted body at the 2.4 cm cursor at end-systole.
   - The inlet septum is the exception: the sector of the base that faces the
     tricuspid annulus (within 22° of it, fading out by 50°) keeps the annular
     hold down to 1.3–2.8 cm below the top of the body (`SEPT_*` beside
@@ -470,6 +473,8 @@ Known open after this round (tagged in the audit):
   (0.19–0.39 cm²).
 - The papillary-level PSAX cuts the RV crescent at the sector edge.
 - The apical five-chamber view shows almost no RA (0.35 cm²).
+- On a fixed cursor 2.4 cm below the mitral centre the posterior wall thickens
+  30 % (target 35–60 %): at end-systole that cursor lies in the mitral funnel.
 
 ## Known limitations
 

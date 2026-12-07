@@ -137,6 +137,7 @@ const inletSeptum = (x, z) => {
   if (da > Math.PI) da = 2 * Math.PI - da;
   return 1 - smoothstep(SEPT_W0, SEPT_W1, da);
 };
+const PAP_FOLLOW = 1.4;      // how far the papillary muscles of a dilated LV follow its wall out (anatomyParams papAt)
 const lvGrow = (L, s, x, z) => {
   if (L.lvScale === 1) return 1;
   const k = L.lvScale - 1, sph = k > 0 ? 1 + BASE_SPH * smoothstep(LVP.sEq - 2.0, LVP.sEq + 0.4, s) : 1;
@@ -178,8 +179,6 @@ const LVOT0 = [-0.95, -2.1, 0.55];
 const LVOT_R = 1.1;
 const LVOT_MUSC = 0.6;      // share of the tract (from its lower end) walled by full-thickness septum
 const LVOT_WALL = 0.85;     // diastolic thickness of that septum (share of the body's wall; it was 0.8, thinning to the root)
-const MV_MUSC = 0.75;       // share of the mitral funnel (from its lower end) walled by full-thickness myocardium
-const MV_WALL = 0.8;        // diastolic thickness of that wall (share of the body's wall)
 // Angle-dependent mitral annular excursion. The anterior annulus is the fibrous
 // aorto-mitral curtain: it is continuous with the aortic annulus and descends with
 // the root (~55 % of the long-axis shortening), while the muscular posterolateral
@@ -1165,9 +1164,30 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
     // the tip descends with the annular sector above it (mvWeight at its angle)
     const tx = ct * rt + M0[0] * 0.3 - M0[0], tz = st * rt + M0[2] * 0.3 - M0[2];
     const w = mvWeight((tx * MV_AP[0] + tz * MV_AP[2]) / Math.hypot(tx, tz));
+    // Radial positions in a remodelled cavity. An under-filled LV scales them with
+    // the cavity. A DILATED one carries the muscles out with its wall (review 13
+    // repair, TTE-2): the wall moves out by its own radius times the remodelling
+    // scale there, and each muscle with it, PAP_FOLLOW of the way from 'axis radius
+    // scaled' (0) through 'distance from the endocardium as in the normal heart'
+    // (1); at 1.4 the cleft is 0.4 of the dilatation narrower than normal (DCM 12 %).
+    // Scaling the axis radius alone left a cleft 0.2-0.35 cm wider than the fillet
+    // and the web bridge, and the muscle is 25 % longer in DCM, so the short-axis
+    // planes cut it at 0.84-0.88 of its height (0.7 in the normal heart): both
+    // muscles were free balls in the PSAX and TG mid SAX of DCM, the anterolateral
+    // one in MR and VSD. PSAX wall contact at ED (share of the section's perimeter,
+    // anterolateral / posteromedial): DCM 23 / 31 % (0 / 0), MR 25 / 35 (0 / 15),
+    // VSD 23 / 35 (0 / 30); at PAP_FOLLOW 1.0: 0 / 15, 0 / 23, 0 / 33; at 1.2:
+    // 22 / 22, 19 / 28, 19 / 34.
+    let ra = rb * sS * lvScale, rtip = rt * sT * lvScale;
+    if (lvScale > 1) {
+      const Rn = (sp) => LVP.b * Math.sqrt(Math.max(0, 1 - ((sp - LVP.sEq) / LVP.sEq) ** 2));
+      const sA = papY0 - (lvLong - 1) * 1.5 - LVP.apexY, sB = papY1 - LVP.apexY, G = { lvScale };
+      ra += PAP_FOLLOW * (Rn(sA) * (lvGrow(G, sA) - 1) * sS - rb * sS * (lvScale - 1));
+      rtip += PAP_FOLLOW * (Rn(sB) * (lvGrow(G, sB) - 1) * sS - rt * sT * (lvScale - 1));
+    }
     return {
-      a: [c * (rb * sS * lvScale + out), axialMap(papY0 - (lvLong - 1) * 1.5), s * (rb * sS * lvScale + out)],
-      b: [ct * rt * sT * lvScale + M0[0] * 0.3, apexY + (papY1 - LVP.apexY) * lvLong + w * dM, st * rt * sT * lvScale + M0[2] * 0.3],
+      a: [c * (ra + out), axialMap(papY0 - (lvLong - 1) * 1.5), s * (ra + out)],
+      b: [ct * rtip + M0[0] * 0.3, apexY + (papY1 - LVP.apexY) * lvLong + w * dM, st * rtip + M0[2] * 0.3],
       drop: w * dM,                                         // the head's systolic descent (<= 0)
     };
   };
@@ -2085,24 +2105,18 @@ function lvEpiS(x, y, z, A, g, ws, flat = true) {
     // mitral centre, which the descending base carries into the outflow tract in
     // systole, then still reads a thickening septum (it read 0 % and 20 % when
     // the wall thinned linearly from the tract's lower end).
-    const wo = w - (1 - LVOT_WALL) * L.wallDia * ws;
+    // (the wall round the mitral inflow: 0.8 of the live wall at the funnel's lower
+    // end, thinning linearly to the annulus. A fixed cursor 2.4 cm below the
+    // end-diastolic mitral centre lies 0.57 of the way up the funnel's leaning axis
+    // at end-systole, where the funnel lumen stands 0.2 cm proud of the contracted
+    // body with only the body's wall behind it: the posterior wall thickens 30 %
+    // there. Review 13 repair trial: a full-thickness wall over the lower 0.75 of the
+    // funnel gives 44 % but leaves a 0.9 cm shelf at the AV groove, which the
+    // effusion's parietal line follows as a step (PLAX, end-systole) and which moves
+    // the report's effusion depth from 2.3 to 2.5 cm; not adopted)
+    const wb = L.wall * 0.8 * ws, wo = w - (1 - LVOT_WALL) * L.wallDia * ws;
     const ym = y - mitralLift(x, y, z, A);
-    // Basal wall round the mitral inflow (review 13 repair, MOT-5), built the same
-    // way: MV_WALL of the diastolic wall plus the whole systolic increment of the
-    // wall beside it, kept over the lower MV_MUSC of the funnel; it thins to the
-    // annulus above that. The funnel's axis leans back, so a point on the posterior
-    // wall lies further along it than its height suggests (0.57 of the way for the
-    // fixed cursor 2.4 cm below the end-diastolic mitral centre at end-systole):
-    // with one frustum thinning linearly from 0.8 of the live wall at its lower end
-    // to the annulus, the funnel lumen (0.2 cm proud of the contracted body there)
-    // had only the body's wall behind it and the posterior wall thickened 30 %.
-    {
-      const wf = w - (1 - MV_WALL) * L.wallDia * ws, T = MV_MUSC, r0 = 1.8 * L.sR;
-      const ax = M[0] * L.sR, ay = M[1] - 1.3, az = (M[2] + 0.2) * L.sR;
-      const fx = ax + (M[0] - ax) * T, fy = ay + 1.42 * T, fz = az + (M[2] - az) * T, fr = r0 + (L.mvR - r0) * T + wf;
-      d = smin(d, sdFrustum(x, ym, z, ax, ay, az, fx, fy, fz, r0 + wf, fr), 0.5);
-      d = smin(d, sdFrustum(x, ym, z, fx, fy, fz, M[0], M[1] + 0.12, M[2], fr, L.mvR + 0.3), 0.5);
-    }
+    d = smin(d, sdFrustum(x, ym, z, M[0] * L.sR, M[1] - 1.3, (M[2] + 0.2) * L.sR, M[0], M[1] + 0.12, M[2], 1.8 * L.sR + wb, L.mvR + 0.3), 0.5);
     const T = LVOT_MUSC, mx = lo[0] + (Av[0] - lo[0]) * T, my = lo[1] + (Av[1] - lo[1]) * T, mz = lo[2] + (Av[2] - lo[2]) * T;
     const rm = L.lvotR + (AO.annR * 0.97 - L.lvotR) * T + wo;
     d = smin(d, sdFrustum(x, y, z, lo[0], lo[1], lo[2], mx, my, mz, L.lvotR + wo, rm), 0.5);
