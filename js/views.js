@@ -301,7 +301,13 @@ const APICAL_TRACK = (A) => [0, A.lv.apexShift || 0, 0];
 // probe on. The probe also slides `lat` of the descent toward screen-right along
 // the chest wall, so the far field of the sector does not dip below the heart into
 // the liver as the plane moves apically. (Kept small: a larger slide puts the
-// window over the lung edge, a larger track shows the liver.)
+// window over the lung edge, a larger track shows the liver.) Review 13 repair
+// trial: at k 0.3 the plane lies 0.41 cm beyond the posteromedial head's tip
+// centre at end-systole (that head sits on the inferior wall, where the tilted
+// plane lies higher) and cuts its cap (ES / ED area 0.41); k 0.45 / 0.55 / 0.65
+// give 0.74 / 0.87 / 0.97, but 0.65 puts 5.1 % liver and stomach in the ES
+// sector (limit 2.5), shortens the PH straight septal edge to 1.35 cm (>= 1.5)
+// and takes the VSD jet out of the plane; kept at 0.3.
 function papTrack(probe, k, lat = 0) {
   let pr = null;
   return (A) => {
@@ -607,7 +613,13 @@ export function teePathPoint(s) {
 // the apex leaves the ME4C + 60 / 90 / 130 deg planes (2.6-3.2 cm), the
 // commissural plane takes 17 cm2 of RV, the two-chamber plane loses the appendage
 // (0-0.7 cm2) and gains RV, the long-axis plane loses root lumen, and the
-// omniplane readout of the four-chamber preset goes negative. Other stations
+// omniplane readout of the four-chamber preset goes negative. Review 13 repair
+// trial (the ME2C, MECOMM and MELAX presets free to be re-derived): 8 / 10 / 12 deg
+// give RA / LA 0.59 / 0.62 / 0.65 at ED and 0.71 / 0.73 / 0.75 at ES, but the beam
+// then misses the LV apex, which stands 1.26-1.66-2.04 / 1.60-2.05-2.49 /
+// 1.39-1.72-2.06 cm off the ME4C + 60 / 90 / 130 deg planes (0.35 / 0.18 / 0.11
+// unturned; row range 0-1): no preset constant can bring it back without undoing
+// the turn, so the turn is not adopted. Other stations
 // (height, aim) on the path do not reach RA / LA 0.7 either. The RA needs the
 // oesophagus-to-RA geometry re-solved (audit rows 'ME4C: RA area / LA area',
 // KNOWN-FAIL).

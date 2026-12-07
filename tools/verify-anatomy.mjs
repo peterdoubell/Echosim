@@ -63,7 +63,7 @@ const rows = [];
 let SECTION = 'Normal';                         // report section of the rows that follow
 // review 13 WI1: unturned ME4C + 45-60 deg rows that stay out of range (KNOWN-FAIL; set from the measured values)
 const UNTURNED_KNOWN = { '45tr': true, '50tr': true, '55tr': true, '60tr': true, '55br': true, '60br': true, '45pool': true, '50pool': true, '55pool': true, '60pool': true };
-const UNTURNED_NOTE = 'AL body 0.4-0.75 cm off the wall on the flank these planes cut; closing it lowers PSAX AL ES/ED below 1 and closes the TG mid SAX cleft (anatomy.js PAP)';
+const UNTURNED_NOTE = 'AL body 0.4-0.75 cm off the wall on the flank these planes cut; closing it lowers PSAX AL ES/ED below 1 and closes the TG mid SAX cleft (anatomy.js PAP); a 10 deg ME_TURN clears 9 of these 10 rows but takes the ME4C beam 2 cm off the LV apex (not adopted)';
 const UNTURNED_NOTE_POOL = 'ES: the two muscles wall off an apical LV pocket in these planes (anatomy.js PAP)';
 let KNOWN = false;                              // rows that follow are KNOWN-FAIL
 function check(group, name, val, range, unitStr = 'cm', note = '') {
@@ -1752,11 +1752,13 @@ const worstOf = (xs) => xs.reduce((m, v) => (v.val > m.val ? v : m), { val: -1e9
   // the partial-cleft rows of the review-13 papillary block below)
   const pEd = pms(TTE_VIEWS.PSAX, GED), pEs = pms(TTE_VIEWS.PSAX, GES);
   for (let i = 0; i < 2; i++) {
-    // KNOWN-FAIL (posteromedial, ~0.9): its head descends below the plane's
-    // (deliberately small) systolic track; a larger track brings the liver into the
-    // far field and the lung edge under the probe
+    // KNOWN-FAIL (posteromedial, 0.43 on this branch, 0.91 on b262fd2): WI1 moved its
+    // head onto the inferior wall, where the tilted plane lies 0.17-0.19 cm higher, so
+    // at ES the plane passes 0.41 cm beyond its tip centre and cuts the cap. A larger
+    // systolic track (views.js papTrack k 0.65: 0.97) brings liver and stomach into the
+    // sector and breaks the PH septal-edge and VSD jet rows (review 13 repair trial)
     KNOWN = i === 1;
-    check('PSAX', `${nm[i]} papillary area in plane, ES / ED`, pEs.area[i] / pEd.area[i], [1.0, 1.6], '', `ES ${pEs.area[i].toFixed(2)} cm2`);
+    check('PSAX', `${nm[i]} papillary area in plane, ES / ED`, pEs.area[i] / pEd.area[i], [1.0, 1.6], '', `ES ${pEs.area[i].toFixed(2)} cm2` + (KNOWN ? '; plane 0.41 cm past the PM tip centre at ES (head on the inferior wall); track k 0.65 gives 0.97 but breaks the PSAX liver, PH septal-edge and VSD jet rows' : ''));
     KNOWN = false;
     check('PSAX', `${nm[i]} papillary area in plane (ES)`, pEs.area[i], [0.4, 3], 'cm2');
   }
@@ -1986,7 +1988,7 @@ const worstOf = (xs) => xs.reduce((m, v) => (v.val > m.val ? v : m), { val: -1e9
   // the dilated right atria of the TR, PH and ASD cases should show (A4C RA / LA 1.45 / 1.29 / 1.14 at ES).
   {
     const raLa = (key, ph) => { const S = planeSample(me4c, geo(ph, key), PATHS[key], 0.1); return areaOf(S, cellsWhere(S, (l) => l === TISSUE.RA)) / areaOf(S, cellsWhere(S, (l) => l === TISSUE.LA)); };
-    const why = 'RA body beyond the 45 deg sector edge; a 10-20 deg shaft turn (views.js ME_TURN) breaks the LV-axis, apex-in-plane, MECOMM, ME2C and MELAX rows: needs the oesophagus-to-RA geometry re-solved';
+    const why = 'RA body beyond the 45 deg sector edge; a shaft turn (views.js ME_TURN) takes the beam off the LV apex: 8 / 10 / 12 deg give RA / LA 0.59-0.65 ED, 0.71-0.75 ES but the apex 1.3-2.5 cm off the ME4C + 60 / 90 / 130 deg planes (0.1-0.35 unturned); needs the oesophagus-to-RA geometry re-solved';
     const nEd = raLa('normal', 0), nEs = raLa('normal', esOf('normal'));
     KNOWN = true;
     check('TEE', 'ME4C: RA area / LA area within the reviewed range (ED)', nEd, [0.7, 1.1], '', why);
@@ -4117,11 +4119,10 @@ SECTION = 'Pathology';
     for (const h of [2.4, 2.8]) {
       const t = thickAt(h);
       check(g, `normal: septal thickening on a fixed perpendicular cursor ${h} cm below the ED mitral centre`, t.ivs, [25, 50], '%', `${mm1(t.e.ivs)} -> ${mm1(t.q.ivs)} mm`);
-      // KNOWN-FAIL at 2.4 cm (30 % on b262fd2 too): at ES that cursor is 0.95 cm below the
-      // descended annulus, where the mitral funnel lumen is wider than the body
-      KNOWN = h === 2.4;
-      check(g, `normal: posterior-wall thickening on that cursor (${h} cm)`, t.pw, [35, 60], '%', `${mm1(t.e.pw)} -> ${mm1(t.q.pw)} mm` + (KNOWN ? '; at ES the cursor is 0.95 cm below the descended annulus, in the mitral funnel (a full-thickness funnel wall gives 44 % but leaves a shelf at the AV groove that the effusion line follows)' : ''));
-      KNOWN = false;
+      // (2.4 cm: 30 % on b262fd2, where at ES the cursor lay in the mitral inflow
+      // funnel, whose lumen stood 0.2 cm proud of the contracted body; the funnel now
+      // keeps its lower radius over the lower 0.6 of its axis, anatomy.js MV_INFLOW_HOLD)
+      check(g, `normal: posterior-wall thickening on that cursor (${h} cm)`, t.pw, [35, 60], '%', `${mm1(t.e.pw)} -> ${mm1(t.q.pw)} mm`);
     }
   }
 

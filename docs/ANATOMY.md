@@ -457,12 +457,24 @@ These changes have **not** been independently re-reviewed. Values are from
   from 0.33 to 0.55 of the cycle. No beam meets lung within 4 cm in any of the
   12 cases; RA / LA mean grey at most 1.10 (2.32).
 
+- Repair round: the mitral inflow funnel of the LV lumen keeps its lower radius
+  over the lower 0.6 of its axis and widens to the annulus only above
+  (`MV_INFLOW_HOLD` in `js/anatomy.js`). The single frustum stood 0.2 cm proud
+  of the contracted body at end-systole on a fixed cursor 2.4 cm below the
+  end-diastolic mitral centre, so the posterior wall there thickened 30 %; it
+  thickens 39 % now (9.2 to 12.8 mm). The end-diastolic shape and the report's
+  numbers do not move.
+
 Known open after this round (tagged in the audit):
 - ME4C shows the RA at about half the LA's area (0.44 at end-diastole, 0.56 at
   end-systole), and does not show the RA dilatation of the TR, PH and ASD
   cases. A shaft turn of the ME station (`ME_TURN` in `js/views.js`, left at 0)
   brings the RA into the sector but breaks the ME4C long-axis, apex, ME
-  commissural, ME2C and ME LAX rows; no station on the path reaches 0.7.
+  commissural, ME2C and ME LAX rows; no station on the path reaches 0.7. A
+  repair trial at 8, 10 and 12° reached RA / LA 0.59–0.65 at end-diastole and
+  0.71–0.75 at end-systole, but the beam then misses the LV apex, which stands
+  1.3–2.5 cm off the ME4C + 60 / 90 / 130° planes (0.1–0.35 cm unturned); no
+  preset constant brings it back without undoing the turn, so it stays at 0.
 - On the omniplane sweep from the ME4C at +45° to +60° without the preset's
   turn, both papillary muscles still stand partly free: three-channel depth
   0.25–0.40 cm (1.0–1.5), double barrel up to 1.0 cm at +60° (2.05), LV pool in
@@ -472,9 +484,14 @@ Known open after this round (tagged in the audit):
   tamponade cases a section other than the band is still cut free in that view
   (0.19–0.39 cm²).
 - The papillary-level PSAX cuts the RV crescent at the sector edge.
+- In the papillary-level PSAX the posteromedial section shrinks in systole
+  (ES / ED area 0.43; 0.91 before the muscles were seated on the walls): its
+  head lies on the inferior wall, where the tilted plane is higher, and at
+  end-systole the plane passes 0.41 cm beyond its tip centre. Tracking the
+  plane further (0.65 of the heads' descent instead of 0.3) gives 0.97 but
+  brings liver and stomach into the sector (5 %) and moves the PH septum and
+  VSD jet rows out of range.
 - The apical five-chamber view shows almost no RA (0.35 cm²).
-- On a fixed cursor 2.4 cm below the mitral centre the posterior wall thickens
-  30 % (target 35–60 %): at end-systole that cursor lies in the mitral funnel.
 
 ## Known limitations
 

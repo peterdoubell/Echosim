@@ -2050,6 +2050,7 @@ function dLVlumen(x, y, z, A) {
   if (f !== 1) return dLVlumenS(x / f, y, z / f, A, g) * f;
   return dLVlumenS(x, y, z, A, g);
 }
+const MV_INFLOW_HOLD = 0.6;                  // share of the mitral inflow's axis that keeps its lower radius
 function dLVlumenS(x, y, z, A, g) {
   let d = lvBody(x, y, z, A, g);
   const L = A.lv, M = L.M, Av = L.A, lo = L.lvot;
@@ -2058,7 +2059,15 @@ function dLVlumenS(x, y, z, A, g) {
     const ym = y - mitralLift(x, y, z, A);                  // angle-dependent annular level
     // (the funnel reaches 0.1 cm past the annulus, so it abuts the LA's clip at the
     // annular plane across the open orifice: no sliver of wall between the labels)
-    d = smin(d, sdFrustum(x, ym, z, M[0] * L.sR, M[1] - 1.3, (M[2] + 0.2) * L.sR, M[0], M[1] + 0.1, M[2], 1.8 * L.sR, L.mvR), 0.4);
+    // The inflow keeps its lower radius over the lower MV_INFLOW_HOLD of its axis and
+    // widens to the annulus only above (review 13 repair, MOT-5): a single frustum
+    // widening from its lower end stood 0.2 cm proud of the contracted body in
+    // systole on a fixed cursor 2.4 cm below the end-diastolic mitral centre, which
+    // thinned the posterior wall there (30 % thickening); the end-diastolic shape
+    // is unchanged, the body being wider than the funnel at that level.
+    const ax = M[0] * L.sR, ay = M[1] - 1.3, az = (M[2] + 0.2) * L.sR, ra = 1.8 * L.sR, H = MV_INFLOW_HOLD;
+    const px = ax + (M[0] - ax) * H, py = ay + (M[1] + 0.1 - ay) * H, pz = az + (M[2] - az) * H;
+    d = smin(d, smin(sdFrustum(x, ym, z, ax, ay, az, px, py, pz, ra, ra), sdFrustum(x, ym, z, px, py, pz, M[0], M[1] + 0.1, M[2], ra, L.mvR), 0.1), 0.4);
     d = smin(d, sdFrustum(x, y, z, lo[0], lo[1], lo[2], Av[0] + U_AO[0] * 0.03, Av[1] + U_AO[1] * 0.03, Av[2] + U_AO[2] * 0.03, L.lvotR, AO.annR * 0.97), 0.35);
   }
   // apical trabeculation roughens the endocardium in the apical third
