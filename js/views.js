@@ -15,7 +15,7 @@
 // A probe is { pos, dir, lat, normal, target }: dir = beam centre, lat = screen
 // right, normal = dir x lat (right-handed). Depths are real clinical settings.
 
-import { LM, BODY_AX, BODY, anatomyParams, epiDist, lumenDist, bodyClassify, PERI, stomachDist } from './anatomy.js';
+import { LM, BODY_AX, BODY, anatomyParams, epiDist, lumenDist, bodyClassify, PERI, stomachDist, diaphragmBelow } from './anatomy.js';
 import { norm, vadd, vsub, vscale, vdot, vcross, vrot } from './mathutils.js';
 import { VALVE_DEFS, geometryAt } from './cardiac-model.js';
 
@@ -1413,19 +1413,45 @@ function gastricWallShare(p, half = TEE_HALF) {
   }
   return hit / n;
 }
+// (Review 13, TGBSAX repair: seated near the cardia the TG SAX contact cannot cut
+// the mitral level square -- the plane through the leaflets from there tilts ~30 deg
+// to the LV axis and loses the RV to the aortic root. The probe is withdrawn up the
+// gastric path toward the cardia, where the transducer lies level with the mitral
+// annulus beneath the base, then anteflexed, turned and the omniplane set so the
+// plane holds the leaflets within TGB_MV cm and lies within TGB_TILT deg of the LV
+// axis at end-diastole and end-systole (the plane tracking the annulus), with the
+// RV in the sector on the screen-left and the least aortic and atrial lumen. The
+// contact is then in the cardia, 0.3-0.4 cm inside the lumen surface with gastric wall
+// on every beam within 0.8 cm; seating it on the wall there would put it ~0.9 cm off
+// the path centreline.)
+const TGB_MV = 0.45, TGB_TILT = 14, TGB_ADV = [-6.5, -4.5], TGB_OMNI = [-5, 25];
 const tgBasalSaxProbe = cachedProbe(() => {
-  const tg = tgsaxProbe(), axl = norm(vsub(M, APEX));
+  const tg = tgsaxProbe(), Ms = [A0.valves.mitral.c, A_ES.valves.mitral.c];
+  const axs = [norm(vsub(Ms[0], APEX)), norm(vsub(Ms[1], APEX))];
+  const tiltOf = (n, a) => Math.acos(Math.min(1, Math.abs(vdot(a, n)))) * 180 / Math.PI;
   let best = null;
-  for (let adv = -3; adv <= 1; adv += 0.5) for (let f = -10; f <= 50; f += 4) for (const rot of [-10, 0, 10]) for (const lf of [-20, 0, 20]) {
-    const p = teeManipulate(tg, { advance: adv, flex: f, rotate: rot, lateral: lf });
-    const mo = distToPlane(p, M);
-    if (mo > 0.5) continue;
-    const tilt = Math.acos(Math.min(1, Math.abs(vdot(axl, p.normal)))) * 180 / Math.PI;
-    const c = sectorAreas(p, A0, 12, 0.5);
-    const s = -c(BODY.LV) + 3 * mo + 0.2 * Math.max(0, tilt - 15) + 0.3 * (c(BODY.AO) + c(BODY.RA) + c(BODY.LA))
-      + 100 * Math.max(0, TGB_WALL - gastricWallShare(p)) + 200 * Math.max(0, gastricPathDist(p.pos) - 0.45) + 100 * Math.max(0, stomachDist(...p.pos) - 0.05);
-    if (!best || s < best.s) best = { s, p };
-  }
+  const tryIt = (adv, f, rot, lf, om, fine) => {
+    let p = teeManipulate(tg, { advance: adv, flex: f, rotate: rot, lateral: lf });
+    p = teeManipulate(p, { omni: teeOmni(p) + om });
+    const omr = teeOmni(p);
+    if (omr < TGB_OMNI[0] || omr > TGB_OMNI[1]) return;
+    if (gastricPathDist(p.pos) > 0.47 || stomachDist(...p.pos) > 0.05 || diaphragmBelow(...p.pos) < 0.2) return;
+    const mo = distToPlane(p, Ms[0]);
+    if (mo > TGB_MV) return;
+    const n = p.normal, p1 = { ...p, pos: vadd(p.pos, vscale(n, vdot(vsub(Ms[1], Ms[0]), n))) };
+    const tilt = Math.max(tiltOf(n, axs[0]), tiltOf(n, axs[1]));
+    if (tilt > TGB_TILT || gastricWallShare(p) < TGB_WALL) return;
+    const h = fine ? 0.3 : 0.5, c0 = sectorAreas(p, A0, 12, h), c1 = sectorAreas(p1, A_ES, 12, h);
+    const rv = Math.min(c0(BODY.RV), c1(BODY.RV)), lv = Math.min(c0(BODY.LV), c1(BODY.LV));
+    const s = -lv - Math.min(8, rv) + 0.5 * (c0(BODY.AO) + c1(BODY.AO) + c0(BODY.LA) + c1(BODY.LA) + c0(BODY.RA) + c1(BODY.RA))
+      + Math.max(0, tilt - 8) + 3 * mo + 20 * Math.max(0, 4 - rv);
+    if (!best || s < best.s) best = { s, p, k: [adv, f, rot, lf, om] };
+  };
+  for (let adv = TGB_ADV[0]; adv <= TGB_ADV[1]; adv += 0.5) for (let f = -5; f <= 30; f += 5) for (let rot = -40; rot <= 40; rot += 10)
+    for (let lf = -40; lf <= 40; lf += 20) for (let om = -20; om <= 0; om += 10) tryIt(adv, f, rot, lf, om, false);
+  const [a0, f0, r0, l0, o0] = best.k;
+  for (let adv = a0 - 0.25; adv <= a0 + 0.25; adv += 0.25) for (let f = f0 - 4; f <= f0 + 4; f += 2) for (let rot = r0 - 6; rot <= r0 + 6; rot += 3)
+    for (let lf = l0 - 10; lf <= l0 + 10; lf += 10) for (let om = o0 - 5; om <= o0 + 5; om += 5) tryIt(adv, f, rot, lf, om, true);
   return best.p;
 });
 // TG RV inflow (~90-125 deg): the probe at the TG mid station (the TG SAX

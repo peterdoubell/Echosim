@@ -6314,6 +6314,19 @@ SECTION = 'Pathology';
       const mv = cellsWhere(S, (l, k) => l === TISSUE.VALVE && Math.hypot(...sub(ptK(S, k), A.valves.mitral.c)) < 2.2);
       check(gT, `TGBSAX: mitral leaflets in plane (${ph})`, areaOf(S, mv), [0.4, 12], 'cm2');
       check(gT, `TGBSAX: LV lumen in plane (${ph})`, areaOf(S, cellsWhere(S, (l) => l === TISSUE.LV)), [3, 40], 'cm2');
+      // (review 13 repair: a basal short axis, not an oblique cut -- the plane within
+      // 15 deg of square to the LV axis (apex to mitral centre at that phase), the RV in
+      // the sector on the screen-left, the aortic root mostly out of plane)
+      {
+        const ax = (() => { const v = sub(A.valves.mitral.c, [0, LM.LV.apexY - LM.LV.wall * LM.LV.apexWallFrac, 0]); const n = Math.hypot(...v); return v.map((x) => x / n); })();
+        check(gT, `TGBSAX: plane normal from the LV long axis (${ph})`, Math.acos(Math.min(1, Math.abs(dot(ax, S.p.normal)))) * 180 / Math.PI, [0, 15], 'deg');
+        const rv = cellsWhere(S, (l) => l === TISSUE.RV);
+        check(gT, `TGBSAX: RV lumen in the sector (${ph})`, areaOf(S, rv), [4, 40], 'cm2');
+        const rq = rv.map((k) => ptK(S, k)), rc = rq.length ? [0, 1, 2].map((i) => rq.reduce((a, q) => a + q[i], 0) / rq.length) : null;
+        const w = rc ? sub(rc, S.p.pos) : null;
+        check(gT, `TGBSAX: RV on the screen-left (in-plane angle of the RV lumen centroid, ${ph})`, w ? Math.atan2(dot(w, S.p.lat), dot(w, S.p.dir)) * 180 / Math.PI : null, [-90, 0], 'deg');
+        check(gT, `TGBSAX: aortic lumen in plane (${ph})`, areaOf(S, cellsWhere(S, (l) => l === TISSUE.AORTA)), [0, 5], 'cm2');
+      }
     }
     {
       const S = planeSample(TEE_VIEWS.TGRVIN, G, {}, 0.1), A = G.A;
