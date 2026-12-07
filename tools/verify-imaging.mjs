@@ -254,8 +254,10 @@ if (want('nearfield')) {
 // not scale with sampling) + S / stride^2 (sampling), +-15 % noise, 3000 frames
 // from stride 1. It must settle at the finest stride whose cost fits 85 % of the
 // 33 ms budget (stride 3 when none does) and not change stride after frame 1500.
-// (b) Wall time of A4C with colour on, stable path (the app's), median of 10
-// frames, in REVIEW-MACHINE ms: each frame's time is scaled by a fixed CPU
+// (b) Wall time of A4C with colour on, stable path (the app's), lower quartile of
+// 16 frames (other processes on the machine only ever add time: the quartile
+// keeps a busy machine from reading as a slow renderer), in REVIEW-MACHINE ms:
+// each frame's time is scaled by a fixed CPU
 // workload timed just before it (benchMs: the renderer's mix of typed-array
 // loops, hashing, exp/sqrt; BENCH_REF ms on the review core, calibrated against
 // b262fd2's 158-164 ms at stride 3), so the rows do not depend on how loaded the
@@ -312,7 +314,7 @@ if (want('timing')) {
     e.freqMHz = 2.7; e.elevFocus = 8.0; e.elevMin = 0.09; e.elevDiv = 0.025; e.nearFieldCm = 1.4;
     e.depthCm = vw.depth || 16; e.sectorHalf = sectorHalfOf(vw);
     const tot = [], fixed = [];
-    for (let k = 0; k < 12; k++) {
+    for (let k = 0; k < 18; k++) {
       const sc = BENCH_REF / benchMs();
       const G = geometryAt((k * 0.07) % 1, path), base = vw.probe();
       const o = vw.track ? vw.track(G.A) : [0, 0, 0];
@@ -321,7 +323,8 @@ if (want('timing')) {
       const m = e.metrics.stageMs;
       tot.push(m.total * sc); fixed.push((m.total - m.sample) * sc);
     }
-    res[st] = { tot: medOf(tot), fixed: medOf(fixed) };
+    const q25 = (a) => [...a].sort((x, y) => x - y)[a.length >> 2];
+    res[st] = { tot: q25(tot), fixed: q25(fixed) };
   }
   KNOWN = true;
   check(g, 'A4C colour, stride 3: frame time (review-machine ms)', res[3].tot, [0, 75], 'ms',
