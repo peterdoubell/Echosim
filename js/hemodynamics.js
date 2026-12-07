@@ -156,8 +156,13 @@ function activation(tau, tr = TR, tc = TC) {
 // the a-wave and the A wave come out of the LA volume it holds.
 // w2 (optional): the width after the peak (the relaxation), when it differs from
 // the rise's (the right atrium, rightHeartParams raW2)
+// (the rise takes the 4 w before the peak and the relaxation the rest of the
+// cycle: with the two sides split half a cycle from the peak, a slow relaxation —
+// w2 ~0.3 in the failing right atrium of MS — was still at 5 % there and the RA
+// pressure stepped, a spike on the caval flow in late systole)
 function atrialAct(tau, at = 0.905, w = 0.045, w2 = w) {
-  let dd = tau - at; dd -= Math.round(dd);
+  let dd = tau - at; dd -= Math.floor(dd);
+  if (dd > Math.max(0.5, 1 - 4 * w)) dd -= 1;
   const d = dd / (dd > 0 ? w2 : w);
   return Math.exp(-d * d);
 }
@@ -608,10 +613,20 @@ function rightHeartParams(path, g) {
   // one, so it still holds pressure as the LV starts to fill)
   if (path.rvpo) Object.assign(r, { Rpvr: 0.78, Ermax: 0.81, Ermin: 0.0898, V0rv: 26.6, Era: 0.0567, V0ra: 37, Atr: 0.0997, Cpa: 1.2,
     Zpa: 0.045, reflG: 1.0, reflT: 0.065, Lpa: 0.0009, TRrv: 0.12, aRa: 1.0 });
-  // (review 13, MOT-2: the RA of MS contracts ~35 ms after the LA's kick, briefly,
-  // and relaxes into the QRS, raW2 — behind the stiffer central veins of the
-  // normal heart — so the atrial relaxation's forward wave runs into early
-  // systole instead of peaking as a pre-ejection surge before contraction)
+  // (review 13, MOT-2: the right atrium of MS. With the review-12 kick — brief,
+  // fully relaxed before contraction — the largest hepatic-vein forward wave was
+  // the rebound of its relaxation, an end-diastolic surge 3 x the systolic wave;
+  // moving the kick ~35 ms behind the LA's only carried that wave past the QRS,
+  // into the long isovolumic contraction of the failing RV (pulmonic opening at
+  // phase 0.18), and made the RA contract after the LA. Now the RA contracts
+  // first again (raLead 0.019: its a wave peaks ~30 ms before the LA's, the
+  // tricuspid A with the mitral A, tricuspid closure ~25 ms after contraction
+  // onset) with a softer booster (aRa 0.81) that rises over ~60 ms and relaxes
+  // slowly, raW2 0.31 — the pressure-loaded, hypertrophied atrium relaxes through
+  // systole, so its refilling and the annular descent (raDesc 48) make one
+  // systolic wave that peaks in mid-ejection, behind the stiffer central veins of
+  // the normal heart: no forward peak before the pulmonic valve opens above
+  // ~0.7 x S. a ~12, v ~8.6, mean ~8.7 mmHg.)
   // (review 13, PAT-8: the severe valve at 0.85 cm2 passes less flow — cardiac output
   // 3.4, was 3.7 L/min — so at the old resistance the PA pressure and the RV volume
   // fell with it, TR Vmax 3.39 m/s: an 'intermediate' probability of pulmonary
@@ -619,7 +634,7 @@ function rightHeartParams(path, g) {
   // end-systolic elastance of 0.40 keep the case as it was — PASP ~61 mmHg, TR Vmax
   // ~3.5 m/s, RAP ~8.8, RVEDV ~215 mL.)
   if (path.mitralStenosis) Object.assign(r, { Rpvr: ({ mild: 0.12, moderate: 0.22, severe: 0.455 })[g], Ermax: g === 'severe' ? 0.40 : 0.425, Ermin: 0.0544, V0rv: 26, Cpa: 2.2, Atr: g === 'severe' ? 0.04 : 0, TRrv: 0.09,
-    raW: 0.045, raW2: 0.07, raLead: -0.045, Csv: 2.5, svLink: 0.43 });
+    raW: 0.07, raW2: 0.31, raLead: 0.019, aRa: 0.81, raDesc: 48.3, Csv: 2.5, svLink: 0.43 });
   // TR: the RV-RA gradient falls as the regurgitant volume swells the RA v-wave;
   // (review 12: the TR flows only in systole and isovolumic relaxation, simulate)
   // severe TR comes with a mildly raised PA pressure and a plethoric IVC (RAP ~12)
