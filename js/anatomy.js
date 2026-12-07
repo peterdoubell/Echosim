@@ -454,14 +454,15 @@ const ARCH_HEADS = 3;                                // brachiocephalic, left ca
 // Each is drawn as two capsules: a PROXIMAL part rising from the roof IN the
 // arch (suprasternal) plane, at 'tilt' degrees from the plane's 'up' toward the
 // ascending aorta (the left subclavian tilted toward the sector centre so it
-// stays in view), then a DISTAL part bending out of the plane [toward the
-// patient's left (+) or right (-), toward the ascending side, up] behind the
-// innominate vein, which crosses above and in front of them in the near field.
-// [origin ds, radius, tilt (deg), proximal length, distal course, distal length]
+// stays in view), then a DISTAL part that keeps climbing toward the neck
+// (course in body l, a, s; its cranial share >= 0.75) but leans back, out of the
+// plane on its posterior side, so it passes BEHIND the innominate vein, which
+// crosses in front of and above the proximal parts in the near field.
+// [origin ds, radius, tilt (deg), proximal length, distal course (body l, a, s), distal length]
 const ARCH_BRANCHES = [
-  [-1.6, 0.6, 5, 1.7, [-1, -0.2, 0.3], 1.8],     // innominate: up and right
-  [0.0, 0.38, 0, 1.7, [0.7, -0.5, 0.15], 1.8],     // left common carotid: up and left
-  [1.6, 0.42, 15, 2.0, [0.3, -1, 0.3], 1.6],     // left subclavian: left and back
+  [-1.6, 0.6, 5, 1.5, [-0.65, -0.05, 0.76], 2.2],  // innominate: up and right toward the right sternoclavicular joint
+  [0.0, 0.38, 0, 1.5, [0.05, -0.65, 0.76], 2.2],  // left common carotid: up into the neck, leaning back
+  [1.6, 0.42, 15, 2.0, [0.55, -0.3, 0.78], 1.8],  // left subclavian: up, left and back toward the thoracic outlet
 ];
 // the arch plane's normal (patient-left side), its 'up' (toward the notch) and
 // its forward (toward the ascending aorta)
@@ -488,7 +489,7 @@ const ARCH_BRANCH_SEGS = (() => {
     const o = mad(p, unit(sub(p, centre)), 0.5);
     const t = tilt * Math.PI / 180;
     const e = mad(o, unit(mad(mul(ARCH_UP, Math.cos(t)), ARCH_FWD, Math.sin(t))), len);
-    const u = unit(add(add(mul(ARCH_N, dc[0]), mul(ARCH_FWD, dc[1])), mul(ARCH_UP, dc[2])));
+    const u = bodyDir(dc[0], dc[1], dc[2]);
     return [[o, e, r], [e, mad(e, u, dlen), r]];
   });
 })();
@@ -522,7 +523,7 @@ const DTA_PW = (() => {
 // the SVC — the vein in the near field of the suprasternal view. Built against the
 // live SVC top; its course is pushed forward until it clears every arch segment.
 const BCV_R = 0.5, BCV_UP = 2.8, BCV_PUSH = 0.5, BCV_RUN = 3.9;       // d ~1 cm; height above the arch summit; in-plane run
-const BCV_GAP = 0.2, BCV_LIFT = 0.6, BCV_FWD = 2.2;    // guard: least tissue kept from the arch and its branches (the design keeps ~0.3); extra rise allowed; forward offset of the crossing
+const BCV_GAP = 0.2, BCV_LIFT = 0.6, BCV_FWD = 3.1;    // guard: least tissue kept from the arch and its branches (the design keeps ~0.23, so it never fires); extra rise allowed; forward offset of the crossing (toward the ascending aorta, so the branches climb behind its in-plane run)
 function buildBCV(svc) {
   const top = svc.c || svc.b;                               // the SVC top
   // the suprasternal (arch) plane: it crosses it in the near field, above the

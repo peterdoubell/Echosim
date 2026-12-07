@@ -3840,8 +3840,8 @@ SECTION = 'Pathology';
 
 // ---- review 13 (vessels): suprasternal arch branches (TTE-3) ----
 // Each head and neck branch is a proximal capsule rising in the arch plane from
-// the roof and a distal one bending out of the plane behind the left
-// brachiocephalic vein, which crosses above them in the near field with tissue
+// the roof and a distal one climbing toward the neck out of the plane behind the
+// left brachiocephalic vein, which crosses above them in the near field with tissue
 // between (A.ao.archBranch; the classifier no longer paints vein over a branch).
 {
   const NM = ['innominate', 'left common carotid', 'left subclavian'];
@@ -3856,6 +3856,17 @@ SECTION = 'Pathology';
   }
   check('SSN', '3D: innominate-vein SDF at every arch-branch centreline point (16 phases)', mn, [0.1, 9], 'cm', `min at ${at}; b262fd2 -0.32 (innominate), -0.18 (LCCA)`);
   check('SSN', '3D: innominate vein to arch-branch wall-to-wall gap (16 phases)', mnW, [0.15, 9], 'cm', 'no shared lumen: the vein-over-branch override is gone');
+  // The branches climb toward the neck (they pass behind the vein rather than
+  // turning flat under it): cranial rise from origin to distal end, and the
+  // cranial share of the distal (out-of-plane) part's direction.
+  {
+    const A = geo(0).A;
+    brOf(A).forEach((segs, bi) => {
+      const o = segs[0][0], e = segs[1][0], f = segs[1][1], u = sub(f, e);
+      check('SSN', `3D: ${NM[bi]} cranial rise, origin to distal end (ED)`, dot(sub(f, o), BODY_AX.S), [2.5, 6], 'cm', 'b262fd2 3.01 / 3.40 / 2.89; 74b0d25 2.51 / 1.65 / 2.22');
+      check('SSN', `3D: ${NM[bi]} distal part, cranial share of its direction (ED)`, dot(u, BODY_AX.S) / Math.hypot(...u), [0.7, 1], '', '74b0d25 0.48 / 0.00 / 0.21 (near-horizontal above the arch)');
+    });
+  }
   const V = EXTRA_VIEWS.SSN, half = sectorHalfOf(V);
   for (const [ph, tag] of [[0, 'ED'], [ES, 'ES']]) {
     const G = geo(ph), A = G.A, p = V.probe(A), n = cross(p.dir, p.lat);
