@@ -5,8 +5,8 @@ import { geometryAt, hemoSummary, pvLoop, longitudinalStrain, regionalStrain, ea
 // BSE/ASE normal reference ranges — single source of truth for the
 // Measurements thresholds and the displayed "normal band" text.
 // (cardiac-model.js does not re-export REF, so import it directly.)
-import { GRADED, gradeLvef } from './references.js';
-import { buildReport, reportText, fillTemplate, TEMPLATES, TEMPLATE_FOR, DEFAULT_PATIENT, wallMotion } from './report.js';
+import { GRADED, gradeLvef, effusionSize } from './references.js';
+import { buildReport, reportText, fillTemplate, TEMPLATES, TEMPLATE_FOR, DEFAULT_PATIENT, wallMotion, lvLinear, effusionDepth } from './report.js';
 import { initFeedback } from './feedback.js';
 import { initPathway } from './pathway-ui.js';
 import { Heart3D } from './heart3d.js';
@@ -440,9 +440,26 @@ function applyRefText() {
   setText('refEf', 'normal ≥55%');
 }
 
+// The panel's LVIDd / LVIDs and effusion depth are the report's calipers
+// (report.js lvLinear, effusionDepth). They depend on the case only and cost a
+// few hundred ms, so they are measured once per case, just after it loads, and
+// handed to the echo engine (never per frame).
+let _mmPath;
+function ensureModelMeasures() {
+  if (state.path === _mmPath) return;
+  const path = _mmPath = state.path;
+  echo.modelMeasures = null;
+  setTimeout(() => {
+    if (state.path !== path) return;
+    const l = lvLinear(path), e = path.effusion ? effusionDepth(path) : null;
+    echo.modelMeasures = { path, lvidd: l.lvidd, lvids: l.lvids, effusion: e ? e.depth : null };
+  }, 40);
+}
+
 // mirror echo.metrics into the Measurements panel
 const fmt = (v, d, u) => (v == null ? '—' : v.toFixed(d) + u);
 function publishMetrics() {
+  ensureModelMeasures();
   const m = echo.metrics || {};
   setText('mLvidd', fmt(m.lvidd, 1, ' cm'));
   setText('mLvids', fmt(m.lvids, 1, ' cm'));
@@ -452,7 +469,7 @@ function publishMetrics() {
   // show the jet/flow label (e.g. 'MR jet') next to Peak V when the echo engine provides one
   setText('mVelLabel', m.peakLabel ? '(' + m.peakLabel + ')' : '');
   setText('mGrad', fmt(m.peakGrad, 0, ' mmHg'));
-  setText('mEff', m.effusion == null ? '—' : m.effusion.toFixed(1) + ' cm');
+  setText('mEff', !state.path.effusion ? '—' : m.effusion == null ? '…' : m.effusion.toFixed(1) + ' cm');
   // flag every value that falls outside its normal reference range, so the
   // learner sees exactly which measurement is abnormal (not just the EF).
   const warn = (id, bad) => { const el = document.getElementById(id); if (el) el.classList.toggle('warn', !!bad); };
@@ -478,6 +495,9 @@ function publishMetrics() {
   // impaired, <=35 severely impaired — the BSE avoids "mild"/"moderate" here)
   if (efBad) { const b = gradeLvef(m.ef); setBadge('mEf', 'mEfBadge', b.word, b.level); }
   else setBadge('mEf', 'mEfBadge', '', 'normal');
+  // effusion: the report's size grade for the same depth
+  const eg = m.effusion != null ? effusionSize(m.effusion) : null;
+  setBadge('mEff', 'mEffBadge', eg ? eg.word : '', eg ? eg.level : 'normal');
 }
 // map an echo-engine severity string to a badge colour class
 function sevLevel(sev) {
@@ -511,39 +531,50 @@ const pvCanvas = document.getElementById('pvLoop');
 const pvCtx = pvCanvas ? pvCanvas.getContext('2d') : null;
 let _pv = { key: null, pts: null, b: null };
 
+// Fixed axes (every case on the same scale, so position and size compare) with
+// the normal heart's loop in grey behind the case's own.
+const PV_AX = { vmin: 0, vmax: 300, pmin: 0, pmax: 220, tick: 50 };
+let _pvNormal = null;
 function buildPvCache(path, key) {
-  const pts = pvLoop(path, 160);
-  let vmin = 1e9, vmax = -1e9, pmin = 1e9, pmax = -1e9;
-  for (const p of pts) {
-    if (p.V < vmin) vmin = p.V; if (p.V > vmax) vmax = p.V;
-    if (p.P < pmin) pmin = p.P; if (p.P > pmax) pmax = p.P;
-  }
-  const vpad = (vmax - vmin) * 0.14 + 3, ppad = (pmax - pmin) * 0.12 + 4;
-  _pv = { key, pts, b: { vmin: vmin - vpad, vmax: vmax + vpad, pmin: Math.min(0, pmin - ppad), pmax: pmax + ppad } };
+  if (!_pvNormal) _pvNormal = pvLoop({}, 160);
+  _pv = { key, pts: pvLoop(path, 160), b: PV_AX };
 }
 
 function drawPvLoop(G) {
   if (!pvCtx) return;
   if (_pv.key !== state.path || !_pv.pts) buildPvCache(state.path, state.path);
   const b = _pv.b, W = pvCanvas.width, H = pvCanvas.height;
-  const padL = 34, padB = 22, padT = 8, padR = 8;
-  const x = (V) => padL + (V - b.vmin) / (b.vmax - b.vmin) * (W - padL - padR);
-  const y = (P) => H - padB - (P - b.pmin) / (b.pmax - b.pmin) * (H - padT - padB);
+  const padL = 40, padB = 26, padT = 8, padR = 10;
+  const x = (V) => padL + (Math.min(V, b.vmax) - b.vmin) / (b.vmax - b.vmin) * (W - padL - padR);
+  const y = (P) => H - padB - (Math.min(P, b.pmax) - b.pmin) / (b.pmax - b.pmin) * (H - padT - padB);
   const css = getComputedStyle(document.documentElement);
-  const ink = css.getPropertyValue('--ink').trim() || '#e8eef6';
   const dim = css.getPropertyValue('--muted').trim() || '#8b98a8';
   pvCtx.clearRect(0, 0, W, H);
-  // axes
-  pvCtx.strokeStyle = 'rgba(139,152,168,0.35)'; pvCtx.lineWidth = 1;
-  pvCtx.beginPath(); pvCtx.moveTo(padL, padT); pvCtx.lineTo(padL, H - padB); pvCtx.lineTo(W - padR, H - padB); pvCtx.stroke();
-  pvCtx.fillStyle = dim; pvCtx.font = '9px system-ui, sans-serif';
-  pvCtx.textAlign = 'center'; pvCtx.fillText('LV volume (mL)', (padL + W) / 2, H - 4);
-  pvCtx.save(); pvCtx.translate(9, (padT + H) / 2); pvCtx.rotate(-Math.PI / 2);
+  // grid, axes and tick labels (every 50 mL / 50 mmHg)
+  pvCtx.font = '9px system-ui, sans-serif'; pvCtx.fillStyle = dim; pvCtx.lineWidth = 1;
+  pvCtx.textAlign = 'center'; pvCtx.textBaseline = 'top';
+  for (let v = b.vmin; v <= b.vmax; v += b.tick) {
+    pvCtx.strokeStyle = v === b.vmin ? 'rgba(139,152,168,0.55)' : 'rgba(139,152,168,0.14)';
+    pvCtx.beginPath(); pvCtx.moveTo(x(v), padT); pvCtx.lineTo(x(v), H - padB + 3); pvCtx.stroke();
+    pvCtx.fillText(String(v), x(v), H - padB + 4);
+  }
+  pvCtx.textAlign = 'right'; pvCtx.textBaseline = 'middle';
+  for (let P = b.pmin; P <= b.pmax; P += b.tick) {
+    pvCtx.strokeStyle = P === b.pmin ? 'rgba(139,152,168,0.55)' : 'rgba(139,152,168,0.14)';
+    pvCtx.beginPath(); pvCtx.moveTo(padL - 3, y(P)); pvCtx.lineTo(W - padR, y(P)); pvCtx.stroke();
+    pvCtx.fillText(String(P), padL - 5, y(P));
+  }
+  pvCtx.textAlign = 'center'; pvCtx.textBaseline = 'alphabetic';
+  pvCtx.fillText('LV volume (mL)', (padL + W - padR) / 2, H - 3);
+  pvCtx.save(); pvCtx.translate(9, (padT + H - padB) / 2); pvCtx.rotate(-Math.PI / 2);
   pvCtx.fillText('LV pressure (mmHg)', 0, 0); pvCtx.restore();
-  // the loop
-  pvCtx.strokeStyle = '#c0392b'; pvCtx.lineWidth = 1.8; pvCtx.beginPath();
-  _pv.pts.forEach((p, i) => { const px = x(p.V), py = y(p.P); i ? pvCtx.lineTo(px, py) : pvCtx.moveTo(px, py); });
-  pvCtx.closePath(); pvCtx.stroke();
+  const trace = (pts) => { pvCtx.beginPath(); pts.forEach((p, i) => { const px = x(p.V), py = y(p.P); i ? pvCtx.lineTo(px, py) : pvCtx.moveTo(px, py); }); pvCtx.closePath(); pvCtx.stroke(); };
+  // the normal heart's loop (reference)
+  pvCtx.strokeStyle = 'rgba(160,170,184,0.75)'; pvCtx.lineWidth = 1.3; pvCtx.setLineDash([3, 2]);
+  trace(_pvNormal); pvCtx.setLineDash([]);
+  // the case's loop
+  pvCtx.strokeStyle = '#c0392b'; pvCtx.lineWidth = 1.8;
+  trace(_pv.pts);
   // operating-point marker at the current phase (from the live per-frame snapshot;
   // a tamponade beat's own breath state sits off the case's loop: read the case)
   const hd = G && G.path !== state.path && G.hemo ? hemodynamics(state.phase, state.path) : G && G.hemo;
@@ -563,6 +594,12 @@ function publishHemo(G) {
   setText('hEdv', n(s.EDV, 0, ' mL'));
   setText('hEsv', n(s.ESV, 0, ' mL'));
   setText('hSv', n(s.forwardSV != null ? s.forwardSV : s.SV, 0, ' mL'));
+  // total LV stroke volume (EDV - ESV) whenever it differs from the forward SV
+  // (regurgitation or a shunt: MR, DCM, VSD)
+  const tot = s.forwardSV != null && Math.abs(s.SV - s.forwardSV) >= 1;
+  const tRow = document.getElementById('hSvTotRow');
+  if (tRow && tRow.hidden === tot) tRow.hidden = !tot;
+  setText('hSvTot', tot ? n(s.SV, 0, ' mL') : '—');
   setText('hEf', n(s.EF, 0, ' %'));
   setText('hPlv', n(s.PlvSys, 0, ' mmHg'));
   setText('hPao', s.PaoSys != null ? (Math.round(s.PaoSys) + '/' + Math.round(s.PaoDia)) : '—');

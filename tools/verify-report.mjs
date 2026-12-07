@@ -184,6 +184,37 @@ for (const [k, [path, re]] of Object.entries(CASES)) {
   check('RWMA: no hypokinesis-only wording left (RWMA_WORDS removed, dead CHECKS.rwma removed)', !/RWMA_WORDS/.test(src('report.js')) && !/One akinetic wall segment/.test(main) && !/Septal and apical hypokinesis/.test(src('pathway.js')));
 }
 
+// ---- review 13 (WI35): one effusion depth, measured as a learner calipers it ------
+{
+  const { effusionDepth, measureModel } = await import('../js/report.js');
+  const { geometryAt, classify, TISSUE } = await import('../js/cardiac-model.js');
+  const { TTE_VIEWS } = await import('../js/views.js');
+  const { effusionSize } = await import('../js/references.js');
+  const pr = TTE_VIEWS.PLAX.probe();
+  for (const [nm, p] of [['effusion', { effusion: true }], ['tamponade', { effusion: true, tamponade: true }]]) {
+    const e = effusionDepth(p), m = measureModel(p), rep = buildReport(p, P0), G = geometryAt(0, p);
+    // independent check of the depth: the largest circle inscribed in the fluid
+    // layer behind the basal-to-mid LV (fine 0.02 cm grid around the caliper)
+    const fl = (a, l) => { const q = [0, 1, 2].map((d) => pr.pos[d] + pr.dir[d] * a + pr.lat[d] * l); return classify(q[0], q[1], q[2], G, p).tissue === TISSUE.PERICARDIUM; };
+    const h = 0.02, N = 100, grid = [];
+    for (let i = -N; i <= N; i++) { const row = []; for (let j = -N; j <= N; j++) row.push(fl(e.along + i * h, e.lat + j * h)); grid.push(row); }
+    let r2 = 0;
+    for (let i = -40; i <= 40; i += 2) for (let j = -40; j <= 40; j += 2) {
+      if (!grid[i + N][j + N]) continue;
+      let d2 = 3600;
+      for (let di = -60; di <= 60; di++) for (let dj = -60; dj <= 60; dj++) { const e2 = di * di + dj * dj; if (e2 < d2 && !grid[i + di + N]?.[j + dj + N]) d2 = e2; }
+      r2 = Math.max(r2, d2);
+    }
+    const inscribed = (2 * Math.sqrt(r2) - 1) * h;
+    check(`WI35 ${nm}: report effusion depth (shortest caliper through the deepest point) is the layer's inscribed-circle thickness, plus at most 0.15 cm of taper`, m.effusion >= inscribed - 0.02 && m.effusion - inscribed <= 0.15 && m.effusion === e.depth, `report ${m.effusion.toFixed(2)} cm, inscribed ${inscribed.toFixed(2)} cm`);
+    check(`WI35 ${nm}: the effusion is large (> 2 cm) and the report grades it so`, m.effusion > 2 && effusionSize(m.effusion).word === 'large' && rep.conclusion.some((c) => c.startsWith('Large pericardial effusion (' + m.effusion.toFixed(1) + ' cm)')), rep.conclusion[0]);
+  }
+  const src = (f) => fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'js', f), 'utf8');
+  const eq = /measures ([\d.]+) cm at end-diastole, perpendicular to the LV posterior wall/.exec(src('pathway.js'));
+  check('WI35: the pathway effusion explanation quotes the same perpendicular depth', eq && Math.abs(parseFloat(eq[1]) - measureModel({ effusion: true }).effusion) <= 0.05, eq ? eq[1] + ' cm' : 'no quote');
+  check('WI35: the Measurements panel has no constant effusion (echo.js reads the report caliper)', !/path\.effusion \? 1\.6/.test(src('echo.js')) && /effusionDepth/.test(src('main.js')));
+}
+
 // templates fill every placeholder
 {
   const rep = buildReport({ mitralStenosis: true, grade: 'severe' }, P0);

@@ -56,6 +56,94 @@ function inCapsule(q, v) {
 
 // ---- model measurements ----------------------------------------------------------
 // Returns raw values in clinical units (mm, mL, cm2, m/s, mmHg, %), unindexed.
+// LV linear dimensions (PLAX, 1.3 cm below the leaflet tips, perpendicular to the
+// long axis) at end-diastole and the circulation's end-systole: { ed, es } runs
+// in cm ({ lvid, ivs, pw }). Cheap enough for the live panel (lvLinear), which
+// shows the same numbers as the report.
+const _linCache = new Map();
+function lvLinearRuns(path = {}, GED = null, GES = null) {
+  const key = JSON.stringify(path);
+  if (_linCache.has(key)) return _linCache.get(key);
+  GED = GED || geometryAt(0, path);
+  GES = GES || geometryAt(hemoSummary(path).tMinVol, path);
+  const plax = TTE_VIEWS.PLAX.probe();
+  const perpAx = inPlane(plax.dir, Y);
+  const lvLine = (G) => {
+    const p0 = sub([0, G.A.lv.M[1] - 1.3, 0], mul(perpAx, 7));
+    const lvRun = run(G, p0, perpAx, isT(TISSUE.LV, TISSUE.VALVE), 16, 0, 0, path);
+    if (!lvRun) return null;
+    let s0 = lvRun[0];
+    while (s0 > 0) { const p = add(p0, mul(perpAx, s0 - 0.01)); if (classify(p[0], p[1], p[2], G, path).tissue !== TISSUE.MYO) break; s0 -= 0.01; }
+    const pw = run(G, p0, perpAx, isT(TISSUE.MYO), 16, lvRun[1], 0, path);
+    return { lvid: len(lvRun), ivs: lvRun[0] - s0, pw: pw && Math.abs(pw[0] - lvRun[1]) < 0.05 ? len(pw) : null };
+  };
+  const r = { ed: lvLine(GED), es: lvLine(GES) };
+  _linCache.set(key, r);
+  return r;
+}
+// LVIDd / LVIDs in cm (the report's caliper) for the Measurements panel
+export function lvLinear(path = {}) {
+  const { ed, es } = lvLinearRuns(path);
+  return { lvidd: ed ? ed.lvid : null, lvids: es ? es.lvid : null };
+}
+
+// Pericardial effusion depth as a learner calipers it: in the end-diastolic PLAX
+// image, the echo-free distance from the epicardium to the parietal line measured
+// perpendicular to the LV posterior wall, at its maximum over the posterior arc
+// (basal to mid LV wall: 1.5-5 cm below the mitral annulus, apical to the fluid
+// pocket of the AV groove).
+// The perpendicular thickness of the layer at a point is the diameter of the
+// largest circle inscribed in the fluid there, so the depth is twice the largest
+// in-plane distance from a fluid sample to the nearest non-fluid sample.
+// The depth is then the shortest edge-to-edge caliper through that point.
+// Returns { depth (cm), along, lat (PLAX image cm of the centre), dir } or null.
+const _effCache = new Map();
+export function effusionDepth(path = {}, G = null) {
+  if (!path.effusion) return null;
+  const key = JSON.stringify(path);
+  if (!G && _effCache.has(key)) return _effCache.get(key);
+  G = G || geometryAt(0, path);
+  const pr = TTE_VIEWS.PLAX.probe();
+  const at = (a, l) => [0, 1, 2].map((d) => pr.pos[d] + pr.dir[d] * a + pr.lat[d] * l);
+  const a0 = dot(sub(G.A.lv.c, pr.pos), pr.dir);       // LV centre depth in the image
+  const h = 0.05, A0 = a0, A1 = a0 + 8, L0 = -7, L1 = 5;
+  const na = Math.round((A1 - A0) / h) + 1, nl = Math.round((L1 - L0) / h) + 1;
+  const F = new Uint8Array(na * nl), yMv = G.A.valves.mitral.c[1];
+  for (let i = 0; i < na; i++) for (let j = 0; j < nl; j++) {
+    const q = at(A0 + i * h, L0 + j * h);
+    F[i * nl + j] = classify(q[0], q[1], q[2], G, path).tissue === TISSUE.PERICARDIUM ? 1 : 0;
+  }
+  const R = 30;                                          // search radius (1.5 cm)
+  let best = 0, bi = -1, bj = -1;
+  for (let i = R; i < na - R; i++) for (let j = R; j < nl - R; j++) {
+    if (!F[i * nl + j]) continue;
+    const y = at(A0 + i * h, L0 + j * h)[1];
+    if (y > yMv - 1.5 || y < yMv - 5) continue;
+    let d2 = R * R;
+    for (let di = -R; di <= R; di++) for (let dj = -R; dj <= R; dj++) {
+      const e = di * di + dj * dj;
+      if (e < d2 && !F[(i + di) * nl + j + dj]) d2 = e;
+    }
+    if (d2 > best) { best = d2; bi = i; bj = j; }
+  }
+  let r = null;
+  if (bi >= 0) {
+    // the caliper itself: the shortest edge-to-edge line through that deepest
+    // point (perpendicular to the layer), marched finely in the image plane
+    const a = A0 + bi * h, l = L0 + bj * h;
+    const fl = (da, dl) => { const q = at(a + da, l + dl); return classify(q[0], q[1], q[2], G, path).tissue === TISSUE.PERICARDIUM; };
+    const reach = (u) => { let t = 0; while (t < 4 && fl(u[0] * t, u[1] * t)) t += 0.005; return t; };
+    let depth = Infinity, dir = null;
+    for (let k = 0; k < 90; k++) {
+      const u = [Math.cos(k * Math.PI / 90), Math.sin(k * Math.PI / 90)], c = reach(u) + reach([-u[0], -u[1]]);
+      if (c < depth) { depth = c; dir = u; }
+    }
+    r = { depth, along: a, lat: l, dir };
+  }
+  _effCache.set(key, r);
+  return r;
+}
+
 const _cache = new Map();
 export function measureModel(path = {}) {
   const key = JSON.stringify(path);
@@ -72,16 +160,7 @@ export function measureModel(path = {}) {
   // LV linear dimensions: PLAX, at the leaflet tips, perpendicular to the long axis
   const plax = TTE_VIEWS.PLAX.probe();
   const perpAx = inPlane(plax.dir, Y);
-  const lvLine = (G) => {
-    const p0 = sub([0, G.A.lv.M[1] - 1.3, 0], mul(perpAx, 7));
-    const lvRun = run(G, p0, perpAx, isT(TISSUE.LV, TISSUE.VALVE), 16, 0, 0, path);
-    if (!lvRun) return null;
-    let s0 = lvRun[0];
-    while (s0 > 0) { const p = add(p0, mul(perpAx, s0 - 0.01)); if (classify(p[0], p[1], p[2], G, path).tissue !== TISSUE.MYO) break; s0 -= 0.01; }
-    const pw = run(G, p0, perpAx, isT(TISSUE.MYO), 16, lvRun[1], 0, path);
-    return { lvid: len(lvRun), ivs: lvRun[0] - s0, pw: pw && Math.abs(pw[0] - lvRun[1]) < 0.05 ? len(pw) : null };
-  };
-  const ed = lvLine(GED), es = lvLine(GES);
+  const { ed, es } = lvLinearRuns(path, GED, GES);
   if (ed) { m.lvidd = ed.lvid * 10; m.ivsd = ed.ivs * 10; m.pwd = ed.pw != null ? ed.pw * 10 : null; }
   if (es) m.lvids = es.lvid * 10;
   // LV mass (ASE linear cube formula, g) and relative wall thickness
@@ -240,11 +319,13 @@ export function measureModel(path = {}) {
   // secundum ASD: the modelled defect's two diameters (mm), short then long
   if (path.asd && LM.IAS && LM.IAS.asdR) m.asdSize = [2 * LM.IAS.asdR * 10, 2 * LM.IAS.asdRb * 10];
 
-  // pericardial effusion: echo-free depth behind the LV posterior wall (PLAX, ED)
+  // pericardial effusion: end-diastolic PLAX depth behind the LV posterior wall,
+  // perpendicular to the wall (effusionDepth: the one number the panel, the
+  // report and the teaching text quote)
   if (path.effusion) {
-    const c = [0, GED.A.lv.M[1] - 1.3, 0];
-    const r = run(GED, c, perpAx, isT(TISSUE.PERICARDIUM), 8, 0, 0, path);
-    m.effusion = r ? len(r) : null;
+    const e = effusionDepth(path, GED);
+    m.effusion = e ? e.depth : null;
+    m.effusionAt = e;
   }
   // tamponade: the right-heart collapse and respiratory inflow variation of the
   // solved circulation (inspiratory vs expiratory steady states)

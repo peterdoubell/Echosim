@@ -201,6 +201,71 @@ try {
     await page.evaluate(() => window.echosim.setView('PLAX'));
     check('TTE view: no TEE spectral-site selector, standard-site label', !(await page.locator('#teeSite').isVisible()) && /standard site/.test((await spec()).label));
   }
+  // ---- review 13 WI35: one source per panel number, PV loop on fixed axes ----
+  {
+    const CASES = ['normal', 'as', 'mr', 'ms', 'dcm', 'rwma', 'effusion', 'tamponade', 'vsd', 'asd', 'tr', 'phtn'];
+    const pvBox = () => page.evaluate(() => {
+      const c = document.getElementById('pvLoop'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, W = c.width, H = c.height;
+      const padL = 40, padB = 26, padT = 8;
+      let x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1, grey = 0, gutter = 0;
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        const i = 4 * (y * W + x), r = d[i], g = d[i + 1], b = d[i + 2], a = d[i + 3];
+        if (a > 120 && r > 150 && g < 100 && b < 90) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+        if (a > 90 && x > padL + 2 && y < H - padB - 2 && y > padT && Math.abs(r - g) < 20 && Math.abs(g - b) < 25 && r > 110 && r < 220) grey++;
+        if (a > 90 && (x < padL - 4 || (y > H - padB + 3 && y < H - 12))) gutter++;
+      }
+      return { x0: x0 - padL, x1: x1 - padL, top: H - padB - y0, grey, gutter };
+    });
+    const pv = {}, panel = {};
+    for (const key of CASES) {
+      await page.selectOption('#pathology', key);
+      await settledAnatomy();
+      await page.waitForFunction(() => { const e = window.echosim.echo; return e.modelMeasures && e.modelMeasures.path === window.echosim.state.path; }, null, { timeout: 60000 });
+      await phase(0);
+      await phase(1);
+      const r = await page.evaluate(async () => {
+        const { measureModel } = await import('./js/report.js');
+        const { effusionSize } = await import('./js/references.js');
+        const t = (id) => document.getElementById(id)?.textContent || '';
+        const m = measureModel(window.echosim.state.path);
+        return { lvidd: parseFloat(t('mLvidd')), lvids: parseFloat(t('mLvids')), eff: t('mEff'), effWord: t('mEffBadge'),
+          rLvidd: m.lvidd, rLvids: m.lvids, rEff: m.effusion, rEffWord: m.effusion != null ? effusionSize(m.effusion).word : '',
+          sv: t('hSv'), svTot: t('hSvTot'), svTotShown: !document.getElementById('hSvTotRow').hidden };
+      });
+      panel[key] = r;
+      pv[key] = await pvBox();
+      check(`WI35 ${key}: panel LVIDd/LVIDs equal the report's caliper within 1 mm`, Math.abs(r.lvidd * 10 - r.rLvidd) <= 1 && Math.abs(r.lvids * 10 - r.rLvids) <= 1,
+        `panel ${r.lvidd}/${r.lvids} cm, report ${r.rLvidd.toFixed(1)}/${r.rLvids.toFixed(1)} mm`);
+      if (key === 'effusion' || key === 'tamponade') {
+        check(`WI35 ${key}: panel effusion = report effusion (0.1 cm), same grade word`, Math.abs(parseFloat(r.eff) - r.rEff) <= 0.1 && r.effWord === r.rEffWord && r.rEffWord === 'large',
+          `panel ${r.eff} ${r.effWord}, report ${r.rEff.toFixed(2)} cm ${r.rEffWord}`);
+      }
+    }
+    // TR: Peak V is the jet's cycle peak (labelled) at any phase
+    await page.selectOption('#pathology', 'tr');
+    await settledAnatomy();
+    for (const ph of [60, 430, 700]) {
+      await phase(ph); await phase(ph);
+      const v = await page.evaluate(() => ({ v: parseFloat(document.getElementById('mVel').textContent), l: document.getElementById('mVelLabel').textContent }));
+      check(`WI35 TR at phase ${(ph / 1000).toFixed(2)}: Peak V 2.4-2.5 m/s, labelled the TR jet's cycle peak`, v.v >= 2.4 && v.v <= 2.5 && /TR jet, cycle peak/.test(v.l), `${v.v} m/s ${v.l}`);
+    }
+    // a case without a lesion jet labels its per-frame value
+    await page.selectOption('#pathology', 'normal');
+    await settledAnatomy();
+    await phase(250); await phase(250);
+    const nl = await page.evaluate(() => document.getElementById('mVelLabel').textContent);
+    check('WI35 normal: a per-frame Peak V says "this frame"', /this frame/.test(nl), nl);
+    const mr = panel.mr;
+    check('WI35 MR: Forward SV 56 mL and Total SV 122 mL', mr.sv === '56 mL' && mr.svTot === '122 mL' && mr.svTotShown, `${mr.sv} / ${mr.svTot}`);
+    check('WI35 Total SV row shown for MR, DCM and VSD only', ['mr', 'dcm', 'vsd'].every((k) => panel[k].svTotShown) && CASES.filter((k) => !['mr', 'dcm', 'vsd'].includes(k)).every((k) => !panel[k].svTotShown),
+      CASES.filter((k) => panel[k].svTotShown).join(','));
+    const n = pv.normal;
+    check('WI35 PV loop: tick labels drawn in the axis gutters', CASES.every((k) => pv[k].gutter > 150), `${Math.min(...CASES.map((k) => pv[k].gutter))} px minimum`);
+    check('WI35 PV loop: the grey normal reference loop is drawn behind every case', CASES.filter((k) => k !== 'normal').every((k) => pv[k].grey > 60), `${Math.min(...CASES.filter((k) => k !== 'normal').map((k) => pv[k].grey))} px minimum`);
+    check('WI35 PV loop: DCM end-diastolic corner >= 1.8x further right than normal (same axes)', pv.dcm.x1 >= 1.8 * n.x1, `${pv.dcm.x1} vs ${n.x1} px`);
+    check('WI35 PV loop: AS peak >= 1.4x higher than normal', pv.as.top >= 1.4 * n.top, `${pv.as.top} vs ${n.top} px`);
+    check('WI35 PV loop: MS loop narrower than and left of normal', (pv.ms.x1 - pv.ms.x0) < (n.x1 - n.x0) && pv.ms.x1 < n.x1, `MS ${pv.ms.x0}-${pv.ms.x1}, normal ${n.x0}-${n.x1} px`);
+  }
   check('no browser runtime errors', errors.length === 0, errors.slice(0, 4).join(' | '));
 } catch (error) {
   check('test run completes', false, error.stack || error.message);

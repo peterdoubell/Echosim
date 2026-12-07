@@ -246,7 +246,11 @@ estimate RVSP as systolic blood pressure − 4 × VSD Vmax².
 | > 21 mm | < 50% | ~15 mmHg |
 
 **Pericardial effusion** (maximal echo-free depth at end-diastole): small
-< 1 cm, moderate 1–2 cm, large > 2 cm. Tamponade is a clinical and
+< 1 cm, moderate 1–2 cm, large > 2 cm. The simulator measures it as a learner
+calipers the end-diastolic PLAX image: epicardium to parietal pericardium,
+perpendicular to the LV posterior wall, at the deepest point behind the basal
+and mid LV (`effusionDepth` in js/report.js). The Measurements panel, the report
+and the teaching text show this one number. Tamponade is a clinical and
 haemodynamic diagnosis. Look for:
 
 - RA systolic collapse or RV diastolic collapse

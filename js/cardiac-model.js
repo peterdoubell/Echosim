@@ -839,14 +839,16 @@ const BODY_TO_TISSUE = {
 // Pericardial effusion depth (cm) at a point: fluid is DEPENDENT, so it pools
 // posteriorly (the patient lies supine / left-lateral for echo) and is thin
 // anteriorly. Distance is measured from the LV centre along the body-posterior
-// axis. The circumferential maximum (~1.8 cm posteriorly) is a moderate-large
-// effusion; anteriorly it tapers to ~0.3 cm.
+// axis. Anteriorly it tapers to ~0.3 cm; posteriorly the layer reaches EFF_POST
+// + 0.3 cm, which makes the end-diastolic PLAX depth measured perpendicular to
+// the LV posterior wall (report.js effusionDepth) a large effusion (> 2 cm).
 const _P = BODY_AX.P;
+const EFF_POST = 1.8;                         // cm: posterior thickening of the layer (0.3 + 1.8 at most)
 const TS_WIDTH = 0.9;                       // cm: the transverse sinus distended by a moderate-to-large effusion
 function effusionGap(px, py, pz, A) {
   const c = A.lv.c;
   const dep = (px - c[0]) * _P[0] + (py - c[1]) * _P[1] + (pz - c[2]) * _P[2];
-  return 0.3 + 1.5 * smoothstep(-3.5, 2.5, dep);
+  return 0.3 + EFF_POST * smoothstep(-3.5, 2.5, dep);
 }
 
 // Tamponade: the pericardial pressure exceeds the transmural (distending) pressure

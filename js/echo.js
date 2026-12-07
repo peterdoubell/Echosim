@@ -16,6 +16,18 @@ import { alternansGain } from './electrophysiology.js';
 
 // Human-readable labels for the flow compartment that produced the frame's peak
 // velocity (surfaced to the UI as metrics.peakLabel for teaching context).
+// The case's lesion jet and its cycle peak velocity (m/s) from the model, or
+// null when the case has no lesion jet (normal, effusion, RWMA, ...).
+function lesionPeak(H, path = {}) {
+  if (!H) return null;
+  if (path.aorticStenosis && H.vAoPeak > 0) return { v: H.vAoPeak, label: 'AS jet' };
+  if (path.mitralStenosis && H.vMitPeak > 0) return { v: H.vMitPeak, label: 'MS inflow' };
+  if (path.vsd) { const v = hemoSummary(path).vVsdPeak; if (v > 0) return { v, label: 'VSD jet' }; }
+  if (path.tr && H.vTRPeak > 0) return { v: H.vTRPeak, label: 'TR jet' };
+  if (H.vMRPeak > 0 && (path.mr || path.dilated)) return { v: H.vMRPeak, label: 'MR jet' };
+  if (path.asd) { const v = hemoSummary(path).vAsdPeak; if (v > 0) return { v, label: 'ASD jet' }; }
+  return null;
+}
 const FLOW_LABELS = {
   [FLOW.MITRAL_IN]: 'LV inflow (E)',
   [FLOW.TRICUSPID_IN]: 'RV inflow',
@@ -2250,19 +2262,29 @@ export class EchoView {
     }
     const ged = this._ged, ges = this._ges;
     const edv = vol(ged.lv.r), esv = vol(ges.lv.r);
-    this.metrics.lvidd = 2 * ged.lv.r[0];
-    this.metrics.lvids = 2 * ges.lv.r[0];
+    // LVIDd / LVIDs and the effusion depth are the report's own calipers
+    // (report.js lvLinear / effusionDepth), handed in once per case by the UI as
+    // `modelMeasures` (too costly to measure per frame); '—' until they arrive.
+    const mm = this.modelMeasures && this.modelMeasures.path === path ? this.modelMeasures : null;
+    this.metrics.lvidd = mm ? mm.lvidd : null;
+    this.metrics.lvids = mm ? mm.lvids : null;
     this.metrics.ef = edv > 0 ? ((edv - esv) / edv) * 100 : null;
     // MAPSE — mitral annular plane systolic excursion (mm): the LV base descends
     // toward the fixed apex in systole (apex-anchored contraction). Normal ≥ 10 mm;
     // a longitudinal-function marker reduced in DCM / infarction.
     const annED = ged.lv.c[1] + ged.lv.r[1], annES = ges.lv.c[1] + ges.lv.r[1];
     this.metrics.mapse = (annED - annES) * 10; // cm → mm
-    this.metrics.peakVel = peakSpeed > 0.1 ? peakSpeed : null; // true jet-core speed magnitude
-    this.metrics.peakGrad = peakSpeed > 0.1 ? 4 * peakSpeed * peakSpeed : null; // simplified Bernoulli
-    // which flow compartment produced this frame's peak speed (teaching context)
-    this.metrics.peakLabel = peakSpeed > 0.1 ? (FLOW_LABELS[peakFlow] || null) : null;
-    this.metrics.effusion = path.effusion ? 1.6 : null;
+    // Peak V: a case with a lesion jet shows that jet's cycle peak from the model
+    // (the value the CW trace, the PASP and the report use), whatever the frame;
+    // otherwise the fastest flow in this frame's plane, labelled 'this frame'.
+    const lp = lesionPeak(G.hemo, path);
+    const pk = lp ? lp.v : (peakSpeed > 0.1 ? peakSpeed : null);
+    this.metrics.peakVel = pk;
+    this.metrics.peakGrad = pk != null ? 4 * pk * pk : null; // simplified Bernoulli
+    this.metrics.peakCycle = !!lp;
+    this.metrics.peakLabel = lp ? lp.label + ', cycle peak'
+      : (pk != null ? (FLOW_LABELS[peakFlow] || 'flow') + ', this frame' : null);
+    this.metrics.effusion = path.effusion ? (mm ? mm.effusion : null) : null;
 
     // --- severity grading (BSE/ASE valve thresholds), surfaced to the UI ---
     // Grade off the peak jet velocity seen since the pathology last changed: the
