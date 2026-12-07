@@ -243,7 +243,64 @@ function aoRun(G, h) {
   const r = run(G, sub(c, mul(perpAo, 3)), perpAo, (t, p) => lumenDist(p[0], p[1], p[2], G.A, 'AOROOT') < 0, 6);
   return len(r);
 }
-check('Aorta', 'annulus', aoRun(GES, 0.05), REF.aoAnnulusNormal);
+// ---- review 13 (vessels): the root at the cusp hinge plane (ANA-3) ----
+// The annulus is measured between the cusp hinge points in mid-systole (guideline
+// convention), in the imaging plane: the hinge ring (VALVE_DEFS.aortic: radius
+// AO.annR about the live valve centre, normal to the root axis) cut by the plane.
+// At the hinge plane the lumen is that ring at every phase (the sinuses bulge only
+// above it); the old row was the end-systolic lumen chord 0.05 cm above the hinge
+// plane, 2.80 cm, where the swung sinus spheres overhung the right coronary hinge.
+let aoAnnulus = null;
+{
+  const rootFrame = (G, pr) => {
+    const N = pr.normal || unit(cross(pr.dir, pr.lat)), c = G.A.valves.aortic.c, R = LM.AO.annR;
+    const e1 = unit(cross(U, N)), e2 = cross(U, e1);              // e1 lies in both planes
+    const st = Math.max(-1, Math.min(1, -dot(N, sub(c, pr.pos)) / (R * dot(N, e2)))), ct = Math.sqrt(1 - st * st);
+    const P1 = add(c, add(mul(e1, R * ct), mul(e2, R * st))), P2 = add(c, add(mul(e1, -R * ct), mul(e2, R * st)));
+    const Up = inPlane(U, N), mid = mul(add(P1, P2), 0.5), e = unit(sub(P2, P1));
+    return { P1, P2, e, at: (h) => add(mid, mul(Up, h / dot(U, Up))), hinge: Math.hypot(...sub(P2, P1)) };
+  };
+  // lumen span [-a, b] along e through c (c inside the lumen), 0.005 cm steps
+  const span = (G, c, e) => {
+    const is = (p) => lumenDist(p[0], p[1], p[2], G.A, 'AOROOT') < 0;
+    if (!is(c)) return null;
+    let a = 0, b = 0;
+    while (a < 3 && is(add(c, mul(e, -(a + 0.005))))) a += 0.005;
+    while (b < 3 && is(add(c, mul(e, b + 0.005)))) b += 0.005;
+    return [-a, b];
+  };
+  const chord = (G, F, h) => { const r = span(G, F.at(h), F.e); return r ? r[1] - r[0] : 0; };
+  const PR = { PLAX: plax, MEAVLAX: TEE_VIEWS.MEAVLAX.probe() };
+  const Gmid = geometryAt(ES * 0.5, {});
+  aoAnnulus = rootFrame(Gmid, plax).hinge;
+  check('Aorta', 'annulus (hinge to hinge, mid-systole, PLAX)', aoAnnulus, [2.1, 2.5]);
+  for (const [nm, pr] of Object.entries(PR)) {
+    for (const ph of [0.99, 0.2, ES]) {
+      const G = geometryAt(ph, {}), F = rootFrame(G, pr);
+      check('Aorta', `${nm}: hinge-plane lumen chord minus hinge-to-hinge distance (phase ${ph.toFixed(2)})`, chord(G, F, 0.05) - F.hinge, [0, 0.1], 'cm', `hinges ${F.hinge.toFixed(2)} cm apart`);
+    }
+    const F0 = rootFrame(GED, pr), ann = rootFrame(Gmid, pr).hinge;
+    let sin = 0, stj = 9;
+    for (let h = 0.4; h <= 1.4; h += 0.05) sin = Math.max(sin, chord(GED, F0, h));
+    for (let h = 1.6; h <= 2.6; h += 0.05) stj = Math.min(stj, chord(GED, F0, h));
+    check('Aorta', `${nm}: sinus / annulus (inner edge, ED)`, sin / ann, [1.2, 1.45], '', `sinus ${sin.toFixed(2)} cm, annulus ${ann.toFixed(2)} cm`);
+    check('Aorta', `${nm}: STJ / annulus (inner edge, ED)`, stj / ann, [0.95, 1.2], '', `STJ ${stj.toFixed(2)} cm`);
+  }
+  {
+    // end-systole, PLAX: the anterior sinus wall bulges beyond the chord from the
+    // anterior cusp hinge to the anterior wall at the STJ waist (a bulb, not a tube)
+    const F = rootFrame(GES, plax);
+    const sgn = dot(sub(F.P1, plax.pos), plax.dir) < dot(sub(F.P2, plax.pos), plax.dir) ? -1 : 1;   // along e toward the anterior wall
+    const H = sgn < 0 ? F.P1 : F.P2;
+    let hmin = 0, cm = 9;
+    for (let h = 1.6; h <= 2.6; h += 0.05) { const c = chord(GES, F, h); if (c < cm) { cm = c; hmin = h; } }
+    const wallAt = (h) => { const r = span(GES, F.at(h), F.e); return r ? add(F.at(h), mul(F.e, sgn < 0 ? r[0] : r[1])) : null; };
+    const S = wallAt(hmin), cd = unit(sub(S, H)), out = unit(sub(mul(F.e, sgn), mul(cd, dot(mul(F.e, sgn), cd))));
+    let b = -9;
+    for (let h = 0.05; h < hmin; h += 0.05) { const w = wallAt(h); if (w) b = Math.max(b, dot(sub(w, H), out)); }
+    check('Aorta', 'PLAX ES: anterior sinus wall bulge beyond the hinge-to-STJ chord', b, [0.1, 1.5], 'cm', `STJ waist ${hmin.toFixed(2)} cm above the hinge plane`);
+  }
+}
 check('Aorta', 'sinus of Valsalva', Math.max(aoRun(GED, 0.7), aoRun(GED, 0.85), aoRun(GED, 1.0)), REF.aoRootNormal);
 check('Aorta', 'sino-tubular junction', aoRun(GED, 2.1), [2.4, 3.2]);
 {
@@ -264,6 +321,8 @@ check('Aorta', 'sino-tubular junction', aoRun(GED, 2.1), [2.4, 3.2]);
   const pd = inPlane(plax.dir, lvotAx);
   const r = run(mid, sub(c, mul(pd, 3)), pd, isT(TISSUE.LV), 6);
   check('Aorta', 'LVOT diameter (mid-systole)', len(r), REF.lvotNormal);
+  // (review 13, ANA-3: the LVOT just below the valve is within 2.5 mm of the annulus)
+  check('Aorta', '|LVOT - annulus| (mid-systole, PLAX)', r && aoAnnulus ? Math.abs(len(r) - aoAnnulus) : null, [0, 0.25]);
 }
 check('Aorta', 'descending thoracic aorta', 2 * LM.DTA_R, REF.dtaNormal);
 
@@ -6014,6 +6073,33 @@ SECTION = 'Pathology';
     }
     KNOWN = true;
     check('Thorax', 'descending aortic wall to the vertebral body (s -4..2)', gap < 1e8 ? gap : null, [0, 0.5], 'cm', 'KNOWN: deferred (ANA-8), the spine and DTA stay put this round (TEE descending-aorta views)');
+    KNOWN = false;
+  }
+  // (not this round, ANA-6: the ascending aorta stands well in front of the right
+  // pulmonary artery, and the SVC, which rests on that artery, lies behind the aorta
+  // rather than to its right. Restoring the relation moves the ascending aorta, the
+  // RPA and the upper SVC together.)
+  {
+    const A0 = G0.A, rpa = A0.pa.branch[1];
+    let gap = 1e9;
+    for (let t = 0; t <= 1.0001; t += 0.02) {
+      const p = [0, 1, 2].map((i) => rpa[0][i] + t * (rpa[1][i] - rpa[0][i]));
+      gap = Math.min(gap, lumenDist(p[0], p[1], p[2], A0, 'AOROOT') - rpa[2] - A0.ao.wall - A0.pa.wall);
+    }
+    let behind = -9, where = '';
+    for (let s = 3; s <= 5.001; s += 0.5) {
+      const c = { SVC: [0, 0, 0], AOROOT: [0, 0, 0] };
+      for (let l = -8; l <= 6; l += 0.1) for (let a = -8; a <= 8; a += 0.1) {
+        const p = Wb(l, a, s);
+        for (const nm of ['SVC', 'AOROOT']) if (lumenDist(p[0], p[1], p[2], A0, nm) < 0) { c[nm][0] += l; c[nm][1] += a; c[nm][2]++; }
+      }
+      if (!c.SVC[2] || !c.AOROOT[2]) continue;
+      const b = c.AOROOT[1] / c.AOROOT[2] - c.SVC[1] / c.SVC[2];
+      if (b > behind) { behind = b; where = `s ${s}: ${(c.AOROOT[0] / c.AOROOT[2] - c.SVC[0] / c.SVC[2]).toFixed(2)} cm to its right`; }
+    }
+    KNOWN = true;
+    check('Thorax', 'ascending aorta to right pulmonary artery gap (wall to wall, min along the RPA behind the aorta)', gap, [0, 0.5], 'cm', 'KNOWN: deferred (ANA-6)');
+    check('Thorax', 'SVC lumen centre behind the ascending-aorta centre at s 3-5 (max)', behind > -9 ? behind : null, [-1, 1.5], 'cm', `KNOWN: deferred (ANA-6); ${where}`);
     KNOWN = false;
   }
   // transgastric far fields: the per-beam pleural depth (stride 1) has no cusps away

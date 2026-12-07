@@ -811,7 +811,15 @@ export function rightHeartLoad(path = {}) {
 // systolic descent of the root, the PLAX M-mode root excursion is ~1 cm normally
 // and under 0.6 cm in DCM or MS. (gain: the swing at the sino-tubular junction)
 const ROOT_SWING = { gain: 0.5 };
-const SINUS_SHEAR = 0.6;    // the root shears over its first 0.6 cm above the annulus
+const SINUS_SHEAR = 0.45;   // the sinuses shear over the first 0.45 cm above the annulus
+// (review 13, ANA-3: the cusp hinge ring itself stays on the fibrous skeleton. The
+// shear starts SINUS_SHEAR0 above the hinge plane, and the sinuses flare only above
+// SINUS_FLARE.h0, at no more than SINUS_FLARE.k cm of radius per cm of height: at
+// the hinge plane the lumen is the annulus at every phase. The sinus spheres
+// reached 0.18 cm below the hinge plane and, slid forward by the whole swing,
+// 0.4 cm beyond the right coronary hinge at end-systole.)
+const SINUS_SHEAR0 = 0.05;
+const SINUS_FLARE = { h0: 0.05, k: 1.5, tol: 0.02 };   // (tol: the lumen at the hinge plane is never inside the hinge ring)
 export function aorticRootSwing(phase, amp = null, tm = null) {
   const lo = atrialFill(0, amp, tm), f = atrialFill(phase, amp, tm);
   const fill = A_PEAK - lo > 1e-6 ? Math.max(0, Math.min(1, (f - lo) / (A_PEAK - lo))) : 0;
@@ -1529,12 +1537,17 @@ function buildAorta(A, path, swing = null) {
   // (swing: the systolic anterior displacement of the sinuses and the STJ; the
   // annulus stays on the fibrous skeleton, so the root shears just above it)
   const stj = swing ? add(mad(A, U_AO, 2.1), swing) : mad(A, U_AO, 2.1);
-  const sw = (h) => (swing ? mul(swing, Math.min(1, h / SINUS_SHEAR)) : [0, 0, 0]);
+  // (the sinuses are held in the root's own unswung frame: dAOroot shears the
+  // point back, between SINUS_SHEAR0 and SINUS_SHEAR above the hinge plane, so the
+  // hinge ring stays put and the sinuses above move with the STJ; the root cone
+  // leans from the fixed annulus to the swung STJ)
+  const swLen = swing ? Math.hypot(swing[0], swing[1], swing[2]) : 0;
   return {
     valve: A,
-    sinus: cuspDirs.map((d) => add(mad(mad(A, U_AO, sinusH), d, sinusOff), sw(sinusH))),
+    swing: swLen > 1e-6 ? swing : null, swingLen: swLen,
+    sinus: cuspDirs.map((d) => mad(mad(A, U_AO, sinusH), d, sinusOff)),
     sinusR: sinusR * dil, sinusOff, sinusH,
-    root: { a: mad(A, U_AO, -0.05), b: stj, r1: AO.annR, r2: AO.stjR * dil },
+    root: { a: A, b: stj, r1: AO.annR, r2: AO.stjR * dil },
     // the sino-tubular ridge: a ring round the root axis at the STJ (moving with it)
     ridge: { c: stj, R: (STJ_RIDGE.inR + STJ_RIDGE.r) * dil, r: STJ_RIDGE.r * dil },
     asc: { a: stj, b: AO_ASC_TOP, r1: AO.stjR * dil, r2: AO.ascR * dil },
@@ -2330,9 +2343,40 @@ function dCS(x, y, z, A, inflate) {
 
 // ---- great vessels ---------------------------------------------------------
 function dAOroot(x, y, z, A) {
-  const ao = A.ao;
+  const ao = A.ao, v = ao.valve;
+  // the root (cone and sinuses) in its own unswung frame: the systolic swing
+  // shears it between SINUS_SHEAR0 and SINUS_SHEAR above the hinge plane
+  let px = x, py = y, pz = z, sc = 1;
+  if (ao.swing) {
+    const h = (x - v[0]) * U_AO[0] + (y - v[1]) * U_AO[1] + (z - v[2]) * U_AO[2];
+    const u = Math.max(0, Math.min(1, (h - SINUS_SHEAR0) / (SINUS_SHEAR - SINUS_SHEAR0))), t = u * u * (3 - 2 * u);
+    px -= ao.swing[0] * t; py -= ao.swing[1] * t; pz -= ao.swing[2] * t;
+    if (u > 0 && u < 1) {
+      // (the shear steepens the sinuses' field on the walls that face the swing:
+      // rescale it to a distance there, so the wall keeps its thickness through the band)
+      const hq = (px - v[0]) * U_AO[0] + (py - v[1]) * U_AO[1] + (pz - v[2]) * U_AO[2];
+      const rx = px - v[0] - hq * U_AO[0], ry = py - v[1] - hq * U_AO[1], rz = pz - v[2] - hq * U_AO[2];
+      const rl = Math.hypot(rx, ry, rz);
+      const c = rl > 1e-6 ? (rx * ao.swing[0] + ry * ao.swing[1] + rz * ao.swing[2]) / rl : 0;
+      const g = 6 * u * (1 - u) / (SINUS_SHEAR - SINUS_SHEAR0) * c;
+      sc = 1 / Math.sqrt(1 + g * g);
+    }
+  }
   let d = sdRoundCone(x, y, z, ao.root.a[0], ao.root.a[1], ao.root.a[2], ao.root.b[0], ao.root.b[1], ao.root.b[2], ao.root.r1, ao.root.r2);
-  for (let i = 0; i < 3; i++) { const s = ao.sinus[i]; d = smin(d, sdSphere(x, y, z, s[0], s[1], s[2], ao.sinusR), 0.3); }
+  for (let i = 0; i < 3; i++) {
+    const s = ao.sinus[i], e = sdSphere(px, py, pz, s[0], s[1], s[2], ao.sinusR);
+    // (rescaled near the surface only: farther out the field is the plain distance again)
+    d = smin(d, sc < 1 ? e * (sc + (1 - sc) * smoothstep(0, 0.6, Math.abs(e))) : e, 0.3);
+  }
+  {
+    // the sinuses flare only above the cusp hinge line
+    const hq = (px - v[0]) * U_AO[0] + (py - v[1]) * U_AO[1] + (pz - v[2]) * U_AO[2];
+    if (hq < 0.6) {
+      const rad = Math.hypot(px - v[0] - hq * U_AO[0], py - v[1] - hq * U_AO[1], pz - v[2] - hq * U_AO[2]);
+      const lim = (rad - ao.root.r1 - SINUS_FLARE.tol - SINUS_FLARE.k * Math.max(0, hq - SINUS_FLARE.h0)) / Math.sqrt(1 + SINUS_FLARE.k * SINUS_FLARE.k);
+      d = smax(d, lim, 0.04);
+    }
+  }
   let da = 1e9;
   for (const s of ao.ascSegs) da = Math.min(da, sdRoundCone(x, y, z, s.a[0], s.a[1], s.a[2], s.b[0], s.b[1], s.b[2], s.r1, s.r2));
   d = smin(d, da, 0.4);
