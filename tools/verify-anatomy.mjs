@@ -5028,18 +5028,6 @@ SECTION = 'Pathology';
       const v = velocityAt(q[0], q[1], q[2], G, path); if (v && v.flow === FLOW.MR_JET) n++; }
       return n * px2(R) / 0.2; };
     const w0 = shell(0.5), w2 = shell(2.0);
-    // vena contracta judged in PLAX, the guideline's VC view (the orifice lies 3-4 mm off the A4C plane);
-    // review 13 PAT-2 anchored the range at >= 0.7 cm (was A4C [0.1, 0.8])
-    {
-      const RP = renderDoppler('PLAX', 0.25, path, {}), nP = RP.probe.normal;
-      const OpP = sub(O, mul(nP, dot(sub(O, RP.probe.pos), nP)));
-      let n = 0; for (let j = 0; j < RP.SH; j++) for (let i = 0; i < RP.SW; i++) {
-        const k = j * RP.SW + i; if (RP.alpha[k] < 0.5) continue;
-        const q = world(RP, i, j), d = Math.hypot(q[0] - OpP[0], q[1] - OpP[1], q[2] - OpP[2]);
-        if (Math.abs(d - 0.5) > 0.1 || dot(sub(q, O), Vn) < 0) continue;
-        const v = velocityAt(q[0], q[1], q[2], G, path); if (v && v.flow === FLOW.MR_JET) n++; }
-      check(gc, 'severe MR PLAX: jet width 0.5 cm past the orifice (vena contracta)', n * px2(RP) / 0.2, [0.7, 1.2], 'cm', `A4C ${w0.toFixed(2)} cm (orifice off the A4C plane)`);
-    }
     check(gc, 'severe MR A4C: jet width at 2 cm / at the vena contracta (flame)', w0 > 0 ? w2 / w0 : null, [2, 20], '', `${w2.toFixed(2)} cm at 2 cm`);
     // eccentric posterior-leaflet prolapse jet: hugs the LA wall (Coanda)
     const wd = []; let x0 = 1e9, x1 = -1, y0 = 1e9, y1 = -1;
@@ -5068,6 +5056,19 @@ SECTION = 'Pathology';
       if (nn > 50) worst = Math.max(worst, sc / Math.sqrt(a2 * b2 + 1e-9));
     }
     check(gc, 'MR jet mosaic: largest off-zero hue autocorrelation (no stripes)', cnt > 50 ? worst : null, [-1, 0.3], '', `${cnt} turbulent px`);
+    // vena contracta judged in PLAX, the guideline's VC view (rendered last: a
+    // render reuses the buffers of the A4C one the rows above read) (the orifice lies 3-4 mm off the A4C plane);
+    // review 13 PAT-2 anchored the range at >= 0.7 cm (was A4C [0.1, 0.8])
+    {
+      const RP = renderDoppler('PLAX', 0.25, path, {}), nP = RP.probe.normal;
+      const OpP = sub(O, mul(nP, dot(sub(O, RP.probe.pos), nP)));
+      let n = 0; for (let j = 0; j < RP.SH; j++) for (let i = 0; i < RP.SW; i++) {
+        const k = j * RP.SW + i; if (RP.alpha[k] < 0.5) continue;
+        const q = world(RP, i, j), d = Math.hypot(q[0] - OpP[0], q[1] - OpP[1], q[2] - OpP[2]);
+        if (Math.abs(d - 0.5) > 0.1 || dot(sub(q, O), Vn) < 0) continue;
+        const v = velocityAt(q[0], q[1], q[2], G, path); if (v && v.flow === FLOW.MR_JET) n++; }
+      check(gc, 'severe MR PLAX: jet width 0.5 cm past the orifice (vena contracta)', n * px2(RP) / 0.2, [0.7, 1.2], 'cm', `A4C ${w0.toFixed(2)} cm (orifice off the A4C plane)`);
+    }
   }
   {
     const fs = await import('fs');
