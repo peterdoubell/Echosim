@@ -742,7 +742,7 @@ function melaaTrack(A) {
 // transducer then slides within that plane to where it crosses the oesophageal
 // path, ~1 cm lower and ~2 cm to the right: the same plane and beam direction,
 // seen from the probe's place in the oesophagus.)
-const MELAA_TURN = [-8, 0, 8], MELAA_TILT = [-16, -8, 0, 8, 16], MELAA_DEPTH = 7;
+const MELAA_TURN = [-8, 0, 8], MELAA_TILT = [-16, -8, 0, 8, 16], MELAA_DEPTH = 6.5;
 function melaaScore(p, A) {
   const c = { laa: 0, la: 0, pv: 0, rv: 0, ao: 0, myo: 0, lvm: 0, out: 0 }, h = 0.3;
   for (let d = h; d < MELAA_DEPTH; d += h) for (let x = -d * 0.75; x <= d * 0.75; x += h) {
@@ -750,9 +750,11 @@ function melaaScore(p, A) {
     const q = vadd(p.pos, vadd(vscale(p.dir, d), vscale(p.lat, x)));
     const k = bodyClassify(q[0], q[1], q[2], A).code;
     if (k === BODY.LA) {
-      if (lumenDist(...q, A, 'LAA') < 0 && lumenDist(...q, A, 'LA_BODY') > 0) c.laa++;
-      else if (lumenDist(...q, A, 'PV') < 0) c.pv++;
-      else c.la++;
+      // beyond the LA body: vein or appendage by the nearer lumen (a vein
+      // lumen inside the LA body is LA, not LSPV)
+      if (lumenDist(...q, A, 'LA_BODY') <= 0) c.la++;
+      else if (lumenDist(...q, A, 'PV') < lumenDist(...q, A, 'LAA')) c.pv++;
+      else c.laa++;
     } else if (k === BODY.RV) c.rv++;
     else if (k === BODY.AO) c.ao++;
     else if (k === BODY.MYO) { c.myo++; if (lumenDist(...q, A, 'LV_EPI') < 0) c.lvm++; }
@@ -768,46 +770,63 @@ function melaaScore(p, A) {
 // LSPV ostium and the warfarin ridge within 0.4 cm, the beam within MELAA_BEAM deg
 // of the ME beam, the appendage tip on the screen-right; scored as before
 // (melaaScore at end-diastole and end-systole). The earlier near-transverse plane
-// (~14 deg, 2 cm deeper) is the 0 deg centring step of an LAA sweep.)
+// (~14 deg, 2 cm deeper) is the 0 deg centring step of an LAA sweep.
+// Among those planes the preset takes the one with the largest worst margin over
+// the appendage (>= 2.5 cm2, >= 2.6 cm long), LSPV (>= 0.5 cm2 beyond the LA body)
+// and LV myocardium (<= 2 cm2) at both phases (melaaSection), at 6.5 cm depth: at
+// 90-120 deg the LV base enters below ~6.5 cm as soon as the LSPV is in plane.)
 const MELAA_OMNI = [90, 120], MELAA_ROT = [-20, 0], MELAA_FLEX = [-20, 20], MELAA_ADV = [-1.5, 1.5], MELAA_BEAM = 25;
 function melaaProbe() {
   if (_melaa) return { ..._melaa, pos: _melaa.pos.slice(), target: _melaa.target.slice() };
   const me = meBaseProbe(), aa = A0.la.aa, v = A0.pv.veins[0], tip = aa[aa.length - 1].b;
   const rg = vscale(vadd(A0.pv.ridge.a, A0.pv.ridge.b), 0.5);
   const lead = (A) => vscale(vadd(A.la.aa[0].b, A.pv.veins[0].w), 0.5);
-  const evalP = (k) => {
-    const [adv, rot, f, th, lf = 0] = k;
-    const p = teeManipulate(me, { advance: adv, rotate: rot, flex: f, omni: th, lateral: lf });
-    const n = p.normal, dv = Math.abs(vdot(vsub(v.a, p.pos), n)), dr = Math.abs(vdot(vsub(rg, p.pos), n));
-    const beam = Math.acos(Math.min(1, vdot(p.dir, me.dir))) * 180 / Math.PI;
-    const tipX = vdot(vsub(tip, aa[0].a), p.lat);
-    if (dv > 0.4 || dr > 0.4 || beam > MELAA_BEAM || tipX <= 0) return null;
-    const pES = { ...p, pos: vadd(p.pos, vscale(n, vdot(vsub(lead(A_ES), lead(A0)), n))) };
-    const s = [melaaScore(p, A0), melaaScore(pES, A_ES)];
-    const lo = (q) => Math.min(s[0][q], s[1][q]), hi = (q) => Math.max(s[0][q], s[1][q]);
-    const lvm = Math.max(lvMyoArea(p, A0), lvMyoArea(pES, A_ES));
-    const score = -3 * Math.max(0, lvm - 1.5) - 0.3 * (Math.max(0, 100 - th) + Math.max(0, th - 112)) + 3 * Math.min(4, lo('laa')) + 0.5 * Math.min(6, lo('la')) + 1.5 * Math.min(1.5, lo('pv'))
-      - hi('rv') - 0.6 * hi('ao') - 0.2 * hi('myo') - 6 * Math.max(0, hi('lvm') - 0.8) - 0.15 * hi('out')
-      - 0.5 * (dv + dr) - 0.01 * (Math.abs(adv) + Math.abs(f) / 5 + Math.abs(rot) / 5 + Math.abs(lf) / 5);
-    if (lo('laa') < 3 || lo('pv') < 0.6) return null;
-    return { score, p, k };
-  };
-  let pick = null;
-  const tryIt = (k) => {
-    if (k[0] < MELAA_ADV[0] || k[0] > MELAA_ADV[1] || k[1] < MELAA_ROT[0] || k[1] > MELAA_ROT[1] || k[2] < MELAA_FLEX[0] || k[2] > MELAA_FLEX[1]
-      || k[3] < MELAA_OMNI[0] || k[3] > MELAA_OMNI[1]) return;
-    const r = evalP(k); if (r && (!pick || r.score > pick.score)) pick = r;
-  };
+  const shiftES = (p) => ({ ...p, pos: vadd(p.pos, vscale(p.normal, vdot(vsub(lead(A_ES), lead(A0)), p.normal))) });
+  // stage 1: planes holding the LSPV ostium and the ridge, the beam near the ME
+  // beam, the appendage tip right of the beam, some appendage and vein lumen
+  const cands = [];
   for (let adv = MELAA_ADV[0]; adv <= MELAA_ADV[1]; adv += 0.5) for (let rot = MELAA_ROT[0]; rot <= MELAA_ROT[1]; rot += 5)
-    for (let f = MELAA_FLEX[0]; f <= MELAA_FLEX[1]; f += 5) for (let th = MELAA_OMNI[0]; th <= MELAA_OMNI[1]; th += 5) for (const lf of [-30, -15, 0, 15, 30]) tryIt([adv, rot, f, th, lf]);
-  if (pick) {
-    const [a0, r0, f0, t0, l0] = pick.k;
-    for (let adv = a0 - 0.25; adv <= a0 + 0.25; adv += 0.25) for (let rot = r0 - 2.5; rot <= r0 + 2.5; rot += 1.25)
-      for (let f = f0 - 2.5; f <= f0 + 2.5; f += 2.5) for (let th = t0 - 3; th <= t0 + 3; th += 1.5) for (let lf = l0 - 5; lf <= l0 + 5; lf += 5) tryIt([adv, rot, f, th, lf]);
-    _melaa = pick.p;
-    return melaaProbe();
+    for (let f = MELAA_FLEX[0]; f <= MELAA_FLEX[1]; f += 5) for (let th = MELAA_OMNI[0]; th <= MELAA_OMNI[1]; th += 5) for (let lf = -30; lf <= 30; lf += 10) {
+      const p = teeManipulate(me, { advance: adv, rotate: rot, flex: f, omni: th, lateral: lf });
+      const n = p.normal, dv = Math.abs(vdot(vsub(v.a, p.pos), n)), dr = Math.abs(vdot(vsub(rg, p.pos), n));
+      const beam = Math.acos(Math.min(1, vdot(p.dir, me.dir))) * 180 / Math.PI;
+      if (dv > 0.4 || dr > 0.4 || beam > MELAA_BEAM || vdot(vsub(tip, p.pos), p.lat) < 1.5) continue;
+      const s = [melaaScore(p, A0), melaaScore(shiftES(p), A_ES)];
+      if (Math.min(s[0].laa, s[1].laa) < 2 || Math.min(s[0].pv, s[1].pv) < 0.4) continue;
+      cands.push(p);
+    }
+  // stage 2: the plane with the largest worst margin, at end-diastole and
+  // end-systole, over appendage lumen >= 2.5 cm2 and >= 2.6 cm long in plane,
+  // LSPV lumen >= 0.5 cm2 and LV myocardium <= 2 cm2 (0.1 cm sampling)
+  let pick = null;
+  for (const p of cands) {
+    const m = Math.min(...[[p, A0], [shiftES(p), A_ES]].map(([q, A]) => {
+      const r = melaaSection(q, A);
+      return Math.min(r.laa - 2.5, r.len - 2.6, 3 * (r.pv - 0.5), 2 - r.lvm);
+    }));
+    if (!pick || m > pick.m) pick = { m, p };
   }
+  if (pick) { _melaa = pick.p; return melaaProbe(); }
   return melaaProbeTransverse();
+}
+// The ME LAA section at 0.1 cm across the whole sector: appendage lumen beyond the
+// LA body (area and in-plane length), LSPV lumen beyond the LA body, LV myocardium
+function melaaSection(p, A) {
+  const h = 0.1, laa = []; let pv = 0, lvm = 0;
+  for (let d = h; d < MELAA_DEPTH; d += h) for (let x = -d; x <= d; x += h) {
+    if (Math.hypot(x, d) > MELAA_DEPTH || Math.abs(Math.atan2(x, d)) > TEE_HALF) continue;
+    const q = vadd(p.pos, vadd(vscale(p.dir, d), vscale(p.lat, x)));
+    const k = bodyClassify(q[0], q[1], q[2], A).code;
+    if (k === BODY.LA && lumenDist(...q, A, 'LA_BODY') > 0) { if (lumenDist(...q, A, 'PV') < lumenDist(...q, A, 'LAA')) pv++; else laa.push([x, d]); }
+    else if (k === BODY.MYO && lumenDist(...q, A, 'LV_EPI') < 0) lvm++;
+  }
+  let len = 0;
+  for (let t = 0; t < Math.PI; t += 0.05) {
+    let mn = 1e9, mx = -1e9;
+    for (const [x, d] of laa) { const u = x * Math.cos(t) + d * Math.sin(t); mn = Math.min(mn, u); mx = Math.max(mx, u); }
+    if (laa.length) len = Math.max(len, mx - mn);
+  }
+  return { laa: laa.length * h * h, len, pv: pv * h * h, lvm: lvm * h * h };
 }
 // LV myocardium (cm2) across the whole sector to MELAA_DEPTH
 function lvMyoArea(p, A, h = 0.3) {

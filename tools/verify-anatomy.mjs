@@ -6546,6 +6546,69 @@ SECTION = 'Pathology';
   SECTION = sec0;
 }
 
+// ---- review 13, tee WI14: ME LAA, UE arch SAX, ME bicaval, ME asc SAX (TEE-8, TEE-7, TEE-2) ----
+// ME LAA from the ME station (90-120 deg, the appendage tip on the screen-right);
+// UE arch SAX with the main PA in long axis and the pulmonic valve near the beam;
+// ME bicaval re-aimed less caudally (caval line tilt); ME asc SAX RPA run (open).
+{
+  const sec0 = SECTION; SECTION = 'TEE';
+  const g14 = 'TEE ME LAA / UE arch / bicaval (review 13)';
+  const { dopplerDefault } = await import('../js/echo.js');
+  const { teePathParam } = await import('../js/views.js');
+  const ang = (a, b) => Math.acos(Math.min(1, Math.abs(dot(unit(a), unit(b))))) * 180 / Math.PI;
+  const scr = (p, q) => { const w = sub(q, p.pos); return [dot(w, p.lat), dot(w, p.dir), dot(w, p.normal)]; };
+  {
+    const p = TEE_VIEWS.MELAA.probe(), me = TEE_VIEWS.ME4C.probe();
+    check(g14, 'MELAA: transducer from the ME station along the oesophageal path', Math.abs(teePathParam(p.pos) - teePathParam(me.pos)), [0, 1.5], 'cm');
+    check(g14, 'MELAA: beam angle to the ME beam', ang(p.dir, me.dir), [0, 25], 'deg');
+    for (const [G, ph] of [[GED, 'ED'], [GES, 'ES']]) {
+      const A = G.A, pp = applyTrack(p, TEE_VIEWS.MELAA, A), aa = A.la.aa, tip = scr(pp, aa[aa.length - 1].b), os = scr(pp, aa[0].a);
+      check(g14, `MELAA: LAA tip right of the beam axis (screen-right, ${ph})`, tip[0], [1, 10], 'cm');
+      check(g14, `MELAA: LAA tip right of and deeper than its ostium (pointing down-right, ${ph})`, Math.min(tip[0] - os[0], tip[1] - os[1]), [0, 10], 'cm',
+        `dx ${(tip[0] - os[0]).toFixed(2)}, dd ${(tip[1] - os[1]).toFixed(2)} cm`);
+    }
+  }
+  {
+    const p = TEE_VIEWS.UEARCHSAX.probe(), view = TEE_VIEWS.UEARCHSAX;
+    for (const [G, ph] of [[GED, 'ED'], [GES, 'ES']]) {
+      const A = G.A, pv = A.valves.pulmonic.c, w = scr(p, pv);
+      check(g14, `UEARCHSAX: pulmonic valve from the plane (${ph})`, Math.abs(w[2]), [0, 0.5], 'cm');
+      check(g14, `UEARCHSAX: pulmonic valve off the beam axis (in-plane angle, ${ph})`, Math.abs(Math.atan2(w[0], w[1]) * 180 / Math.PI), [0, 35], 'deg');
+      check(g14, `UEARCHSAX: pulmonic valve depth (${ph})`, w[1], [0, 10], 'cm');
+      // the main PA in long axis: extent of the PA lumen in the sector along the trunk axis
+      const S = planeSample(view, G, {}, 0.1), ax = unit(sub(LM.PA_BIF, pv));
+      let mn = 1e9, mx = -1e9, arch = 1e9;
+      for (const k of cellsWhere(S, (l, k) => lumenDist(...ptK(S, k), A, 'PA') < 0)) { const t = dot(sub(ptK(S, k), pv), ax); mn = Math.min(mn, t); mx = Math.max(mx, t); }
+      for (const k of cellsWhere(S, (l) => l === TISSUE.AORTA)) arch = Math.min(arch, xd(S, k)[1]);
+      check(g14, `UEARCHSAX: PA trunk lumen in plane (extent along the trunk axis, ${ph})`, mx > mn ? mx - mn : 0, [3, 20], 'cm');
+      check(g14, `UEARCHSAX: arch lumen in the near field (shallowest arch lumen depth, ${ph})`, arch, [0, 4], 'cm');
+    }
+    assert(g14, 'UEARCHSAX: default spectral site is the pulmonic-valve CW', dopplerDefault('UEARCHSAX', {}) === 'pulmCw', String(dopplerDefault('UEARCHSAX', {})));
+  }
+  {
+    // caval line: 1.5 cm into each cava from its orifice, on screen (x lateral, y depth)
+    const p = TEE_VIEWS.MEBICAVAL.probe();
+    for (const [G, ph] of [[GED, 'ED'], [GES, 'ES']]) {
+      const A = G.A, pp = applyTrack(p, TEE_VIEWS.MEBICAVAL, A);
+      const s1 = scr(pp, add(A.svc.a, mul(unit(sub(A.svc.b, A.svc.a)), 1.5))), s2 = scr(pp, add(A.ivc.a, mul(unit(sub(A.ivc.b, A.ivc.a)), 1.5)));
+      check(g14, `MEBICAVAL: caval line (1.5 cm into each cava) tilt from horizontal (${ph})`, Math.atan2(Math.abs(s2[1] - s1[1]), Math.abs(s2[0] - s1[0])) * 180 / Math.PI, [0, 20], 'deg',
+        'above 15 deg: the caval line runs obliquely to the oesophagus (TEE-2, caval re-seating not this round)');
+      check(g14, `MEBICAVAL: IVC point depth minus SVC point depth (${ph})`, s2[1] - s1[1], [-2.5, 2.5], 'cm');
+    }
+  }
+  {
+    // ME asc SAX: a continuous RPA run crossing the near field behind the aorta
+    const p = TEE_VIEWS.MEASCSAX.probe(), S = planeSample(TEE_VIEWS.MEASCSAX, GED, {}, 0.1);
+    const { comps } = components(S, (l, k) => lumenDist(...ptK(S, k), GED.A, 'PA') < 0 && xd(S, k)[1] < 3.5);
+    let run = 0; for (const c of comps) { const xs = c.map((k) => xd(S, k)[0]); run = Math.max(run, Math.max(...xs) - Math.min(...xs)); }
+    KNOWN = true;
+    check(g14, 'MEASCSAX: continuous RPA run in plane within 3.5 cm depth (lateral extent, ED)', run, [3, 20], 'cm',
+      'the RPA course is V-shaped, ~37 deg out of the plane (RPA re-routing not this round)');
+    KNOWN = false;
+  }
+  SECTION = sec0;
+}
+
 // the 90 deg multiplane TEE sector at its deepest preset (16 cm) fits the buffer
 // too: its far corners are not clipped by the side edges (as the A4C 17 cm row).
 // (Rendered last: each render re-draws the blood speckle from a frame counter, so
