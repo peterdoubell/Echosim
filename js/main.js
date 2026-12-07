@@ -112,21 +112,23 @@ const state = {
   caseHr: null,    // the heart rate a loaded case brought with it (tamponade)
   az: 0, tilt: 0, slide: 0,
   // TEE probe manipulation (views.js teeManipulate): omniplane angle (null = the
-  // view's own), advance (+) / withdraw (cm), shaft turn and tip flexion (deg)
-  tee: { omni: null, adv: 0, rot: 0, flex: 0 },
+  // view's own), advance (+) / withdraw (cm), shaft turn, tip flexion and lateral
+  // flexion (deg)
+  tee: { omni: null, adv: 0, rot: 0, flex: 0, lflex: 0 },
   lastT: performance.now(),
 };
 
 // adjust the base probe by the manual azimuth/tilt/slide controls
 function effectiveProbe(A) {
-  let { pos, dir, lat, normal, target } = state.baseProbe;
+  let { pos, dir, lat, normal, target } = state.baseProbe, tip = state.baseProbe.tip;
   pos = pos.slice(); dir = dir.slice(); lat = lat.slice(); normal = normal.slice();
   // views that follow a moving landmark (PSAX-MV tracks the mitral annulus)
   const vw = TTE_VIEWS[state.viewName] || EXTRA_VIEWS[state.viewName] || TEE_VIEWS[state.viewName];
   if (A && vw && vw.track) ({ pos, dir, lat, normal, target } = applyTrack({ pos, dir, lat, normal, target }, vw, A));
   const tm = state.tee;
-  if (TEE_VIEWS[state.viewName] && (tm.omni != null || tm.adv || tm.rot || tm.flex)) {
-    ({ pos, dir, lat, normal, target } = teeManipulate({ pos, dir, lat, normal, target }, { omni: tm.omni, advance: tm.adv, rotate: tm.rot, flex: tm.flex }));
+  if (TEE_VIEWS[state.viewName] && (tm.omni != null || tm.adv || tm.rot || tm.flex || tm.lflex)) {
+    // (the tip axis rides along: the omniplane is read in the transducer frame)
+    ({ pos, dir, lat, normal, target, tip } = teeManipulate({ pos, dir, lat, normal, target, tip }, { omni: tm.omni, advance: tm.adv, rotate: tm.rot, flex: tm.flex, lateral: tm.lflex }));
   }
   const Y = [0, 1, 0];
   if (state.az) {
@@ -142,7 +144,7 @@ function effectiveProbe(A) {
   if (state.slide) {
     pos = vadd(pos, vscale(lat, state.slide * 0.12));
   }
-  return { pos, dir: norm(dir), lat: norm(lat), normal: norm(normal), target };
+  return { pos, dir: norm(dir), lat: norm(lat), normal: norm(normal), target, ...(tip && TEE_VIEWS[state.viewName] && !state.az && !state.tilt ? { tip } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -729,12 +731,13 @@ function setView(name) {
     heart3d.setCameraForView(name, state.baseProbe, false);
   }
   state.az = 0; state.tilt = 0; state.slide = 0;
-  state.tee = { omni: null, adv: 0, rot: 0, flex: 0 };
+  state.tee = { omni: null, adv: 0, rot: 0, flex: 0, lflex: 0 };
   {
     // the TEE probe readouts start at the view's own omniplane angle
     const om = tee ? Math.round(Math.min(180, Math.max(0, teeOmni(state.baseProbe)))) : 0;
     setRange('omni', om, 'omniOut', om + '°', om + '°');
     setRange('adv', 0, 'advOut', '0', '0 cm'); setRange('rot', 0, 'rotOut', '0°', '0°'); setRange('flex', 0, 'flexOut', '0°', '0°');
+    setRange('lflex', 0, 'lflexOut', '0°', '0°');
     const ctl = document.getElementById('teeProbeCtl');
     if (ctl) ctl.classList.toggle('hidden', !tee);
     setTeeSites(tee ? name : null);
@@ -1014,7 +1017,7 @@ const bind = (id, outId, fn, suffix = '', unit) => {
 function teeModified() {
   if (!TEE_VIEWS[state.viewName]) return false;
   const tm = state.tee, om0 = Math.round(Math.min(180, Math.max(0, teeOmni(state.baseProbe))));
-  return (tm.omni != null && Math.abs(tm.omni - om0) >= 1) || !!tm.adv || !!tm.rot || !!tm.flex;
+  return (tm.omni != null && Math.abs(tm.omni - om0) >= 1) || !!tm.adv || !!tm.rot || !!tm.flex || !!tm.lflex;
 }
 // the on-image view tag: the preset's name, or for a manipulated TEE probe the
 // live omniplane angle and the preset it now matches (one probe: the ME4C turned
@@ -1054,6 +1057,7 @@ document.getElementById('adv').addEventListener('input', (e) => {
 });
 bind('rot', 'rotOut', (v) => { state.tee.rot = v; updatePlaneFlag(); }, '°', '°');
 bind('flex', 'flexOut', (v) => { state.tee.flex = v; updatePlaneFlag(); }, '°', '°');
+bind('lflex', 'lflexOut', (v) => { state.tee.lflex = v; updatePlaneFlag(); }, '°', '°');
 // TEE spectral site: the view's standard trace ('' = dopplerDefault) or another
 // site this TEE view records (pulmonary-vein / LAA PW from the ME LAA, LVOT PW and
 // AV CW from the deep TG 5C), taken with the beam angled to its flow
