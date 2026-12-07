@@ -1687,6 +1687,26 @@ function buildCoronaries(L, ao, T, tvN, A = null) {
         const P = pts;
         pts = P.map((p, i) => (i < Math.max(1, k0) || i === P.length - 1 || near(p)) ? p : lift(p.map((v, k) => 0.25 * P[i - 1][k] + 0.5 * v + 0.25 * P[i + 1][k]), clr, o.bias, o.hi));
       }
+      // a chord between two cleared points can still dip under a crease of the
+      // surface (the LV base under the AV groove): the deepest of its quarter points,
+      // if deeper than 0.1 cm (or 0.02 under clr), is lifted and inserted (twice at
+      // most per chord)
+      for (let pass = 0; pass < 2; pass++) {
+        const out = [pts[0]];
+        for (let i = 1; i < pts.length; i++) {
+          const a = pts[i - 1], b = pts[i];
+          let mp = null, mf = Math.min(clr - 0.02, -0.1);
+          for (const t of [0.25, 0.5, 0.75]) {
+            const q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+            if (i <= k0 || (o.keep && Math.hypot(q[0] - o.keep[0], q[1] - o.keep[1], q[2] - o.keep[2]) < o.keepR)) continue;
+            const f = field(q[0], q[1], q[2]);
+            if (f < mf) { mf = f; mp = q; }
+          }
+          if (mp) out.push(lift(mp, clr, o.bias, o.hi));
+          out.push(b);
+        }
+        pts = out;
+      }
     }
     const sh = o.sheath ?? COR_SHEATH;
     for (let i = 0; i < pts.length - 1; i++) {

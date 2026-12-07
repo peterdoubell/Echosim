@@ -1936,14 +1936,16 @@ for (const vn of ['A2C', 'ME2C']) {
 }
 // PLAX M-mode through the aortic root: both root walls swing anteriorly in
 // systole as the LA fills behind them (~1 cm), in parallel; less with a low
-// stroke volume / poor LA function (DCM)
+// stroke volume / poor LA function (DCM). (Review 13: the walls are those of the
+// root's own lumen; a coronary lumen, which shares the arterial code, is skipped:
+// the conus branch crosses the line 0.25 cm in front of the root at ES.)
 {
   const pr = TTE_VIEWS.PLAX.probe(), c = add(LM.A, mul(LM.U_AO, 0.9)), d = unit(sub(c, pr.pos));
   const walls = (G, path) => {
     let a = null, b = null;
     for (let t = 0; t < 20; t += 0.01) {
       const q = add(pr.pos, mul(d, t)), k = classify(q[0], q[1], q[2], G, path).tissue;
-      if (k === TISSUE.AORTA) { if (a == null) a = t; b = t; } else if (a != null && t - b > 0.3) break;
+      if (k === TISSUE.AORTA && lumenDist(q[0], q[1], q[2], G.A, 'CORONARY') >= 0) { if (a == null) a = t; b = t; } else if (a != null && t - b > 0.3) break;
     }
     return [a, b];
   };
@@ -3719,6 +3721,123 @@ SECTION = 'Pathology';
     vein.length ? `${(vein[0].length * 0.0025).toFixed(2)} cm2` : 'absent');
 }
 
+// ---- review 13 (vessels): coronaries outside the chambers (ANA-5, TTE-10) ----
+// buildCoronaries pushes every centreline point out of the chamber lumens and the
+// myocardium (a clearance pass on the whole-heart myocardial field), so each main
+// vessel and branch runs in its epicardial fat at every phase; free-wall branches
+// carry a thin subepicardial sheath and the parietal layer follows a smooth
+// envelope over the sheaths instead of ringing each one.
+{
+  const { myoDist } = await import('../js/anatomy.js');
+  const CH = new Set([TISSUE.LV, TISSUE.RV, TISSUE.LA, TISSUE.RA]);
+  const PH16 = [0, 0.05, 0.1, 0.16, 0.24, 0.32, 0.42, 0.5, 0.55, 0.62, 0.7, 0.8, 0.85, 0.9, 0.95, 0.99];
+  const worst = {}; let corr = 1, corrAt = null;
+  for (const ph of PH16) {
+    const G = geometryAt(ph, {}), A = G.A, by = {};
+    for (const sg of A.cor) if (sg.name) (by[sg.name] = by[sg.name] || []).push(sg);
+    for (const [nm, ss] of Object.entries(by)) {
+      let blood = 0, myo = 0, pn = 0, pl = 0;
+      for (const sg of ss) {
+        const len = Math.hypot(...sub(sg.b, sg.a)), n = Math.max(1, Math.round(len / 0.05));
+        for (let i = 0; i < n; i++) {
+          const q = add(sg.a, mul(sub(sg.b, sg.a), (i + 0.5) / n)), tis = classify(q[0], q[1], q[2], G, {}).tissue;
+          if (CH.has(tis)) { blood += len / n; continue; }
+          if (sg.prox) { pn++; if (tis === TISSUE.AORTA) pl++; continue; }   // the proximal RCA corridor (own row)
+          if (lumenDist(q[0], q[1], q[2], A, 'AOROOT') < A.ao.wall + 0.06) continue;   // the root wall at the ostia
+          if (myoDist(q[0], q[1], q[2], A) < -0.1) myo += len / n;
+        }
+      }
+      const w = worst[nm] || (worst[nm] = { blood: 0, bp: 0, myo: 0, mp: 0 });
+      if (blood >= w.blood) { w.blood = blood; w.bp = ph; }
+      if (myo >= w.myo) { w.myo = myo; w.mp = ph; }
+      if (pn && pl / pn < corr) { corr = pl / pn; corrAt = ph; }
+    }
+  }
+  for (const nm of ['LM', 'LAD', 'D1', 'D2', 'LCx', 'OM1', 'OM2', 'RCA', 'conus', 'PDA']) {
+    const w = worst[nm];
+    check('Coronaries', `${nm}: centreline length in chamber blood (max over 16 phases)`, w ? w.blood : null, [0, 0.2], 'cm', w ? `phase ${w.bp}` : 'missing');
+    check('Coronaries', `${nm}: centreline length deeper than 0.1 cm in myocardium (max over 16 phases)`, w ? w.myo : null, [0, 0.3], 'cm', w ? `phase ${w.mp}; proximal RCA corridor counted separately` : 'missing');
+  }
+  check('Coronaries', 'proximal RCA (first 1 cm, through the infundibular wall): centreline drawn as arterial lumen (min over 16 phases)', corr, [0.8, 1], '', corrAt == null ? 'no corridor samples' : `phase ${corrAt}`);
+
+  // plane crossings of a named vessel's centreline: inside the drawn sector and drawn as arterial lumen
+  const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const crossings = (vn, ph, nm) => {
+    const view = ALL_V[vn], G = geo(ph), A = G.A; let p = view.probe(A);
+    if (view.track) { const o = view.track(A); p = { ...p, pos: add(p.pos, o) }; }
+    const nrm = cross3(p.dir, p.lat), half = sectorHalfOf(view), out = [];
+    for (const sg of A.cor) {
+      if (sg.name !== nm) continue;
+      const da = dot(sub(sg.a, p.pos), nrm), db = dot(sub(sg.b, p.pos), nrm);
+      if (da * db > 0 || da === db) continue;
+      const q = add(sg.a, mul(sub(sg.b, sg.a), da / (da - db))), lat = dot(sub(q, p.pos), p.lat), dep = dot(sub(q, p.pos), p.dir);
+      if (dep <= 0 || Math.abs(Math.atan2(lat, dep)) > half || Math.hypot(lat, dep) > view.depth) continue;
+      out.push({ q, lat, dep, lum: classify(q[0], q[1], q[2], G, {}).tissue === TISSUE.AORTA, A });
+    }
+    return out;
+  };
+  const fmt = (c) => c.map((x) => `lat ${x.lat.toFixed(1)} depth ${x.dep.toFixed(1)}`).join('; ') || 'no lumen crossing in the sector';
+  for (const [vn, nm, phs, where] of [
+    ['PSAX', 'PDA', [0, ES], 'at the inferior interventricular groove'], ['TGSAX', 'PDA', [0, ES], 'at the inferior interventricular groove'],
+    ['ME2C', 'LCx', [0], 'beside the LAA'], ['MELAA', 'LCx', [0], 'beside the LAA'], ['A2C', 'LCx', [0], 'beside the LAA'],
+    ['RVIT', 'RCA', [0, ES], 'in the posterior AV groove']]) {
+    for (const ph of phs) {
+      const c = crossings(vn, ph, nm).filter((x) => x.lum);
+      // beside the LAA: outside its lumen and within 2 cm of it; the inferior
+      // interventricular groove: within 0.8 cm of the LV epicardium and 1 cm of the
+      // RV lumen (its thin wall); the AV groove: within 1.5 cm of the RV and RA blood
+      const ok = c.some((x) => {
+        const [a, b, z] = x.q, A = x.A;
+        if (nm === 'LCx') { const d = lumenDist(a, b, z, A, 'LAA'); return d > 0 && d < 2; }
+        if (nm === 'PDA') return lumenDist(a, b, z, A, 'LV_EPI') < 0.8 && lumenDist(a, b, z, A, 'RV') < 1;
+        return lumenDist(a, b, z, A, 'RV') < 1.5 && lumenDist(a, b, z, A, 'RA') < 1.5;
+      });
+      assert('Coronaries', `${vn} (${ph ? 'ES' : 'ED'}): ${nm} section drawn as arterial lumen ${where}`, ok, fmt(c));
+    }
+  }
+
+  // parietal pericardial line over the lateral/inferior LV in PSAX and PSAX-MV: radius
+  // from the LV centroid every 2 deg; maximum convex bump (radius minus the mean of
+  // the radii 6-12 deg either side; window -30..115 deg, 0 = away from the probe,
+  // + = screen right). Rays that meet non-LV myocardium or end within 0.8 cm of the
+  // LA / LAA are skipped (the AV groove and the appendage).
+  const bump = (vn, ph) => {
+    const view = ALL_V[vn], G = geo(ph), A = G.A; let p = view.probe(A);
+    if (view.track) { const o = view.track(A); p = { ...p, pos: add(p.pos, o) }; }
+    const P3 = (lat, al) => add(p.pos, add(mul(p.dir, al), mul(p.lat, lat)));
+    const at = (lat, al) => { const q = P3(lat, al); return classify(q[0], q[1], q[2], G, {}).tissue; };
+    let sx = 0, sy = 0, n = 0;
+    for (let al = 2; al < 16; al += 0.1) for (let lat = -8; lat < 8; lat += 0.1) if (at(lat, al) === TISSUE.LV) { sx += lat; sy += al; n++; }
+    const c = [sx / n, sy / n], r = {};
+    for (let deg = -90; deg <= 160; deg += 2) {
+      const a = deg * Math.PI / 180, ux = Math.sin(a), uy = Math.cos(a);
+      let seen = false, rp = null;
+      for (let rr = 0.5; rr < 6.5; rr += 0.01) {
+        const t = at(c[0] + ux * rr, c[1] + uy * rr);
+        if (t === TISSUE.MYO) { if (lumenDist(...P3(c[0] + ux * rr, c[1] + uy * rr), A, 'LV_EPI') > 0.05) { rp = null; break; } seen = true; }
+        if (seen && t === TISSUE.PERI_LINE) { const q = P3(c[0] + ux * rr, c[1] + uy * rr); rp = Math.min(lumenDist(...q, A, 'LAA'), lumenDist(...q, A, 'LA_BODY')) < 0.8 ? null : rr; break; }
+        if (seen && t === TISSUE.RV) break;
+      }
+      r[deg] = rp;
+    }
+    let best = 0, bd = null, nr = 0;
+    for (let deg = -30; deg <= 115; deg += 2) {
+      if (r[deg] != null) nr++;
+      for (const k of [6, 8, 10, 12]) {
+        const a = r[deg], b = r[deg - k], d = r[deg + k];
+        if (a == null || b == null || d == null) continue;
+        if (a - (b + d) / 2 > best) { best = a - (b + d) / 2; bd = deg; }
+      }
+    }
+    return { best, bd, nr };
+  };
+  for (const vn of ['PSAX', 'PSAX_MV']) for (const ph of [0, ES]) {
+    const b = bump(vn, ph);
+    check('Pericardium', `${vn} (${ph ? 'ES' : 'ED'}): parietal line over the lateral/inferior LV, maximum convex bump`, b.nr >= 30 ? b.best : null, [0, 0.2], 'cm', `at ${b.bd} deg; ${b.nr} of 73 rays reach the line`);
+  }
+}
+
 SECTION = 'Normal';
 // B-mode contrast and display (headless render): the heart border stands out
 // from the tissue around it, liver is no brighter than myocardium, the RV
@@ -4245,13 +4364,10 @@ SECTION = 'TEE';
       check('3D', 'PSAX-AV ED: left main in plane, clock hour', acc.L.n ? acc.L.sa / acc.L.n / 30 : NaN, [3.5, 4.5], "o'clock");
       check('3D', 'PSAX-AV ED: right coronary in plane, clock hour', acc.R.n ? (acc.R.sa / acc.R.n % 360) / 30 : NaN, [10, 12], "o'clock");
       check('3D', 'PSAX-AV ED: left main drawn as arterial lumen', acc.L.lum, [0.1, 0.5], 'cm2');
-      // KNOWN-FAIL: the first ~2 cm of the RCA leave the right sinus through the
-      // infundibular muscle and the RV lumen (anatomy.js buildCoronaries: no
-      // epicardial corridor exists between the re-based root, the RVOT and the
-      // right AV groove; root / RV groups), so only its tip is drawn in the plane
-      KNOWN = acc.R.lum < 0.1;
-      check('3D', 'PSAX-AV ED: right coronary drawn as arterial lumen', acc.R.lum, [0.1, 0.5], 'cm2', KNOWN ? 'pending root / RV: proximal RCA crosses the infundibulum' : '');
-      KNOWN = false;
+      // (review 13, ANA-5: the proximal RCA leaves the right sinus on a rightward
+      // course in a fat corridor through the infundibular wall, so it is drawn as
+      // lumen in the plane; KNOWN-FAIL at 0.025 cm2 on b262fd2)
+      check('3D', 'PSAX-AV ED: right coronary drawn as arterial lumen', acc.R.lum, [0.1, 0.5], 'cm2');
     }
     {
       // 3D coronaries against the myocardial shell: relative luminance (WCAG) of
