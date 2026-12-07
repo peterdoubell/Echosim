@@ -4103,11 +4103,10 @@ SECTION = 'Pathology';
     for (const h of [2.4, 2.8]) {
       const t = thickAt(h);
       check(g, `normal: septal thickening on a fixed perpendicular cursor ${h} cm below the ED mitral centre`, t.ivs, [25, 50], '%', `${mm1(t.e.ivs)} -> ${mm1(t.q.ivs)} mm`);
-      // KNOWN-FAIL at 2.4 cm (30 % on b262fd2 too): at ES that cursor is 0.95 cm below the
-      // descended annulus, where the mitral funnel lumen is wider than the body
-      KNOWN = h === 2.4;
-      check(g, `normal: posterior-wall thickening on that cursor (${h} cm)`, t.pw, [35, 60], '%', `${mm1(t.e.pw)} -> ${mm1(t.q.pw)} mm` + (KNOWN ? '; at ES the cursor is 0.95 cm below the descended annulus, in the mitral funnel (a full-thickness funnel wall leaves a ledge at the AV groove)' : ''));
-      KNOWN = false;
+      // (30 % at 2.4 cm on b262fd2: at ES that cursor is 0.95 cm below the descended
+      // annulus, where the mitral funnel lumen is wider than the body; the funnel now
+      // keeps a full-thickness wall over its lower three quarters, anatomy.js MV_MUSC)
+      check(g, `normal: posterior-wall thickening on that cursor (${h} cm)`, t.pw, [35, 60], '%', `${mm1(t.e.pw)} -> ${mm1(t.q.pw)} mm` + (h === 2.4 ? '; b262fd2 30 %' : ''));
     }
   }
 

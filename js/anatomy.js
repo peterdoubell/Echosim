@@ -178,6 +178,8 @@ const LVOT0 = [-0.95, -2.1, 0.55];
 const LVOT_R = 1.1;
 const LVOT_MUSC = 0.6;      // share of the tract (from its lower end) walled by full-thickness septum
 const LVOT_WALL = 0.85;     // diastolic thickness of that septum (share of the body's wall; it was 0.8, thinning to the root)
+const MV_MUSC = 0.75;       // share of the mitral funnel (from its lower end) walled by full-thickness myocardium
+const MV_WALL = 0.8;        // diastolic thickness of that wall (share of the body's wall)
 // Angle-dependent mitral annular excursion. The anterior annulus is the fibrous
 // aorto-mitral curtain: it is continuous with the aortic annulus and descends with
 // the root (~55 % of the long-axis shortening), while the muscular posterolateral
@@ -2083,9 +2085,24 @@ function lvEpiS(x, y, z, A, g, ws, flat = true) {
     // mitral centre, which the descending base carries into the outflow tract in
     // systole, then still reads a thickening septum (it read 0 % and 20 % when
     // the wall thinned linearly from the tract's lower end).
-    const wb = L.wall * 0.8 * ws, wo = w - (1 - LVOT_WALL) * L.wallDia * ws;
+    const wo = w - (1 - LVOT_WALL) * L.wallDia * ws;
     const ym = y - mitralLift(x, y, z, A);
-    d = smin(d, sdFrustum(x, ym, z, M[0] * L.sR, M[1] - 1.3, (M[2] + 0.2) * L.sR, M[0], M[1] + 0.12, M[2], 1.8 * L.sR + wb, L.mvR + 0.3), 0.5);
+    // Basal wall round the mitral inflow (review 13 repair, MOT-5), built the same
+    // way: MV_WALL of the diastolic wall plus the whole systolic increment of the
+    // wall beside it, kept over the lower MV_MUSC of the funnel; it thins to the
+    // annulus above that. The funnel's axis leans back, so a point on the posterior
+    // wall lies further along it than its height suggests (0.57 of the way for the
+    // fixed cursor 2.4 cm below the end-diastolic mitral centre at end-systole):
+    // with one frustum thinning linearly from 0.8 of the live wall at its lower end
+    // to the annulus, the funnel lumen (0.2 cm proud of the contracted body there)
+    // had only the body's wall behind it and the posterior wall thickened 30 %.
+    {
+      const wf = w - (1 - MV_WALL) * L.wallDia * ws, T = MV_MUSC, r0 = 1.8 * L.sR;
+      const ax = M[0] * L.sR, ay = M[1] - 1.3, az = (M[2] + 0.2) * L.sR;
+      const fx = ax + (M[0] - ax) * T, fy = ay + 1.42 * T, fz = az + (M[2] - az) * T, fr = r0 + (L.mvR - r0) * T + wf;
+      d = smin(d, sdFrustum(x, ym, z, ax, ay, az, fx, fy, fz, r0 + wf, fr), 0.5);
+      d = smin(d, sdFrustum(x, ym, z, fx, fy, fz, M[0], M[1] + 0.12, M[2], fr, L.mvR + 0.3), 0.5);
+    }
     const T = LVOT_MUSC, mx = lo[0] + (Av[0] - lo[0]) * T, my = lo[1] + (Av[1] - lo[1]) * T, mz = lo[2] + (Av[2] - lo[2]) * T;
     const rm = L.lvotR + (AO.annR * 0.97 - L.lvotR) * T + wo;
     d = smin(d, sdFrustum(x, y, z, lo[0], lo[1], lo[2], mx, my, mz, L.lvotR + wo, rm), 0.5);
