@@ -3101,7 +3101,26 @@ for (const [vn, view, vessels] of [['SC_IVC', EXTRA_VIEWS.SC_IVC, ['ivc']], ['ME
     let best = null;
     for (let adv = 0; adv <= 20; adv += 0.25) { const q = teeManipulate(p4, { advance: adv }); const dd = Math.hypot(...sub(q.pos, tg.pos)); if (!best || dd < best.dd) best = { adv, dd, q }; }
     check('TEE', 'ME4C advanced to the TG station: probe within 0.5 cm of the gastric path', teePathDist(best.q.pos), [0, 0.5], 'cm', `advance ${best.adv} cm, ${best.dd.toFixed(2)} cm from the TG SAX contact`);
-    check('TEE', 'ME4C advanced to the TG station: beam angle to the TG SAX beam', Math.acos(Math.min(1, dot(best.q.dir, tg.dir))) * 180 / Math.PI, [0, 20], 'deg');
+    // (review 13, WI11: the probe now follows the curved gastric path, so the
+    // unflexed beam turns with the shaft; the TG mid SAX is reached as in Hahn 2013
+    // by advancing into the stomach and anteflexing, the row below)
+    const advAng = Math.acos(Math.min(1, dot(best.q.dir, tg.dir))) * 180 / Math.PI;
+    KNOWN = advAng > 20;
+    check('TEE', 'ME4C advanced to the TG station: beam angle to the TG SAX beam', advAng, [0, 20], 'deg', KNOWN ? 'superseded by WI11 (curved gastric path): advance alone, the TG SAX needs anteflexion (next row)' : '');
+    KNOWN = false;
+    {
+      // (review 13, WI11) advance + anteflexion (+ a small turn) within the control
+      // ranges from the ME4C reaches the TG SAX: beam and contact
+      let bb = null;
+      for (let adv = 12; adv <= 16; adv += 0.5) for (let f = 0; f <= 60; f += 10) for (let r = -30; r <= 30; r += 15) {
+        const q = teeManipulate(p4, { advance: adv, flex: f, rotate: r });
+        const a = Math.acos(Math.min(1, dot(q.dir, tg.dir))) * 180 / Math.PI, dd = Math.hypot(...sub(q.pos, tg.pos));
+        if (!bb || a + 10 * dd < bb.a + 10 * bb.dd) bb = { a, dd, k: [adv, f, r] };
+      }
+      check('TEE', 'ME4C advanced and anteflexed (<= 60 deg, turn <= 30 deg) to the TG station: beam angle to the TG SAX beam', bb.a, [0, 10], 'deg',
+        `advance ${bb.k[0]} cm, flex ${bb.k[1]}, turn ${bb.k[2]}: ${bb.dd.toFixed(2)} cm from the TG SAX contact`);
+      check('TEE', 'ME4C advanced and anteflexed to the TG station: transducer to the TG SAX contact', bb.dd, [0, 0.5], 'cm');
+    }
   }
   {
     const path = PATHS.asd, sp = septum(geo(0, 'asd'), path);
@@ -6218,7 +6237,15 @@ SECTION = 'Pathology';
   // position), at a textbook omniplane angle and within the flex control's range
   {
     const p = TEE_VIEWS.TGLAX.probe(), tg = TEE_VIEWS.TGSAX.probe(), dtg = TEE_VIEWS.DTG5C.probe();
-    check(gT, 'TGLAX: root axis out of the plane', Math.asin(Math.min(1, Math.abs(dot(LM.U_AO, p.normal)))) * 180 / Math.PI, [0, 10], 'deg');
+    // (review 13, TEE-1 / WI13: the preset now holds the LV along its length; the LV
+    // axis and the root axis are 53 deg apart and the TG station lies 4.2 cm off the
+    // plane holding both, so every plane through the station with the LV axis within
+    // 10 deg, the MV within 1.0 cm and the AV within 0.8 cm meets the root axis at
+    // >= 43 deg (>= 32 deg with the apex in plane): the root-only plane was the defect)
+    const rootOut = Math.asin(Math.min(1, Math.abs(dot(LM.U_AO, p.normal)))) * 180 / Math.PI;
+    KNOWN = rootOut > 10;
+    check(gT, 'TGLAX: root axis out of the plane', rootOut, [0, 10], 'deg', KNOWN ? 'superseded by WI13 (LV-axis TG LAX): root axis >= 32 deg off any LV-axis plane from the TG station' : '');
+    KNOWN = false;
     check(gT, 'TGLAX: omniplane readout (textbook ~120-140 deg)', teeOmni(p), [110, 145], 'deg');
     check(gT, 'TGLAX: transducer from the TG SAX contact (the TG mid station, not the deep TG)', Math.hypot(...sub(p.pos, tg.pos)), [0, 2], 'cm',
       `${Math.hypot(...sub(p.pos, dtg.pos)).toFixed(1)} cm from the deep-TG contact`);

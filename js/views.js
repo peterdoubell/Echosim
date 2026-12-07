@@ -714,7 +714,7 @@ function tgsaxProbe() {
   while (t < 8 && stomachDist(...vsub(c, vscale(n, t))) > 0) t += 0.02;
   return probeFrom(c, n, [1, 0, 0], t);
 }
-// ME LAA (~60-90 deg, turned left): the appendage along its length as a finger
+// ME LAA (~90-110 deg, turned left; see below): the appendage along its length
 // on the screen-right of the LA, the LSPV beside it across the warfarin ridge.
 // The plane holds the oesophagus and the LAA ostium; its roll about that line is
 // the one that lays the most appendage lumen in plane while keeping the LSPV
@@ -742,7 +742,7 @@ function melaaTrack(A) {
 // transducer then slides within that plane to where it crosses the oesophageal
 // path, ~1 cm lower and ~2 cm to the right: the same plane and beam direction,
 // seen from the probe's place in the oesophagus.)
-const MELAA_TURN = [-8, 0, 8], MELAA_TILT = [-16, -8, 0, 8, 16], MELAA_DEPTH = 8;
+const MELAA_TURN = [-8, 0, 8], MELAA_TILT = [-16, -8, 0, 8, 16], MELAA_DEPTH = 7;
 function melaaScore(p, A) {
   const c = { laa: 0, la: 0, pv: 0, rv: 0, ao: 0, myo: 0, lvm: 0, out: 0 }, h = 0.3;
   for (let d = h; d < MELAA_DEPTH; d += h) for (let x = -d * 0.75; x <= d * 0.75; x += h) {
@@ -761,8 +761,66 @@ function melaaScore(p, A) {
   for (const key in c) c[key] *= h * h;
   return c;
 }
+// (Review 13, TEE-8 / WI14: the named ME LA appendage view (Hahn 2013 #15, ~90-110
+// deg) is taken from the ME station (meBaseProbe): the probe turned left
+// (MELAA_ROT), a little flexed (MELAA_FLEX), withdrawn or advanced up to MELAA_ADV
+// cm and the omniplane in MELAA_OMNI (transducer frame), the plane holding the
+// LSPV ostium and the warfarin ridge within 0.4 cm, the beam within MELAA_BEAM deg
+// of the ME beam, the appendage tip on the screen-right; scored as before
+// (melaaScore at end-diastole and end-systole). The earlier near-transverse plane
+// (~14 deg, 2 cm deeper) is the 0 deg centring step of an LAA sweep.)
+const MELAA_OMNI = [90, 120], MELAA_ROT = [-20, 0], MELAA_FLEX = [-20, 20], MELAA_ADV = [-1.5, 1.5], MELAA_BEAM = 25;
 function melaaProbe() {
   if (_melaa) return { ..._melaa, pos: _melaa.pos.slice(), target: _melaa.target.slice() };
+  const me = meBaseProbe(), aa = A0.la.aa, v = A0.pv.veins[0], tip = aa[aa.length - 1].b;
+  const rg = vscale(vadd(A0.pv.ridge.a, A0.pv.ridge.b), 0.5);
+  const lead = (A) => vscale(vadd(A.la.aa[0].b, A.pv.veins[0].w), 0.5);
+  const evalP = (k) => {
+    const [adv, rot, f, th, lf = 0] = k;
+    const p = teeManipulate(me, { advance: adv, rotate: rot, flex: f, omni: th, lateral: lf });
+    const n = p.normal, dv = Math.abs(vdot(vsub(v.a, p.pos), n)), dr = Math.abs(vdot(vsub(rg, p.pos), n));
+    const beam = Math.acos(Math.min(1, vdot(p.dir, me.dir))) * 180 / Math.PI;
+    const tipX = vdot(vsub(tip, aa[0].a), p.lat);
+    if (dv > 0.4 || dr > 0.4 || beam > MELAA_BEAM || tipX <= 0) return null;
+    const pES = { ...p, pos: vadd(p.pos, vscale(n, vdot(vsub(lead(A_ES), lead(A0)), n))) };
+    const s = [melaaScore(p, A0), melaaScore(pES, A_ES)];
+    const lo = (q) => Math.min(s[0][q], s[1][q]), hi = (q) => Math.max(s[0][q], s[1][q]);
+    const lvm = Math.max(lvMyoArea(p, A0), lvMyoArea(pES, A_ES));
+    const score = -3 * Math.max(0, lvm - 1.5) - 0.3 * (Math.max(0, 100 - th) + Math.max(0, th - 112)) + 3 * Math.min(4, lo('laa')) + 0.5 * Math.min(6, lo('la')) + 1.5 * Math.min(1.5, lo('pv'))
+      - hi('rv') - 0.6 * hi('ao') - 0.2 * hi('myo') - 6 * Math.max(0, hi('lvm') - 0.8) - 0.15 * hi('out')
+      - 0.5 * (dv + dr) - 0.01 * (Math.abs(adv) + Math.abs(f) / 5 + Math.abs(rot) / 5 + Math.abs(lf) / 5);
+    if (lo('laa') < 3 || lo('pv') < 0.6) return null;
+    return { score, p, k };
+  };
+  let pick = null;
+  const tryIt = (k) => {
+    if (k[0] < MELAA_ADV[0] || k[0] > MELAA_ADV[1] || k[1] < MELAA_ROT[0] || k[1] > MELAA_ROT[1] || k[2] < MELAA_FLEX[0] || k[2] > MELAA_FLEX[1]
+      || k[3] < MELAA_OMNI[0] || k[3] > MELAA_OMNI[1]) return;
+    const r = evalP(k); if (r && (!pick || r.score > pick.score)) pick = r;
+  };
+  for (let adv = MELAA_ADV[0]; adv <= MELAA_ADV[1]; adv += 0.5) for (let rot = MELAA_ROT[0]; rot <= MELAA_ROT[1]; rot += 5)
+    for (let f = MELAA_FLEX[0]; f <= MELAA_FLEX[1]; f += 5) for (let th = MELAA_OMNI[0]; th <= MELAA_OMNI[1]; th += 5) for (const lf of [-30, -15, 0, 15, 30]) tryIt([adv, rot, f, th, lf]);
+  if (pick) {
+    const [a0, r0, f0, t0, l0] = pick.k;
+    for (let adv = a0 - 0.25; adv <= a0 + 0.25; adv += 0.25) for (let rot = r0 - 2.5; rot <= r0 + 2.5; rot += 1.25)
+      for (let f = f0 - 2.5; f <= f0 + 2.5; f += 2.5) for (let th = t0 - 3; th <= t0 + 3; th += 1.5) for (let lf = l0 - 5; lf <= l0 + 5; lf += 5) tryIt([adv, rot, f, th, lf]);
+    _melaa = pick.p;
+    return melaaProbe();
+  }
+  return melaaProbeTransverse();
+}
+// LV myocardium (cm2) across the whole sector to MELAA_DEPTH
+function lvMyoArea(p, A, h = 0.3) {
+  let n = 0;
+  for (let d = h; d < MELAA_DEPTH; d += h) for (let x = -d; x <= d; x += h) {
+    if (Math.hypot(x, d) > MELAA_DEPTH || Math.abs(Math.atan2(x, d)) > TEE_HALF) continue;
+    const q = vadd(p.pos, vadd(vscale(p.dir, d), vscale(p.lat, x)));
+    if (bodyClassify(q[0], q[1], q[2], A).code === BODY.MYO && lumenDist(...q, A, 'LV_EPI') < 0) n++;
+  }
+  return n * h * h;
+}
+// the earlier near-transverse LAA plane (the fallback when no ME-station plane qualifies)
+function melaaProbeTransverse() {
   const aa = A0.la.aa, v = A0.pv.veins[0], tip = aa[aa.length - 1].b;
   const rg = vscale(vadd(A0.pv.ridge.a, A0.pv.ridge.b), 0.5);
   const tgt0 = vscale(vadd(aa[0].b, v.w), 0.5);
@@ -1224,10 +1282,10 @@ const inPlaneAng = (p, q) => { const w = vsub(q, p.pos); return Math.atan2(vdot(
 // costs TG2C_W[4] times more. (The four head positions (two muscles, ED and ES)
 // are not coplanar: the heads move ~0.3 cm inward in systole. With the valve
 // inside the sector the best common plane holds them within ~0.36 cm; the search
-// settles at 0.37 / 0.38 cm with about half the chordae in plane at end-diastole.)
+// settles at 0.36 / 0.35 cm with half the chordae in plane at both phases.)
 // (From the TG mid station, ~3 cm from the apex,
 // the LV spans more than the 90 deg sector: the apex lies off its left edge.)
-const TG2C_OMNI = [90, 110], TG2C_ADV = [-2, 3], TG2C_W = [0.5, 3.0, 0.1, 1.0, 8.0], TG2C_HEAD = 0.3, TG2C_DEPTH = 13;
+const TG2C_OMNI = [90, 110], TG2C_ADV = [-2, 3], TG2C_W = [0.5, 6.0, 0.1, 1.0, 8.0], TG2C_HEAD = 0.3, TG2C_DEPTH = 13;
 let _tg2cG = null;
 const tg2cGeo = () => _tg2cG || (_tg2cG = [geometryAt(0, {}), geometryAt(0.42, {})]);   // end-diastole, end-systole (as A0, A_ES)
 const tg2cProbe = cachedProbe(() => {
@@ -1313,16 +1371,29 @@ function sectorAreas(p, A, depth, h = 0.3) {
 // anteflexed and turned until the plane cuts the mitral leaflets (within 0.5 cm
 // of the mitral centre, the fish-mouth) across the LV long axis, the most LV and
 // the least atrial / aortic lumen in the sector.
+// (Review 13, WI13: the transducer also faces gastric wall across the sector -- the
+// share of beams meeting the wall shell within the first 0.8 cm, scored below
+// TGB_WALL -- and stays on the gastric path.)
+const TGB_WALL = 0.95;
+function gastricWallShare(p, half = TEE_HALF) {
+  let n = 0, hit = 0;
+  for (let a = -half; a <= half + 1e-9; a += half / 10) {
+    n++; const d = vadd(vscale(p.dir, Math.cos(a)), vscale(p.lat, Math.sin(a)));
+    for (let t = 0; t <= 0.8; t += 0.04) { const sd = stomachDist(...vadd(p.pos, vscale(d, t))); if (sd >= 0.03 && sd <= LM.GASTRIC.t) { hit++; break; } }
+  }
+  return hit / n;
+}
 const tgBasalSaxProbe = cachedProbe(() => {
   const tg = tgsaxProbe(), axl = norm(vsub(M, APEX));
   let best = null;
-  for (let adv = -3; adv <= 1; adv += 0.5) for (let f = -10; f <= 50; f += 4) for (const rot of [-10, 0, 10]) {
-    const p = teeManipulate(tg, { advance: adv, flex: f, rotate: rot });
+  for (let adv = -3; adv <= 1; adv += 0.5) for (let f = -10; f <= 50; f += 4) for (const rot of [-10, 0, 10]) for (const lf of [-20, 0, 20]) {
+    const p = teeManipulate(tg, { advance: adv, flex: f, rotate: rot, lateral: lf });
     const mo = distToPlane(p, M);
     if (mo > 0.5) continue;
     const tilt = Math.acos(Math.min(1, Math.abs(vdot(axl, p.normal)))) * 180 / Math.PI;
     const c = sectorAreas(p, A0, 12, 0.5);
-    const s = -c(BODY.LV) + 3 * mo + 0.2 * Math.max(0, tilt - 15) + 0.3 * (c(BODY.AO) + c(BODY.RA) + c(BODY.LA));
+    const s = -c(BODY.LV) + 3 * mo + 0.2 * Math.max(0, tilt - 15) + 0.3 * (c(BODY.AO) + c(BODY.RA) + c(BODY.LA))
+      + 100 * Math.max(0, TGB_WALL - gastricWallShare(p)) + 200 * Math.max(0, gastricPathDist(p.pos) - 0.45) + 100 * Math.max(0, stomachDist(...p.pos) - 0.05);
     if (!best || s < best.s) best = { s, p };
   }
   return best.p;
