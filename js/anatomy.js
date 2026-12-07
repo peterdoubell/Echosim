@@ -919,7 +919,7 @@ const gradeKey = (path) => (path.grade === 'mild' || path.grade === 'moderate' ?
 // tamponade: inspiratory diastolic septal flattening (fraction of the LV radius;
 // 0.4: an end-diastolic PSAX eccentricity index ~1.14 in inspiration, ~0.97 in expiration)
 const TAMP_SEPT_BOW = 0.4;
-const PH_SEPT = [0.48, 0.12], PH_WIDEN = 0.04, PH_FWOUT = 0.11;
+const PH_SEPT = [0.48, 0.12], PH_WIDEN = 0.04, PH_FWOUT = 0.11, PH_FWIN = 0.025;
 export function rightHeartLoad(path = {}) {
   const g = gradeKey(path);
   const msPH = path.mitralStenosis && g === 'severe';           // secondary (post-capillary) PH
@@ -956,7 +956,11 @@ export function rightHeartLoad(path = {}) {
   // size in the report. The pressure-loaded free wall shortens less instead: at
   // end-systole it stands out by this share of the transverse semi-axis, which
   // holds the drawn area change and ejection fraction at the solved values)
-  return { rvC, rvL, septum, msPH, trVol, widen: path.rvpo ? PH_WIDEN : 0, fwOut: path.rvpo ? PH_FWOUT : 0 };
+  // (fwIn: with the diastolic tricuspid-rim shaping of the circulation round the
+  // RV reached 193 mL at end-diastole, 6 % above its size before the septal
+  // change; the end-diastolic free wall stands in by this share of the transverse
+  // semi-axis, 188 mL, RVD1 still 49 mm; none at end-systole)
+  return { rvC, rvL, septum, msPH, trVol, widen: path.rvpo ? PH_WIDEN : 0, fwOut: path.rvpo ? PH_FWOUT : 0, fwIn: path.rvpo ? PH_FWIN : 0 };
 }
 // Anterior systolic swing of the aortic root above its annulus (cm): gain x the LA reservoir filling
 // (0 at its minimum, 1 at its maximum, from the atrial curve) x the reservoir
@@ -1154,7 +1158,7 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   const rvW = rvpoScale * (1 + (lvScale - 1) * 0.35);
   const rv = {
     c: [rvB.c[0] - (rvpoScale - 1) * 1.2 + rvDir[0] * push, rvApexY + rvCreep + rvRy, rvB.c[2] + (rvpoScale - 1) * 0.6 + rvDir[2] * push],
-    r: [rvB.r[0] * rvS * rvW * (1 + RH.fwOut * kR), rvRy, rvB.r[2] * rvS * rvW],
+    r: [rvB.r[0] * rvS * rvW * (1 + RH.fwOut * kR) * (1 - RH.fwIn * (1 - kR)), rvRy, rvB.r[2] * rvS * rvW],
   };
   // annulus normal, facing the RA, tilted by the lateral-minus-septal excursion
   const tvN = unit(mad(unit(sub(Tlive, [-2.3, rvApexY + 0.6, 1.9])), TV_LAT, (tvLatDrop - tvSep) / (2 * TV_R)));
