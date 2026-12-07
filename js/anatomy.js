@@ -1184,7 +1184,7 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
     // junction, ascending aorta, arch and descending thoracic aorta (one vessel).
     ao: aoLive,
     // epicardial coronary arteries in their grooves (LM, LAD, LCx, RCA, PDA)
-    cor: buildCoronaries(lvLive, aoLive, Tlive, tvN),
+    cor: null,                             // (built below, against the assembled chambers)
     pa: {
       pv: PVlive,
       main: { a: mad(PVlive, U_PA, -0.1), b: PA_BIF, r1: 1.1 * (1 + (path.rvpo ? 0.35 : 0)), r2: 1.05 * (1 + (path.rvpo ? 0.35 : 0)) },
@@ -1214,6 +1214,7 @@ export function anatomyParams(k, kick, path = {}, mech = null, phase = 0) {
   params.eustachian = params.eustachianRim[EUST_RIM.n >> 1];
   params.crista = buildCrista(params);
   seatRidge(params);
+  params.cor = buildCoronaries(lvLive, aoLive, Tlive, tvN, params);
   return params;
 }
 
@@ -1600,7 +1601,21 @@ function lvEpiRadiusAt(y, L) {
 // ~10-11 o'clock off the right cusp). Calibres: LM ~4.5 mm, LAD / RCA ~3.5 mm.
 export const LM_OSTIUM_DEG = 300;
 const CONUS_LIFT = 2.3;                 // conus branch: distance off the RVOT axis (cm)
-function buildCoronaries(L, ao, T, tvN) {
+// Fat round an epicardial coronary, from its lumen surface (cm): the groove
+// vessels (LM, LAD, LCx, RCA, PDA, conus) lie in a 4.5 mm sheath of groove fat;
+// the free-wall branches (diagonals, obtuse marginals) are subepicardial, under
+// the visceral layer, in a thin one (review 13, TTE-10: with the groove sheath
+// and a 2.4 mm lift each made an 11-12 mm round pad that the parietal line ringed).
+const COR_SHEATH = 0.45, COR_SHEATH_FREE = 0.12;
+const COR_ENV_K = 0.3;                  // smooth union of the epicardium and the sheaths under the parietal layer (cm)
+// Deepest a centre may lie under the whole-heart myocardial surface (myoDist)
+// after the chamber-clearance push: groove vessels / free-wall branches (cm)
+const COR_CLR_GROOVE = -0.02, COR_CLR_FREE = -0.09, COR_HI_FREE = -0.05;   // (free-wall: centre held in [-0.09, -0.05])
+const COR_LIFT_FREE = -0.03;
+// groove vessels (LCx, PDA) off the LV epicardium: low, so the 4.5 mm groove-fat
+// sheath does not stand proud of the heart (they were lifted 2.4-2.8 mm)
+const COR_LIFT_GROOVE = 0.08;            // free-wall branch centre off the LV epicardium (cm)
+function buildCoronaries(L, ao, T, tvN, A = null) {
   const segs = [];
   // Each vessel is a Catmull-Rom curve through its control points, subdivided so
   // it follows the curved grooves smoothly instead of cutting chords across them.
@@ -1610,17 +1625,61 @@ function buildCoronaries(L, ao, T, tvN) {
     return [0, 1, 2].map((k) => 0.5 * (2 * p1[k] + (p2[k] - p0[k]) * t +
       (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t2 + (3 * p1[k] - p0[k] - 3 * p2[k] + p3[k]) * t3));
   };
-  const chain = (ctl, r0, r1, name) => {
-    const pts = [ctl[0]];
+  // Chamber clearance (review 13, ANA-5): the control points are placed off the
+  // LV or the tricuspid annulus, which knows nothing of the RV, the atria or the
+  // appendage, and the classifier lets chamber blood win, so a vessel that dipped
+  // into a lumen vanished from the 2D image. Every curve point is therefore pushed
+  // out along the gradient of the whole-heart myocardial field (myoDist: the four
+  // chambers' walls, the appendages, veins and CS) until its centre is no deeper
+  // than `clr` under that surface. Groove vessels ride in their groove fat
+  // (clr -0.02); the free-wall branches lie just under the visceral layer.
+  const COR_STEP = 0.05, COR_ITER = 30, H = 0.02, COR_MAXSEG = 0.35;
+  const lift = (q, clr, bias, hi = Infinity) => {
+    for (let it = 0; it < COR_ITER; it++) {
+      const m0 = myoDist(q[0], q[1], q[2], A);
+      if (m0 >= clr && m0 <= hi) break;
+      const sg = m0 < clr ? 1 : -1;
+      const g = [myoDist(q[0] + H, q[1], q[2], A) - m0, myoDist(q[0], q[1] + H, q[2], A) - m0, myoDist(q[0], q[1], q[2] + H, A) - m0];
+      if (bias) { const gn = Math.hypot(g[0], g[1], g[2]) || 1; for (let k = 0; k < 3; k++) g[k] += bias[k] * gn; }
+      const gl = Math.hypot(g[0], g[1], g[2]) || 1;
+      const st = sg * Math.min(COR_STEP, sg > 0 ? clr - m0 + 0.01 : m0 - hi + 0.01);
+      q = [q[0] + g[0] / gl * st, q[1] + g[1] / gl * st, q[2] + g[2] / gl * st];
+    }
+    return q;
+  };
+  const chain = (ctl, r0, r1, name, o = {}) => {
+    let pts = [ctl[0]];
     for (let i = 0; i < ctl.length - 1; i++) {
       const p0 = ctl[Math.max(0, i - 1)], p3 = ctl[Math.min(ctl.length - 1, i + 2)];
       for (let j = 1; j <= SUB; j++) pts.push(cr(p0, ctl[i], ctl[i + 1], p3, j / SUB));
     }
+    if (A) {
+      // (long chords are split so that no segment can cut a corner through a
+      // chamber between two cleared points; split, push and smooth twice, since
+      // neighbouring points pushed across a ridge can part)
+      const split = (P) => {
+        const out = [P[0]];
+        for (let i = 1; i < P.length; i++) {
+          const a = P[i - 1], b = P[i], n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / COR_MAXSEG);
+          for (let j = 1; j <= n; j++) out.push(j === n ? b : [0, 1, 2].map((k) => a[k] + (b[k] - a[k]) * j / n));
+        }
+        return out;
+      };
+      const k0 = o.fixed ?? 0, clr = o.clr ?? COR_CLR_GROOVE;
+      for (let round = 0; round < 3; round++) {
+        pts = split(pts);
+        for (let i = k0; i < pts.length; i++) pts[i] = lift(pts[i], clr, o.bias, o.hi);
+        const P = pts;
+        pts = P.map((p, i) => (i < Math.max(1, k0) || i === P.length - 1) ? p : lift(p.map((v, k) => 0.25 * P[i - 1][k] + 0.5 * v + 0.25 * P[i + 1][k]), clr, o.bias, o.hi));
+      }
+    }
+    const sh = o.sheath ?? COR_SHEATH;
     for (let i = 0; i < pts.length - 1; i++) {
       const f0 = i / (pts.length - 1), f1 = (i + 1) / (pts.length - 1);
       const a = pts[i], b = pts[i + 1], ra = r0 + (r1 - r0) * f0, rb = r0 + (r1 - r0) * f1;
       const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
-      segs.push({ a, b, r1: ra, r2: rb, m, R: Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 2 + Math.max(ra, rb), name });
+      const sa = Array.isArray(sh) ? sh[0] + (sh[1] - sh[0]) * (f0 + f1) / 2 : sh;
+      segs.push({ a, b, r1: ra, r2: rb, m, R: Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 2 + Math.max(ra, rb), name, sh: sa });
     }
   };
   const onLV = (angDeg, y, lift) => {
@@ -1635,25 +1694,28 @@ function buildCoronaries(L, ao, T, tvN) {
   // at 330 deg it read 3.2 o'clock, and 0.15 cm clear of the sinus wall)
   const lmO = mad(axis, dirAt(LM_OSTIUM_DEG), ao.sinusOff + ao.sinusR - 0.12);
   const bif = mad(lmO, unit(add(add(mul(E_SCR, 0.75), mul(E_ANT, 0.45)), mul(U_AO, -0.25))), 1.1);
-  chain([lmO, bif], 0.23, 0.22);
+  chain([lmO, bif], 0.23, 0.22, 'LM', { fixed: 1 });
   const yb = L.base;
   // LAD: anterior interventricular groove (RV anterior insertion, ~75 deg) to the apex
   const lad = [bif, onLV(72, yb - 0.9, 0.25)];
   for (const f of [0.22, 0.45, 0.68, 0.86]) lad.push(onLV(74 + 8 * f, yb + (L.apexY - yb) * f, 0.24));
   lad.push(onLV(88, L.apexY + 0.5, 0.2));
-  chain(lad, 0.2, 0.11);
+  chain(lad, 0.2, 0.11, 'LAD', { sheath: [COR_SHEATH, COR_SHEATH_FREE] });
   // first-order branches a commercial trainer shows: two diagonals off the LAD over
   // the anterolateral wall, two obtuse marginals off the circumflex down the lateral
   // wall, and the conus branch off the proximal RCA over the RVOT
   const lf = (f) => yb + (L.apexY - yb) * f;
-  chain([lad[2], onLV(58, lf(0.36), 0.24), onLV(38, lf(0.52), 0.22), onLV(28, lf(0.66), 0.2)], 0.13, 0.09, 'D1');
-  chain([lad[3], onLV(62, lf(0.6), 0.23), onLV(46, lf(0.76), 0.21)], 0.12, 0.08, 'D2');
+  const FW = { sheath: COR_SHEATH_FREE, clr: COR_CLR_FREE, hi: COR_HI_FREE }, fl = COR_LIFT_FREE;
+  chain([lad[2], onLV(58, lf(0.36), fl), onLV(38, lf(0.52), fl), onLV(28, lf(0.66), fl)], 0.13, 0.09, 'D1', FW);
+  chain([lad[3], onLV(62, lf(0.6), fl), onLV(46, lf(0.76), fl)], 0.12, 0.08, 'D2', FW);
   // circumflex: left AV groove, lateral then posterolateral
   const cx = [bif];
-  for (const ang of [50, 25, 0, -25, -50]) cx.push(onLV(ang, yb - 0.25, 0.28));
-  chain(cx, 0.18, 0.12);
-  chain([cx[2], onLV(18, lf(0.22), 0.26), onLV(12, lf(0.42), 0.24), onLV(8, lf(0.6), 0.22)], 0.13, 0.09, 'OM1');
-  chain([cx[4], onLV(-32, lf(0.22), 0.26), onLV(-38, lf(0.42), 0.24), onLV(-42, lf(0.56), 0.22)], 0.12, 0.08, 'OM2');
+  for (const ang of [50, 25, 0, -25, -50]) cx.push(onLV(ang, yb - 0.25, COR_LIFT_GROOVE));
+  // (it passes BENEATH the appendage, toward the AV groove: the push out of the
+  // LAA wall is biased caudally, whatever the appendage's shape)
+  chain(cx, 0.18, 0.12, 'LCx', { bias: [0, -0.8, 0], sheath: [COR_SHEATH, 0.3] });
+  chain([cx[2], onLV(18, lf(0.22), fl), onLV(12, lf(0.42), fl), onLV(8, lf(0.6), fl)], 0.13, 0.09, 'OM1', FW);
+  chain([cx[4], onLV(-32, lf(0.22), fl), onLV(-38, lf(0.42), fl), onLV(-42, lf(0.56), fl)], 0.12, 0.08, 'OM2', FW);
   // RCA from the right-coronary sinus (anterior, 90 deg: ~12 o'clock in PSAX-AV
   // with the root frame on the body axes), round the right AV groove
   const rcaO = mad(axis, dirAt(90), ao.sinusOff + ao.sinusR - 0.12);
@@ -1664,7 +1726,7 @@ function buildCoronaries(L, ao, T, tvN) {
   const rca = [rcaO, mad(rcaO, unit(add(mul(E_ANT, 0.55), mul(E_SCR, -0.8))), 1.0), groove(15), groove(60), groove(105), groove(150)];
   const crux = onLV(-128, yb - 0.9, 0.3);
   rca.push(crux);
-  chain(rca, 0.19, 0.15);
+  chain(rca, 0.19, 0.15, 'RCA', { fixed: 1 });
   // conus: up and leftward over the RV infundibulum, toward the pulmonary valve
   const cn0 = mad(rcaO, unit(sub(rca[1], rcaO)), 0.35);
   // (each point lifted off the RVOT axis onto its epicardial surface)
@@ -1677,9 +1739,27 @@ function buildCoronaries(L, ao, T, tvN) {
   chain([cn0, onRvot(mad(cn0, toPV, 0.8)), onRvot(mad(cn0, toPV, 1.6))], 0.11, 0.08, 'conus');
   // PDA down the inferior interventricular groove
   const pda = [crux];
-  for (const f of [0.25, 0.5, 0.7]) pda.push(onLV(-126, yb + (L.apexY - yb) * f, 0.24));
-  chain(pda, 0.13, 0.09);
+  for (const f of [0.25, 0.5, 0.7]) pda.push(onLV(-126, yb + (L.apexY - yb) * f, COR_LIFT_GROOVE));
+  chain(pda, 0.13, 0.09, 'PDA');
   return segs;
+}
+// Distance to the nearest coronary lumen (dc) and to the nearest coronary's fat
+// sheath surface (dsh, each segment's own sheath: groove vessels thick, free-wall
+// branches thin), in one pass; exact only below `reach`.
+const _corD = { dc: 1e9, dsh: 1e9 };
+function dCorSheath(x, y, z, A, reach) {
+  let d = 1e9, dsh = 1e9;
+  const c = A.cor;
+  for (let i = 0; i < c.length; i++) {
+    const s = c[i];
+    const mx = x - s.m[0], my = y - s.m[1], mz = z - s.m[2], rr = s.R + reach;
+    if (mx * mx + my * my + mz * mz > rr * rr) continue;
+    const e = sdCapsule(x, y, z, s.a[0], s.a[1], s.a[2], s.b[0], s.b[1], s.b[2], s.r1, s.r2);
+    if (e < d) d = e;
+    if (e - s.sh < dsh) dsh = e - s.sh;
+  }
+  _corD.dc = d; _corD.dsh = dsh;
+  return _corD;
 }
 // Distance to the nearest coronary; segments farther than `reach` are skipped
 // (bounding sphere), so the result is exact only below `reach`.
@@ -2836,7 +2916,6 @@ export const BODY = {
 // epicardium by a virtual space (which an effusion opens up). Epicardial fat sits
 // in the AV and interventricular grooves.
 export const PERI = { gap: 0.1, thick: 0.15 };
-const COR_SHEATH = 0.45;                                 // fat round an epicardial coronary, from its lumen surface (cm)
 const PERI_SINUS = 1.4;                                  // widest gap between an atrium and a great artery with no parietal layer in it (cm)
 
 // Classify a point as blood / myocardium / vessel / surrounding tissue (valves &
@@ -2892,13 +2971,13 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
   // epicardial coronary arteries: arterial lumen, bright wall, a sheath of fat
   let dsh = 1e9;                                           // to the surface of a coronary's fat sheath
   if (m.all < 1.5 && m.all > -0.35) {
-    const dc = dCoronary(x, y, z, A, 0, COR_SHEATH + 0.3);
-    if (dc < COR_SHEATH) {
+    const cd = dCorSheath(x, y, z, A, COR_SHEATH + 0.3), dc = cd.dc;
+    dsh = cd.dsh;
+    if (dsh < 0) {
       if (dc < 0) return bc(BODY.AO, 0.03);
       if (dc < 0.06) return bc(BODY.VESSELWALL, 0.5);
       if (m.all > -0.05) return bc(BODY.FAT, 0.5);
     }
-    dsh = dc - COR_SHEATH;
   }
   // venous tubes (SVC, IVC, pulmonary veins, CS) have thin fibrous walls, not
   // muscle: a grazing cut through one must read as a faint line, not a solid mass
@@ -2974,7 +3053,15 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
     // in the imaging plane the pericardium had a gap, which opened and closed as
     // the vessel moved through the plane with the beat.)
     const sp = periOff === 0 ? dsh - PERI.gap : 1e9;       // (to the parietal surface over a sheath)
-    if (sp < PERI.thick && !squeezed) {
+    // (review 13, TTE-10) The sac does not ring each sheath: near a coronary the
+    // layer follows a smooth envelope of the bare epicardium and the sheaths (a
+    // smooth union, COR_ENV_K), so it passes over a vessel as one gentle swell
+    // instead of a bead with its own ring.
+    if (sp < PERI.thick + COR_ENV_K && !squeezed && epi > 0) {
+      const env = smin(epi / epiGrad(x, y, z, A, epi) - off, sp, COR_ENV_K);
+      if (env > -0.02 && env < PERI.thick) return bc(BODY.PERI, 0.3);
+      if (env <= -0.02 && sp < COR_ENV_K * 0.5) return bc(BODY.FAT, 0.5);   // (the swell is filled with fat)
+    } else if (sp < PERI.thick && !squeezed) {
       if (sp > -0.02 && (epi >= off + PERI.thick || epi / epiGrad(x, y, z, A, epi) > off - 0.02)) return bc(BODY.PERI, 0.3);
     } else if (epi > 0 && epi < off + PERI.thick && !squeezed) {
       const en = periOff > 0 ? epi : epi / epiGrad(x, y, z, A, epi);
