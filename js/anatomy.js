@@ -625,6 +625,27 @@ const GASTRIC = (() => {
   const n = unit([0.1, 0, 1]);
   return { n, p: mad([0, -3.6, 0], n, -4.6), t: 0.45 };
 })();
+// The rest of the stomach (review 13, TEE-4; body l / a / s, cm, as bodyAt): the
+// hiatus, where the oesophagus (views.js TEE_GEJ) meets the cardia at the
+// diaphragm, left of the midline in front of the descending aorta; the cardia, a
+// tube from just below it into the fundus; the body, from the fundus down and
+// forward along the greater curvature, then up into a rounded lumen (deep) on the
+// LVOT axis continued beyond the apex, its upper surface deep.t cm from the aortic
+// valve (~2.4 cm beyond the apical endocardium: the apical wall, the diaphragm and
+// the gastric wall between); the deep transgastric probe rests there, its beam up
+// the LV and LVOT to the valve. gap: the body lumen stays this far below the
+// lifted diaphragm sheet; k: blend radius; gas: depth of the fundal gas cap.
+const GASTRIC_BODY = (() => {
+  const ax = unit(sub(A0, LVOT0)), deepT = 11.4, deepR = 1.9;
+  const c = mad(A0, ax, -(deepT + deepR)), low = mad(A0, ax, -(deepT + deepR + 0.8));
+  const hiatus = bodyAt(1.4, -3.0, -7.85), F = bodyAt(4.6, -0.3, -8.6), B = bodyAt(6.6, 2.6, -7.6);
+  return {
+    hiatus, ax, deepT,
+    cardia: [mad(hiatus, BODY_AX.I, 0.35), bodyAt(2.8, -0.9, -7.4), 0.85, 1.25],
+    tube: [[F, B, 1.8, 1.6], [B, low, 1.6, 1.5]], low,
+    deep: { c, r: deepR }, k: 0.8, gap: 0.55, gas: 1.2,
+  };
+})();
 // How far the diaphragm rises to meet the sac (cm): it lies flat under the heart's
 // diaphragmatic surface and does not climb its sides, so the liver stays below the
 // RV and RA instead of riding up beside them into the parasternal far field.
@@ -637,7 +658,7 @@ export const LM = {
   LV: LVP, apex: [0, LVP.apexY, 0],
   LA_ROOF, RA_ROOF, A_LA, A_RA, LA_FLOOR0, RA_FLOOR0, LA_ES, RA_ES,
   IAS_P, IAS_N, IAS, AO_STJ, AO_ASC_TOP, AO_ARCH_MID, DTA_P, DTA_TOP, DTA_BOT, DTA_R, DTA_PW,
-  GASTRIC, DIAPH_N, A4C_TILT, A4C_APEX_FWD, A4C_ROOT_TRACK, ANT_HEART: _ANT0, A4C_Z: (x, y) => onA4C(x, y), MIDLINE, MAPSE_REF, TAPSE_REF, TV_SEPT_FRAC,
+  GASTRIC, GASTRIC_BODY, DIAPH_N, A4C_TILT, A4C_APEX_FWD, A4C_ROOT_TRACK, ANT_HEART: _ANT0, A4C_Z: (x, y) => onA4C(x, y), MIDLINE, MAPSE_REF, TAPSE_REF, TV_SEPT_FRAC,
 };
 
 // Coarse per-chamber sizes kept for the flow/measurement proxies in
@@ -3014,12 +3035,36 @@ export function diaphragmBelow(x, y, z) { return belowDiaphragm(x, y, z) + diaph
 // h is measured below the dome sheet WITHOUT its local lift round the sac (that
 // drape falls off steeply beside the heart and would bend the organ into a
 // straight-sided wedge); the stomach is classified only below the lifted sheet.
-function dStomach(l, p, h) {
+// Review 13 (TEE-4): the fundus ellipsoid (which carries the TG mid contact under
+// the inferior wall) is joined smoothly to the cardia, a short tube from the
+// hiatus where the oesophagus ends (GASTRIC_BODY.hiatus, views.js TEE_GEJ), and to
+// the gastric body (GASTRIC_BODY.tube), which runs down and forward along the
+// greater curvature and rises into a rounded lumen beneath the LV apex on the
+// continued LVOT axis (GASTRIC_BODY.deep): the deep transgastric station. The body
+// lumen keeps GASTRIC_BODY.gap below the (lifted) diaphragm sheet, so the gastric
+// wall and then the diaphragm lie between the probe and the heart.
+// (x, y, z omitted: the fundus alone, for the liver's gastric impression of old.)
+function dStomach(l, p, h, x, y, z) {
   const S = LIV_LOBE.stomach;
-  return sdEllipsoid(l, p, h, S.c[0], S.c[1], S.c[2], S.r[0], S.r[1], S.r[2]);
+  let d = sdEllipsoid(l, p, h, S.c[0], S.c[1], S.c[2], S.r[0], S.r[1], S.r[2]);
+  if (x === undefined) return d;
+  const G = GASTRIC_BODY;
+  let b = 1e9;
+  for (const [a, c, ra, rc] of G.tube) b = Math.min(b, sdCapsule(x, y, z, a[0], a[1], a[2], c[0], c[1], c[2], ra, rc));
+  b = smin(b, sdSphere(x, y, z, G.deep.c[0], G.deep.c[1], G.deep.c[2], G.deep.r), G.k);
+  if (b < 3) b = Math.max(b, G.gap - (h + diaphragmLift(x, y, z)));
+  d = smin(d, b, G.k);
+  const [ca, cb, cr0, cr1] = G.cardia;
+  return smin(d, sdCapsule(x, y, z, ca[0], ca[1], ca[2], cb[0], cb[1], cb[2], cr0, cr1), 0.5);
+}
+// the gas bubble: only the non-dependent cap of the fundus (the top GASTRIC_BODY.gas
+// cm of the ellipsoid); the rest of the lumen holds fluid, which the beam crosses
+function stomachGas(l, p, h) {
+  const S = LIV_LOBE.stomach;
+  return h < S.c[2] - S.r[2] + GASTRIC_BODY.gas && sdEllipsoid(l, p, h, S.c[0], S.c[1], S.c[2], S.r[0], S.r[1], S.r[2]) < 0;
 }
 export function stomachDist(x, y, z) {
-  return dStomach(x * BL[0] + y * BL[1] + z * BL[2] - MIDLINE, x * BP[0] + y * BP[1] + z * BP[2], belowDiaphragm(x, y, z));
+  return dStomach(x * BL[0] + y * BL[1] + z * BL[2] - MIDLINE, x * BP[0] + y * BP[1] + z * BP[2], belowDiaphragm(x, y, z), x, y, z);
 }
 
 // Liver: right-upper-quadrant solid organ beneath the diaphragm whose left lobe
@@ -3046,7 +3091,7 @@ function dLiver(x, y, z, h, hRaw) {
   // windows as a straight wall of liver). All faces are curved, so no imaging
   // plane cuts them in a straight line.
   const Q = LIV_LOBE, lp = l > 0 ? l : 0;
-  const stom = dStomach(l, p, hRaw) - GASTRIC.t - 0.25;            // outside the wall and a gap
+  const stom = dStomach(l, p, hRaw, x, y, z) - GASTRIC.t - 0.25;   // outside the wall and a gap
   const pk = l < 0 ? Q.pkR : Q.pk;
   const back = (p + pk * l + Q.pc * lp * lp - Q.p0) / Math.hypot(1, pk + 2 * Q.pc * lp);
   const low = (h + Q.hk * l + Q.hc * lp * lp - Q.h0) / Math.hypot(1, Q.hk + 2 * Q.hc * lp);
@@ -3269,8 +3314,9 @@ export function bodyClassify(x, y, z, A, periOff = 0) {
       // the stomach, outside the liver and left of the midline only
       const lb = x * BL[0] + y * BL[1] + z * BL[2] - MIDLINE;
       if (lb > 0) {
-        const gi = dStomach(lb, x * BP[0] + y * BP[1] + z * BP[2], bRaw);
-        if (gi < 0) return bc(BODY.LUNG, 0.9);                     // swallowed gas in the lumen
+        const pb = x * BP[0] + y * BP[1] + z * BP[2], gi = dStomach(lb, pb, bRaw, x, y, z);
+        if (gi < 0) return stomachGas(lb, pb, bRaw) ? bc(BODY.LUNG, 0.9)   // swallowed gas in the fundal cap
+          : bc(BODY.FAT, 0.06);                                     // gastric fluid elsewhere
         // the gut signature: echogenic mucosa, hypoechoic muscularis, echogenic serosa
         if (gi < GASTRIC.t) return gi < 0.12 || gi > 0.33 ? bc(BODY.VESSELWALL, gi < 0.12 ? 0.55 : 0.65) : bc(BODY.FAT, 0.3);
       }
