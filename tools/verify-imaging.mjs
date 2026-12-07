@@ -333,6 +333,26 @@ if (want('timing')) {
     'KNOWN-FAIL: sampling alone is ~125-135 ms at stride 2; a Worker/WebGL path is deferred (PHY-8)');
   KNOWN = false;
   check(g, 'A4C colour, stride 3: stride-independent stages (total - sampling)', res[3].fixed, [0, 35], 'ms');
+  // WI27's tissue-carried speckle may cost at most 15 % at stride 1 (B-mode, the
+  // whole render() call): b262fd2 reads 496-506 ms in this row (its own render()
+  // run through the same harness), so <= 575.
+  {
+    const e = new EchoView(canvas(800, 800), canvas(440, 120));
+    e._pinStride = 1; e._stride = 1; e.viewName = 'A4C'; e.colorOn = false; e.showLabels = false;
+    e.dopplerSite = null; e.dopplerMode = 'auto'; e.nyquist = 0.62; e.cboxSize = 0.45;
+    e.freqMHz = 2.7; e.elevFocus = 8.0; e.elevMin = 0.09; e.elevDiv = 0.025; e.nearFieldCm = 1.4;
+    e.depthCm = vw.depth || 16; e.sectorHalf = sectorHalfOf(vw);
+    const tt = [];
+    for (let k = 0; k < 8; k++) {
+      const sc = BENCH_REF / benchMs();
+      const G = geometryAt((k * 0.07) % 1, path), base = vw.probe();
+      const o = vw.track ? vw.track(G.A) : [0, 0, 0];
+      const t0 = performance.now();
+      e.render(G, path, { ...base, pos: base.pos.map((v, i) => v + o[i]), target: base.target && base.target.map((v, i) => v + o[i]) }, 0);
+      if (k >= 2) tt.push((performance.now() - t0) * sc);
+    }
+    check(g, 'A4C B-mode, stride 1: frame time (review-machine ms; b262fd2 ~500)', [...tt].sort((x, y) => x - y)[tt.length >> 2], [0, 575], 'ms');
+  }
 }
 
 // ============================================================================
