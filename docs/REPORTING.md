@@ -426,7 +426,7 @@ your own write-up.
 | Case | Model conclusion |
 |---|---|
 | Normal | Structurally normal heart. Normal biventricular size and systolic function. No significant valve disease. |
-| Aortic stenosis | 1. Severe aortic stenosis (Vmax 4.4 m/s, mean gradient 47 mmHg, AVA 0.54 cm²). 2. LV concentric hypertrophy. 3. Dilated left atrium (LAVi 52 mL/m²). |
+| Aortic stenosis | 1. Severe aortic stenosis (Vmax 4.4 m/s, mean gradient 47 mmHg, AVA 0.54 cm²). 2. LV concentric hypertrophy. 3. Dilated left atrium (LAVi 51 mL/m²). |
 | Mitral regurgitation | 1. Severe mitral regurgitation (RF 54%, RVol 66 mL). 2. Moderately dilated LV (LVEDVi 102 mL/m²). 3. LV eccentric hypertrophy. 4. Dilated left atrium (LAVi 67 mL/m²). |
 | Mitral stenosis | 1. Severe mitral stenosis (MVA 1.00 cm², mean gradient 13.8 mmHg). 2. Dilated left atrium (LAVi 85 mL/m²). 3. High echocardiographic probability of pulmonary hypertension (TR Vmax 3.5 m/s, PASP ~56 mmHg). 4. RV dilatation (RVD1 48 mm) with impaired RV systolic function (TAPSE 15 mm, FAC 31%). |
 | Dilated cardiomyopathy | 1. Severely impaired LV systolic function, LVEF 27%. 2. Severely dilated LV (LVEDVi 120 mL/m²). 3. LV eccentric hypertrophy. 4. Moderate functional mitral regurgitation (RF 33%). 5. Dilated left atrium (LAVi 68 mL/m²). 6. RV dilatation (RVD1 55 mm) with impaired RV systolic function (TAPSE 10 mm, FAC 19%). |

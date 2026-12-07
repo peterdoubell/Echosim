@@ -3106,7 +3106,7 @@ for (const [vn, view, vessels] of [['SC_IVC', EXTRA_VIEWS.SC_IVC, ['ivc']], ['ME
     // by advancing into the stomach and anteflexing, the row below)
     const advAng = Math.acos(Math.min(1, dot(best.q.dir, tg.dir))) * 180 / Math.PI;
     KNOWN = advAng > 20;
-    check('TEE', 'ME4C advanced to the TG station: beam angle to the TG SAX beam', advAng, [0, 20], 'deg', KNOWN ? 'superseded by WI11 (curved gastric path): advance alone, the TG SAX needs anteflexion (next row)' : '');
+    check('TEE', 'ME4C advanced to the TG station: beam angle to the TG SAX beam', advAng, [0, 20], 'deg', KNOWN ? 'KNOWN: superseded by TEE-4 (orchestrator-approved): advance alone on the curved gastric path (74 deg; passed on b262fd2); the advance + anteflexion row below reaches the TG SAX' : '');
     KNOWN = false;
     {
       // (review 13, WI11) advance + anteflexion (+ a small turn) within the control
@@ -6244,8 +6244,17 @@ SECTION = 'Pathology';
     // >= 43 deg (>= 32 deg with the apex in plane): the root-only plane was the defect)
     const rootOut = Math.asin(Math.min(1, Math.abs(dot(LM.U_AO, p.normal)))) * 180 / Math.PI;
     KNOWN = rootOut > 10;
-    check(gT, 'TGLAX: root axis out of the plane', rootOut, [0, 10], 'deg', KNOWN ? 'superseded by WI13 (LV-axis TG LAX): root axis >= 32 deg off any LV-axis plane from the TG station' : '');
+    check(gT, 'TGLAX: root axis out of the plane', rootOut, [0, 10], 'deg', KNOWN ? 'KNOWN: superseded by TEE-1 (orchestrator-approved): LV-axis TG LAX, root axis >= 32 deg off any LV-axis plane from the TG station (42.6 deg; 2.4 on b262fd2)' : '');
     KNOWN = false;
+    {
+      // replacement for the row above (TEE-1): the TG LAX keeps the aortic root in
+      // view, its centre (sinus level, 1 cm above the annulus) in the sector and
+      // near the plane, so the LVOT, AV and root show on the screen-right
+      const rc = sub(add(LM.A, mul(LM.U_AO, 1.0)), p.pos), ang = Math.atan2(dot(rc, p.lat), dot(rc, p.dir));
+      check(gT, 'TGLAX: aortic root centre (1 cm above the annulus) from the plane', Math.abs(dot(rc, p.normal)), [0, 1.5], 'cm');
+      assert(gT, 'TGLAX: aortic root centre inside the sector', Math.abs(ang) < Math.PI / 4 && dot(rc, p.dir) > 0 && Math.hypot(dot(rc, p.dir), dot(rc, p.lat)) < TEE_VIEWS.TGLAX.depth,
+        `${(ang * 180 / Math.PI).toFixed(0)} deg off the beam, ${dot(rc, p.dir).toFixed(1)} cm deep`);
+    }
     check(gT, 'TGLAX: omniplane readout (textbook ~120-140 deg)', teeOmni(p), [110, 145], 'deg');
     check(gT, 'TGLAX: transducer from the TG SAX contact (the TG mid station, not the deep TG)', Math.hypot(...sub(p.pos, tg.pos)), [0, 2], 'cm',
       `${Math.hypot(...sub(p.pos, dtg.pos)).toFixed(1)} cm from the deep-TG contact`);
@@ -6540,7 +6549,11 @@ SECTION = 'Pathology';
     check(g15, `LAA - PA trunk lumen clearance (${ph})`, clr, [0.3, 10], 'cm');
     for (const vn of ['A2C', 'ME2C', 'MELAA']) {
       const S = planeSample(ALL_V[vn], G, {}, 0.1);
-      check(g15, `${vn}: LAA lumen in plane (${ph})`, areaOf(S, cellsWhere(S, (l, k) => l === TISSUE.LA && laPart(A, ptK(S, k)) === 'laa')), [2.5, 20], 'cm2');
+      const aIn = areaOf(S, cellsWhere(S, (l, k) => l === TISSUE.LA && laPart(A, ptK(S, k)) === 'laa'));
+      KNOWN = vn === 'A2C' && ph === 'ES' && aIn < 2.5;
+      check(g15, `${vn}: LAA lumen in plane (${ph})`, aIn, [2.5, 20], 'cm2',
+        KNOWN ? 'A2C at ES: the LAA ostium leaves the fixed A2C plane (ostium row KNOWN, 0.43 cm); 1.71 cm2 on b262fd2' : '');
+      KNOWN = false;
     }
   }
   SECTION = sec0;

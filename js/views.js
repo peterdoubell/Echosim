@@ -925,14 +925,25 @@ function meAvSaxProbe() {
 // Eustachian valve or the LA near field (see the TEE path rows). The plane holds
 // the transducer, the SVC axis BICAVAL_T[0] cm above its orifice and the IVC axis
 // BICAVAL_T[1] cm below its orifice: both cavae then run in from the sides as
-// tubes (cut along ~2 cm each), the fossa lies within 0.45 cm of the plane, the
-// septum crosses the image for 3+ cm and the beam passes through the middle of
-// the LA body (not its septal edge), so the LA is a broad, echo-free near field.
+// tubes, the fossa lies within 0.45 cm of the plane, the septum crosses the
+// image for 3+ cm and the beam passes through the middle of the LA body (not its
+// septal edge), so the LA is a broad, echo-free near field.
 // The beam is aimed BICAVAL_AIM of the way from the IVC point to the SVC point.
-const BICAVAL_UP = 2.5;                          // cm withdrawn along the oesophagus
-const BICAVAL_OFF = [-0.3, -0.3];                 // cm: body-posterior, patient's-right share (within the lumen)
+// Review 13 re-aim: from 2.5 cm up with the beam halfway between points 1.5 /
+// 0.75 cm into the cavae the beam ran 33 deg caudally and the caval line sloped
+// 34 deg on screen (IVC 4.4 cm deeper than the SVC). Withdrawn 1.5 cm, with
+// the side offset tripled (BICAVAL_OFF[1] -0.9; the transducer 3.1 cm off the
+// path, was 2.5) and the beam aimed 0.7 of the way toward the SVC point, the
+// caval line slopes ~8 deg (IVC ~1.2 cm deeper) while the fossa, crista,
+// Eustachian valve, RA appendage, IVC tube, a smooth RA far wall and the LA near
+// field stay in plane (with the offset at -0.6 the IVC mouth bulges the RA far
+// wall 2 cm at end-systole).
+// (Grid over withdrawal 0-3 cm, offset, aim 0.3-0.8 and the caval points, review
+// 13: no offset toward the path keeps those rows with the line within 20 deg.)
+const BICAVAL_UP = 1.5;                          // cm withdrawn along the oesophagus
+const BICAVAL_OFF = [-0.3, -0.9];                 // cm: body-posterior, patient's-right share
 const BICAVAL_T = [1.5, 0.75];                   // cm along the SVC / IVC axes from their orifices
-const BICAVAL_AIM = 0.5;
+const BICAVAL_AIM = 0.7;
 let _bicaval = null;
 function meBicavalProbe() {
   if (!_bicaval) {
