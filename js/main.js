@@ -405,6 +405,7 @@ function loop(now) {
   // Particle advection can use a bounded step without altering the heart clock.
   heart3d.update(G, state.path, probe, advancing ? Math.min(dt, 0.05) : 0);
   echo.rrSec = 60 / (state.hr || 72);
+  echo.rhythm = heart.rhythm;        // the stand-in ECG under the traces shows the rhythm's P waves
   echo.render(G, state.path, probe, playback.time);
   updateColorScale();
 

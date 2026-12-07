@@ -367,7 +367,10 @@ if (want('tdi')) {
   for (const [dpr, W, H] of [[1, 440, 120], [2, 880, 240]]) {
     const R = tdiRun(W, H), D = R.d;
     // the ECG polyline: one point per x across the strip, below the plot
-    const ecg = R.ops.filter(([x, y]) => y > D.plotH + 0.5 && Number.isInteger(x));
+    // (the first polyline drawn below the plot: x = 0..W; the time-scale ticks
+    // drawn after it sit at plotH + 3..5 px and are not part of it)
+    const i0 = R.ops.findIndex(([x, y]) => x === 0 && y > D.plotH + 0.5);
+    const ecg = R.ops.slice(i0, i0 + W + 1);
     let xR = -1, yMin = 1e9; for (const [x, y] of ecg) if (x > W * 0.25 && x < W * 0.75 && y < yMin) { yMin = y; xR = x; }
     let xB = -1; for (let x = 1; x < W; x++) if (D.colPh[x] < D.colPh[x - 1] - 0.5) { xB = x; break; }
     check(g, `normal mvLat (DPR ${dpr}): QRS peak x to the TDI beat boundary`, xR >= 0 && xB >= 0 ? Math.abs(xR - xB) : null, [0, 2], 'px', `R at ${xR}, boundary at ${xB}`);
@@ -393,6 +396,82 @@ if (want('tdi')) {
       check(g, 'normal mvLat: isovolumic-contraction spike within 60 ms after the R', pk, [3, 20], 'cm/s', 'pending circ: annular IVC motion (WI16)');
       KNOWN = false;
     }
+  }
+}
+
+// ---- ECG: P waves on the live strip and one electromechanical timing (WI26) ----
+// The app's wiring: Heartbeat + PlaybackClock at 250 Hz, advanced in 1/60 s
+// frames; lead II is what the clock pushes (the live sample), the mechanical
+// phase what main.js reads after each frame's samples. Valve events from the
+// circulation at that phase (Qmv > 0.5, Qao > 1 mL/s, as verify-timing).
+if (want('ecg')) {
+  const g = 'ECG timing (WI26)';
+  const { Heartbeat, vcgToLeads, standInLeadII } = await import('../js/electrophysiology.js');
+  const { PlaybackClock } = await import('../js/playback-clock.js');
+  const { phaseOfTime } = await import('../js/cardiac-model.js');
+  const live = (rhythm, secs, path = null, hr = 72) => {
+    const h = new Heartbeat(); h.setRhythm(rhythm); h.setHR(hr); if (path) h.setPathology(path);
+    const II = [], ph = [];
+    const clk = new PlaybackClock(h, (v) => { II.push(vcgToLeads(v).II); ph.push(h.mechanical().phase); });
+    for (let f = 0; f < 60 * secs; f++) clk.advance(1 / 60);
+    const thr = 0.6 * Math.max(...II); // (R peaks, not the T waves: alternans and low voltage scale the R)
+    const R = []; for (let i = 1; i < II.length - 1; i++) if (II[i] > thr && II[i] >= II[i - 1] && II[i] > II[i + 1] && (!R.length || i - R[R.length - 1] > 60)) R.push(i);
+    return { II, ph, R: R.filter((r) => r > 100 && r < II.length - 100) };
+  };
+  const ms = 4; // 250 Hz
+  const qOnset = (a, r) => { let q = r; while (q > r - 30 && Math.abs(a[q]) > 0.02) q--; return q; };
+  const events = (phAt, i0, i1) => {
+    let pMv = true, pAo = false, mvc = null, avo = null;
+    for (let i = i0; i < i1; i++) { const hs = hemodynamics(phAt(i), {}), mv = hs.Qmv > 0.5, ao = hs.Qao > 1;
+      if (i > i0 && !mv && pMv && mvc == null) mvc = i; if (i > i0 && ao && !pAo && avo == null) avo = i; pMv = mv; pAo = ao; }
+    return { mvc, avo };
+  };
+  // sinus: P between R-200 and R-120 ms on every beat
+  const S = live('sinus', 10);
+  let pMin = 9; for (const r of S.R) { let m = -9; for (let i = r - 50; i <= r - 30; i++) m = Math.max(m, S.II[i]); pMin = Math.min(pMin, m); }
+  check(g, 'sinus, live lead II: smallest P peak between R-200 and R-120 ms over the beats', pMin, [0.08, 0.25], 'mV', `${S.R.length} beats`);
+  // first-degree AV block: P peak near R-280 ms
+  const B = live('avblock1', 10);
+  let pr = 0, pa = 9; for (const r of B.R) { let m = -9, im = 0; for (let i = r - 90; i <= r - 15; i++) if (B.II[i] > m) { m = B.II[i]; im = i; } pr += (im - r) * ms; pa = Math.min(pa, m); }
+  check(g, '1st-degree AV block, live lead II: P peak time before R (mean over beats)', pr / B.R.length, [-300, -260], 'ms', `smallest P ${pa.toFixed(3)} mV`);
+  check(g, '1st-degree AV block, live lead II: smallest P peak', pa, [0.08, 0.25], 'mV');
+  // AF: no P (lead II less the fibrillatory baseline, a known function of time,
+  // between R-200 and R-120 ms; 60 bpm, so the previous T has ended there)
+  const fibII = (t) => 0.05 * (Math.sin(t * 2 * Math.PI * 7.3) + 0.6 * Math.sin(t * 2 * Math.PI * 11.7)) * (0.235 + 0.6 * 1.066);
+  const F = live('afib', 20, null, 60);
+  let fMax = 0; for (const r of F.R) for (let i = r - 50; i <= r - 30; i++) fMax = Math.max(fMax, Math.abs(F.II[i] - fibII((i + 1) / 250)));
+  check(g, 'AF, live lead II less the fibrillatory baseline: largest deflection between R-200 and R-120 ms (no P)', fMax, [0, 0.03], 'mV', `${F.R.length} beats`);
+  // the QRS is complete in every live sample: no single-sample jump > 0.3 mV
+  for (const [nm, X] of [['sinus', S], ['AF', F], ['tamponade 110 bpm', live('sinus', 8, { effusion: true, tamponade: true }, 110)]]) {
+    let mj = 0; for (const r of X.R) for (let i = r - 15; i < r + 15; i++) mj = Math.max(mj, Math.abs(X.II[i + 1] - X.II[i]));
+    check(g, `${nm}, live lead II: largest single-sample (4 ms) step inside the QRS`, mj, [0, 0.3], 'mV');
+  }
+  // Q -> mitral closure and Q -> aortic opening on the rhythm strip
+  let sq = 0, sMvc = 0, sAvo = 0, nE = 0, qr = 0;
+  for (const r of S.R) { const q = qOnset(S.II, r), e = events((i) => S.ph[i], r - 15, r + 60); if (e.mvc == null || e.avo == null) continue; sMvc += (e.mvc - q) * ms; sAvo += (e.avo - q) * ms; qr += (r - q) * ms; nE++; }
+  const stripMvc = sMvc / nE, stripAvo = sAvo / nE;
+  check(g, 'rhythm strip (72 bpm): Q -> mitral closure', stripMvc, [40, 70], 'ms', `QRS onset ${(qr / nE).toFixed(0)} ms before R, ${nE} beats`);
+  check(g, 'rhythm strip (72 bpm): Q -> aortic opening', stripAvo, [90, 120], 'ms');
+  // the stand-in ECG under the traces: time since contraction onset, phaseOfTime
+  const rr = 60 / 72, N = 2000, dt = 2 * rr / N, a = [];
+  for (let i = 0; i < N; i++) a.push(standInLeadII(i * dt, {}, 'sinus', rr));
+  let r1 = Math.round(rr / dt * 0.7); for (let i = r1; i < Math.round(rr / dt * 1.2); i++) if (a[i] > a[r1]) r1 = i;
+  let q1 = r1; while (q1 > 0 && Math.abs(a[q1]) > 0.02) q1--;
+  const phS = (i) => { const u = i * dt / rr; return phaseOfTime(u - Math.floor(u), {}); };
+  const eS = events(phS, q1 - 5, q1 + Math.round(0.2 / dt));
+  const sbMvc = (eS.mvc - q1) * dt * 1000, sbAvo = (eS.avo - q1) * dt * 1000;
+  check(g, 'stand-in trace ECG (72 bpm): Q -> mitral closure', sbMvc, [40, 70], 'ms', `R ${((r1 * dt - rr) * 1000).toFixed(1)} ms from phase 0`);
+  check(g, 'stand-in trace ECG (72 bpm): Q -> aortic opening', sbAvo, [90, 120], 'ms');
+  check(g, 'stand-in vs rhythm strip: Q -> mitral closure difference', Math.abs(sbMvc - stripMvc), [0, 10], 'ms');
+  check(g, 'stand-in vs rhythm strip: Q -> aortic opening difference', Math.abs(sbAvo - stripAvo), [0, 10], 'ms');
+  // the stand-in carries the rhythm's P
+  const pOf = (rhythm) => { let m = -9, im = 0; for (let i = r1 - Math.round(0.35 / dt); i < r1 - Math.round(0.08 / dt); i++) { const v = standInLeadII(i * dt, {}, rhythm, rr); if (v > m) { m = v; im = i; } } return { m, t: (im - r1) * dt * 1000 }; };
+  const pS = pOf('sinus'), pB = pOf('avblock1');
+  check(g, 'stand-in trace ECG, sinus: P peak before R', pS.t, [-200, -120], 'ms', `${pS.m.toFixed(3)} mV`);
+  check(g, 'stand-in trace ECG, 1st-degree AV block: P peak before R', pB.t, [-300, -260], 'ms', `${pB.m.toFixed(3)} mV`);
+  { // AF: the stand-in less its fibrillatory baseline has no P
+    let m = 0; for (let i = r1 - Math.round(0.2 / dt); i < r1 - Math.round(0.12 / dt); i++) m = Math.max(m, Math.abs(standInLeadII(i * dt, {}, 'afib', rr) - fibII(i * dt)));
+    check(g, 'stand-in trace ECG, AF: deflection between R-200 and R-120 ms beyond the fibrillatory baseline (no P)', m, [0, 0.03], 'mV');
   }
 }
 

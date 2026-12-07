@@ -12,7 +12,7 @@ import { clamp } from './mathutils.js';
 import { ALL_VIEWS, sectorHalfOf, applyTrack, retrack } from './views.js';
 // (a case on its own cycle — tamponade's tachycardia — and its breath)
 import { phaseOfTime, timeOfPhase, respPath, SWING_LAST } from './cardiac-model.js';
-import { alternansGain } from './electrophysiology.js';
+import { standInLeadII } from './electrophysiology.js';
 
 // Human-readable labels for the flow compartment that produced the frame's peak
 // velocity (surfaced to the UI as metrics.peakLabel for teaching context).
@@ -546,12 +546,6 @@ const dopF = (fImg) => (fImg > 4 ? 3.8 : 2.0);
 // Highest unambiguous (Nyquist) velocity (m/s) for a sample at depth d (cm):
 // PRF <= c / (2 d), v_N = PRF c / (4 f0) = c^2 / (8 f0 d).
 const nyqLimit = (dCm, fMHz) => (1540 * 1540) / (8 * fMHz * 1e6 * Math.max(0.5, dCm) / 100);
-// Stand-in lead-II ECG (mV) over one cycle, phase 0 = QRS / mitral closure.
-// qrs scales the QRS (electrical alternans: alternate beats of a swinging heart).
-function ecgAt(ph, qrs = 1) {
-  const w = (c, s) => { let d = ph - c; d -= Math.round(d); return Math.exp(-(d / s) * (d / s)); };
-  return 0.14 * w(0.77, 0.022) + qrs * (-0.12 * w(0.975, 0.006) + 1.0 * w(0.988, 0.006) - 0.25 * w(0.004, 0.007)) + 0.3 * w(0.31, 0.045);
-}
 // deterministic hash -> [0,1)
 function hash01(a, b) {
   let h = Math.imul(a, 0x8da6b343) ^ Math.imul(b, 0xd8163841);
@@ -2856,16 +2850,19 @@ export class EchoView {
     ctx.strokeStyle = 'rgba(90,230,120,0.85)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    // (time across the strip: phaseOfTime; QRS alternans on alternate beats, from
-    // the R of the beat ending each column's cycle)
-    const ePath = (G && G.path) || {};
+    // (lead II from the rhythm strip's own wave sets and electromechanical delay,
+    // electrophysiology standInLeadII: time across the strip is time since a
+    // contraction onset, the traces' phaseOfTime base; R lies EM_DELAY before each
+    // phase 0; the rhythm's P (none in AF, PR 280 ms in 1st-degree block); QRS
+    // alternans on alternate beats, beat k being the one contracting at k R-R)
+    const ePath = (G && G.path) || {}, rrE = this.rrSec || 0.833, rhy = this.rhythm || 'sinus';
     // The strip shows the breath the live beat (G.beat, the rhythm engine's count)
     // belongs to, so its tall and small complexes are the main ECG's: the swing
     // has a two-beat period and the breath three, so the parity flips each breath.
     const b0 = G && G.beat != null && nb > 1 ? G.beat - (((G.beat % nb) + nb) % nb) : 0;
     for (let x = 0; x <= W; x += 1) {
-      const u = x / W * nb, b = Math.min(nb - 1, Math.floor(u)), t = u - b, ph = phaseOfTime(t, ePath);
-      const y = mid - ecgAt(ph, alternansGain(ePath, b0 + (ph > 0.5 ? b + 1 : b))) * amp;
+      const u = x / W * nb;
+      const y = mid - standInLeadII(u * rrE, ePath, rhy, rrE, (k) => b0 + k) * amp;
       if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.stroke();
