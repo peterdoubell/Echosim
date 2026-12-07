@@ -261,7 +261,10 @@ try {
       CASES.filter((k) => panel[k].svTotShown).join(','));
     const n = pv.normal;
     check('WI35 PV loop: tick labels drawn in the axis gutters', CASES.every((k) => pv[k].gutter > 150), `${Math.min(...CASES.map((k) => pv[k].gutter))} px minimum`);
-    check('WI35 PV loop: the grey normal reference loop is drawn behind every case', CASES.filter((k) => k !== 'normal').every((k) => pv[k].grey > 60), `${Math.min(...CASES.filter((k) => k !== 'normal').map((k) => pv[k].grey))} px minimum`);
+    // the grey loop is visible behind every case, except where the case's own loop lies on it (within 6 px of the normal loop's box)
+    const onNormal = (k) => Math.abs(pv[k].x0 - n.x0) <= 6 && Math.abs(pv[k].x1 - n.x1) <= 6 && Math.abs(pv[k].top - n.top) <= 6;
+    check('WI35 PV loop: the grey normal reference loop shows behind every case whose loop leaves the normal one', CASES.filter((k) => k !== 'normal').every((k) => pv[k].grey > 60 || onNormal(k)),
+      CASES.filter((k) => k !== 'normal').map((k) => `${k} ${pv[k].grey}${onNormal(k) ? ' (on normal)' : ''}`).join(', '));
     check('WI35 PV loop: DCM end-diastolic corner >= 1.8x further right than normal (same axes)', pv.dcm.x1 >= 1.8 * n.x1, `${pv.dcm.x1} vs ${n.x1} px`);
     check('WI35 PV loop: AS peak >= 1.4x higher than normal', pv.as.top >= 1.4 * n.top, `${pv.as.top} vs ${n.top} px`);
     check('WI35 PV loop: MS loop narrower than and left of normal', (pv.ms.x1 - pv.ms.x0) < (n.x1 - n.x0) && pv.ms.x1 < n.x1, `MS ${pv.ms.x0}-${pv.ms.x1}, normal ${n.x0}-${n.x1} px`);
