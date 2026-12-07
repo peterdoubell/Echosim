@@ -2955,13 +2955,22 @@ export function annulusPoint(A, site) {
 // RA junction and just caudal to the hepatic veins' entry (ASE 2015: the maximum,
 // end-expiratory diameter 1-2 cm from the RA junction, perpendicular to the vein).
 export const MM_RIM = 0.4, MM_ANAT = 5, MM_IVC = 4.0;
+const MM_LV = +(globalThis.process && process.env.MM_LV) || 2.7;
 export function mmodeLine(view, key, path, probe) {
   const A = geometryAt(0.99, path).A, P = probe.pos;
   let q = null;
   const out = (q, c, d) => { const x = q[0] - c[0], z = q[2] - c[2], l = Math.hypot(x, z) || 1; return [q[0] + x / l * d, q[1], q[2] + z / l * d]; };
   if (key === 'tapse') q = out(annulusPoint(A, 'tvLat'), A.valves.tricuspid.c, -MM_RIM);
   else if (key === 'mapse') q = out(annulusPoint(A, 'mvLat'), A.lv.M, -MM_RIM);
-  else if (key === 'lv') q = [A.lv.M[0], A.lv.M[1] - 1.6, A.lv.M[2]];
+  else if (key === 'lv') {
+    // (review 13, MOT-5: 1.6 cm straight down from the mitral centre the cursor
+    // crossed the long axis at ~72 deg and met the posterior wall beside the AV
+    // junction, so in systole the beam ran through the shut valve into the LA.
+    // Aimed MM_LV cm down the long axis toward the apex, it cuts the leaflet tips
+    // and the basal walls with LV myocardium behind the cavity all cycle)
+    const M = A.lv.M, ax = [A.lv.c[0] - M[0], A.lv.apexY - M[1], A.lv.c[2] - M[2]], l = Math.hypot(ax[0], ax[1], ax[2]);
+    q = _add(M, [ax[0] / l, ax[1] / l, ax[2] / l], MM_LV);
+  }
   else if (key === 'ao') q = _add(A.valves.aortic.c, LM.U_AO, 0.9);
   else if (key === 'ivc') { const v = A.ivc, l = Math.hypot(v.b[0] - v.a[0], v.b[1] - v.a[1], v.b[2] - v.a[2]); q = _add(v.a, [(v.b[0] - v.a[0]) / l, (v.b[1] - v.a[1]) / l, (v.b[2] - v.a[2]) / l], MM_IVC); }
   // The line is aimed at the landmark itself (the operator angles the cursor, and
@@ -2985,10 +2994,20 @@ export function mmodeLine(view, key, path, probe) {
     const d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]], l = Math.hypot(d[0], d[1], d[2]);
     if (l > 0.05) {
       dir = [d[0] / l, d[1] / l, d[2] / l]; depth = MM_ANAT;
-      return { P: _add(q, dir, -depth), dir, theta, depth, key, anatomical: true, q };
+      return mmBeam({ P: _add(q, dir, -depth), dir, theta, depth, key, anatomical: true, q }, probe);
     }
   }
-  return { P: P.slice(), dir, theta, depth, key };
+  return mmBeam({ P: P.slice(), dir, theta, depth, key }, probe);
+}
+// The beam's cross-section axes (review 13, PHY-6): elevation across the image
+// plane, lateral in it, both perpendicular to the line.
+function mmBeam(ln, probe) {
+  const u = ln.dir, n = probe.normal || [0, 0, 1];
+  let lat = [u[1] * n[2] - u[2] * n[1], u[2] * n[0] - u[0] * n[2], u[0] * n[1] - u[1] * n[0]];
+  const ll = Math.hypot(lat[0], lat[1], lat[2]) || 1; lat = [lat[0] / ll, lat[1] / ll, lat[2] / ll];
+  const elev = [lat[1] * u[2] - lat[2] * u[1], lat[2] * u[0] - lat[0] * u[2], lat[0] * u[1] - lat[1] * u[0]];
+  ln.lat = lat; ln.elev = elev;
+  return ln;
 }
 // The breath across the IVC trace (u in beats, 0..3): quiet breathing with one
 // sniff over the middle beat.
@@ -3000,19 +3019,32 @@ export function mmodeBreath(u) {
 // from d0 to d1 (cm) in `rows` cells, time over nb beats in `cols` columns.
 export function mmodeSweep(line, path, cols, rows, d0, d1) {
   const nb = line.key === 'ivc' ? 3 : 2, t = new Uint8Array(cols * rows), dz = (d1 - d0) / rows, P = line.P, u = line.dir;
+  const L = line.lat || null, E = line.elev, cnt = new Uint8Array(32);
   const breath0 = ivcBreath({});
   for (let c = 0; c < cols; c++) {
     const b = c * nb / cols, ph = b - Math.floor(b);
     if (line.key === 'ivc') setIvcBreath(mmodeBreath(b));
     const G = geometryAt(ph, path);
     for (let r = 0; r < rows; r++) {
-      const d = d0 + (r + 0.5) * dz;
-      t[c * rows + r] = classify(P[0] + u[0] * d, P[1] + u[1] * d, P[2] + u[2] * d, G, path).tissue;
+      const d = d0 + (r + 0.5) * dz, x = P[0] + u[0] * d, y = P[1] + u[1] * d, z = P[2] + u[2] * d;
+      if (!L) { t[c * rows + r] = classify(x, y, z, G, path).tissue; continue; }
+      // a beam, not a ray (review 13, PHY-6): the cell shows a thin bright
+      // reflector (leaflet, pericardial line) anywhere in the beam's
+      // cross-section, otherwise the class filling most of it
+      cnt.fill(0); let best = -1, bn = 0, hit = -1;
+      for (const [a, e] of MM_BUNDLE) {
+        const k = classify(x + L[0] * a + E[0] * e, y + L[1] * a + E[1] * e, z + L[2] * a + E[2] * e, G, path).tissue;
+        if (k === TISSUE.VALVE) hit = k; else if (k === TISSUE.PERI_LINE && hit < 0) hit = k;
+        if (++cnt[k] > bn) { bn = cnt[k]; best = k; }
+      }
+      t[c * rows + r] = hit >= 0 ? hit : best;
     }
   }
   setIvcBreath(breath0);
   return { t, cols, rows, d0, d1, dz, nb, key: line.key, depth: line.depth };
 }
+// beam cross-section samples (cm): lateral -1/0/+1 mm x elevation -1.5/0/+1.5 mm
+const MM_BUNDLE = [[0, 0], [-0.1, 0], [0.1, 0], [0, -0.15], [0, 0.15], [-0.1, -0.15], [0.1, -0.15], [-0.1, 0.15], [0.1, 0.15]];
 const MM_ATR = new Set([TISSUE.LA, TISSUE.RA]);
 // M-mode grey level of each tissue class (0..1)
 const MM_GREY = { [TISSUE.OUTSIDE]: 0.3, [TISSUE.MYO]: 0.42, [TISSUE.LV]: 0.03, [TISSUE.RV]: 0.03, [TISSUE.LA]: 0.03, [TISSUE.RA]: 0.03,

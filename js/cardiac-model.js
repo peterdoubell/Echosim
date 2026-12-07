@@ -248,6 +248,7 @@ const OPEN_TAU_OPEN = 0.008, OPEN_TAU_CLOSE = 0.008, OPEN_LEAD_O = 0.007, OPEN_L
 // had stopped. Floating toward closure a little earlier in the deceleration,
 // as the sinus vortices push them, they shut over ~27 ms as the flow ends.)
 const OPEN_Q_AV = 0.2, OPEN_Q_SL = 0.12, OPEN_Q_AO = 0.2;   // flow (x peak) for a fully open valve
+const OPEN_Q_MV = 0.65;   // mitral: flow (x peak) for a fully open valve past the ~45% float-open (see build)
 const _openCache = new WeakMap();
 function openTrace(path) {
   const sum = hemoSummary(path);
@@ -262,9 +263,17 @@ function openTrace(path) {
   }
   const T = heartRate(path) === 72 ? OPEN_CYCLE : phaseSeconds(path);
   const L = Math.round(OPEN_LEAD / T * OPEN_N), Lo = Math.round(OPEN_LEAD_O / T * OPEN_N), dt = T / OPEN_N;
-  const build = (q, qFull) => {
+  // (review 13, PHY-6: the mitral opening saturated at 20% of peak flow, so the
+  // leaflets stayed wide open through diastasis, an MS-like plateau on M-mode.
+  // `qSemi`: a valve is ~45% open at small flows and fully open only near
+  // qSemi, so it floats to semi-closure in diastasis (the E-F slope) and
+  // reopens with the A wave; its 10%-open events move by a few ms at most)
+  const build = (q, qFull, qSemi) => {
     const tgt = new Float32Array(OPEN_N), out = new Float32Array(OPEN_N);
-    for (let i = 0; i < OPEN_N; i++) tgt[i] = 0.02 + 0.98 * smoothstep(0, qFull, Math.min(q[(i + Lo) % OPEN_N], q[(i + L) % OPEN_N]));
+    for (let i = 0; i < OPEN_N; i++) {
+      const qi = Math.min(q[(i + Lo) % OPEN_N], q[(i + L) % OPEN_N]);
+      tgt[i] = 0.02 + 0.98 * (qSemi ? 0.45 * smoothstep(0, qFull, qi) + 0.55 * smoothstep(0.5 * qFull, qSemi, qi) : smoothstep(0, qFull, qi));
+    }
     let o = tgt[OPEN_N - 1];
     for (let pass = 0; pass < 2; pass++) for (let i = 0; i < OPEN_N; i++) {   // (2nd pass: periodic steady state)
       o += (tgt[i] - o) * (1 - Math.exp(-dt / (tgt[i] > o ? OPEN_TAU_OPEN : OPEN_TAU_CLOSE)));
@@ -272,7 +281,7 @@ function openTrace(path) {
     }
     return out;
   };
-  tr = { av: build(qmv, OPEN_Q_AV * sum.QmvMax), sl: build(qao, OPEN_Q_AO * sum.QaoMax),
+  tr = { av: build(qmv, OPEN_Q_AV * sum.QmvMax, OPEN_Q_MV * sum.QmvMax), sl: build(qao, OPEN_Q_AO * sum.QaoMax),
     tv: build(qtv, OPEN_Q_AV * qtvMax), pv: build(qpa, OPEN_Q_SL * qpaMax) };
   // AV-valve events (10 % open): closure nearest the QRS, opening nearest
   // mid-cycle, for the mitral (left) and tricuspid (right) — rvPhase's anchors
