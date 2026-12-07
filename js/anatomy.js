@@ -638,10 +638,10 @@ const GASTRIC = (() => {
 const GASTRIC_BODY = (() => {
   const ax = unit(sub(A0, LVOT0)), deepT = 11.4, deepR = 1.9;
   const c = mad(A0, ax, -(deepT + deepR)), low = mad(A0, ax, -(deepT + deepR + 0.8));
-  const hiatus = bodyAt(1.4, -3.0, -7.85), F = bodyAt(4.6, -0.3, -8.6), B = bodyAt(6.6, 2.6, -7.6);
+  const hiatus = bodyAt(1.4, -3.0, -7.85), F = bodyAt(4.6, -0.3, -8.6), B = bodyAt(6.6, 2.6, -8.1);
   return {
     hiatus, ax, deepT,
-    cardia: [mad(hiatus, BODY_AX.I, 0.35), bodyAt(2.8, -0.9, -7.4), 0.85, 1.25],
+    cardia: [mad(hiatus, BODY_AX.I, 0.35), bodyAt(3.2, -1.0, -8.4), 0.85, 1.1], fundus: bodyAt(3.6, -0.4, -7.5),
     tube: [[F, B, 1.8, 1.6], [B, low, 1.6, 1.5]], low,
     deep: { c, r: deepR }, k: 0.8, gap: 0.55, gas: 1.2,
   };

@@ -954,8 +954,10 @@ function descAoSaxBuild() {
   }
   if (gap() < DESCAO_GAP) pr.pos = vsub(pr.pos, vscale(pr.dir, DESCAO_GAP - gap()));
   // the shaft turned DESCAO_TURN (to the patient's left) so the edge of the 90 deg
-  // sector clears the left lower pulmonary vein, the aorta still whole in the sector
-  return teeManipulate(pr, { rotate: DESCAO_TURN });
+  // sector clears the left lower pulmonary vein, the aorta still whole in the sector;
+  // omniplane 0 in the transducer frame (the path here runs ~17 deg off the body's
+  // cranial axis, so the body-left screen-right read -13 deg)
+  return teeManipulate(pr, { rotate: DESCAO_TURN, omni: 0 });
 }
 const DESCAO_TURN = -4;                              // deg
 export const TEE_VIEWS = {
@@ -1041,7 +1043,7 @@ function gastricCurve() {
   // the deep contact: the lumen surface on the continued LVOT axis
   let t = G.deepT + G.deep.r;
   while (t > G.deepT - 2 && stomachDist(...vsub(LM.A, vscale(G.ax, t))) < 0) t -= 0.02;
-  const pts = [teePathPoint(TEE_GEJ + 1), teePathPoint(TEE_GEJ), vscale(vadd(G.cardia[0], G.cardia[1]), 0.5),
+  const pts = [teePathPoint(TEE_GEJ + 1), teePathPoint(TEE_GEJ), vscale(vadd(G.cardia[0], G.cardia[1]), 0.5), G.fundus,
     vsub(tg.pos, vscale(tg.dir, GASTRIC_IN)), G.tube[0][1], vadd(G.tube[0][1], vscale(vsub(G.low, G.tube[0][1]), 0.6)), vsub(LM.A, vscale(G.ax, t + GASTRIC_IN))];
   const n = pts.length;
   pts.push(vadd(pts[n - 1], vsub(pts[n - 1], pts[n - 2])));

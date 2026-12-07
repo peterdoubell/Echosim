@@ -49,10 +49,11 @@ export const CONTEXT_BOX = (() => {
 // (review 12: the probe's own path, views.js teePathPolyline, from above the
 // arch down through the junction to the transgastric contact, so the drawn
 // oesophagus is the tube the probe and its shaft actually travel in)
+// (review 13: the oesophagus ends at the hiatus, TEE_GEJ; the probe's path on
+// through the cardia and the gastric body lies inside the stomach mesh)
 export function oesophagusPath() {
-  const tg = TEE_VIEWS.TGSAX.probe().pos;
   const pts = teePathPolyline(TEE_GEJ, TEE_PATH_TOP, 1.0);
-  return [mad(pts[0], S, 3), ...pts, tg];
+  return [mad(pts[0], S, 3), ...pts];
 }
 function capsule(p, a, b, r) {
   const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
