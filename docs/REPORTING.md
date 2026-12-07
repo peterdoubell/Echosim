@@ -428,8 +428,8 @@ your own write-up.
 | Normal | Structurally normal heart. Normal biventricular size and systolic function. No significant valve disease. |
 | Aortic stenosis | 1. Severe aortic stenosis (Vmax 4.4 m/s, mean gradient 47 mmHg, AVA 0.54 cm²). 2. LV concentric hypertrophy. 3. Dilated left atrium (LAVi 52 mL/m²). |
 | Mitral regurgitation | 1. Severe mitral regurgitation (RF 54%, RVol 66 mL). 2. Moderately dilated LV (LVEDVi 102 mL/m²). 3. Dilated left atrium (LAVi 67 mL/m²). |
-| Mitral stenosis | 1. Severe mitral stenosis (MVA 0.90 cm², mean gradient 14.3 mmHg). 2. Dilated left atrium (LAVi 85 mL/m²). 3. High echocardiographic probability of pulmonary hypertension (TR Vmax 3.5 m/s, PASP ~57 mmHg). 4. RV dilatation (RVD1 48 mm) with impaired RV systolic function (TAPSE 13 mm, FAC 30%). |
-| Dilated cardiomyopathy | 1. Severely impaired LV systolic function, LVEF 26%. 2. Severely dilated LV (LVEDVi 119 mL/m²). 3. Moderate functional mitral regurgitation (RF 32%). 4. Dilated left atrium (LAVi 68 mL/m²). 5. RV dilatation (RVD1 48 mm) with impaired RV systolic function (TAPSE 9 mm, FAC 19%). |
+| Mitral stenosis | 1. Severe mitral stenosis (MVA 0.90 cm², mean gradient 14.3 mmHg). 2. Dilated left atrium (LAVi 85 mL/m²). 3. High echocardiographic probability of pulmonary hypertension (TR Vmax 3.5 m/s, PASP ~58 mmHg). 4. RV dilatation (RVD1 49 mm) with impaired RV systolic function (TAPSE 14 mm, FAC 31%). |
+| Dilated cardiomyopathy | 1. Severely impaired LV systolic function, LVEF 27%. 2. Severely dilated LV (LVEDVi 118 mL/m²). 3. Moderate functional mitral regurgitation (RF 33%). 4. Dilated left atrium (LAVi 68 mL/m²). 5. RV dilatation (RVD1 48 mm) with impaired RV systolic function (TAPSE 9 mm, FAC 19%). |
 | Regional wall motion abnormality | 1. Impaired LV systolic function, LVEF 41%. 2. Regional wall motion abnormality: septal and apical hypokinesis (LAD territory). |
 | Pericardial effusion | 1. Large pericardial effusion (2.3 cm). |
 | Cardiac tamponade | 1. Large pericardial effusion (2.5 cm) with echocardiographic features of tamponade (RA inversion, RV diastolic collapse, plethoric IVC, mitral E variation 29%, tricuspid E 44%). Tamponade is a clinical diagnosis. |
@@ -451,7 +451,7 @@ A few reporting points from these cases:
   gradient: the CW envelope is dense, peaks early and is triangular, and its
   Vmax (2.4 m/s here) can underestimate PASP. Report the IVC and RAP estimate.
 - **Mitral stenosis, right heart.** Look for the secondary pulmonary hypertension: a TR jet
-  (Vmax 3.5 m/s), a dilated, hypokinetic RV (FAC ~34 %) and a dilated IVC. Measure the pressure
+  (Vmax 3.5 m/s), a dilated, hypokinetic RV (FAC ~31 %) and a dilated IVC. Measure the pressure
   half-time on the CW "ski slope" (MVA ≈ 220/PHT).
 - **Dilated cardiomyopathy.** With LAP ~18 mmHg the inflow is restrictive
   (E/A > 2, DT < 150 ms), not impaired relaxation.

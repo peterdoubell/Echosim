@@ -462,21 +462,23 @@ function circParams(path) {
       // at the a-wave peak, ~80 ms before contraction, the LA had relaxed fully
       // before the QRS — a silent pre-QRS gap — and the A wave's momentum pushed
       // ~1.4 mL into the steep top of the LV curve: LVEDP 9-10 mmHg above the a-wave
-      // peak. A later kick alone (aAt 0.945 against the same limb, kLv 0.45 above
-      // 222 mL) met a ventricle that the mid-diastolic flow had already filled onto
-      // the limb: the kick moved < 1 mL, and the wave on the PW trace was that
-      // passive flow, peaking 62 ms before the a wave and over 87 ms before
-      // contraction. So the limb is softer and starts a little earlier (kLv 0.097
-      // above 221 mL: the ventricle stiffens progressively instead of meeting a
-      // wall), and the atrium contracts late and briefly (aAt 0.946, aW 0.031) with
-      // a weaker booster (aWave 0.62) through a valve with less inertance (Lmv
-      // 0.00067): the mid-diastolic flow sinks to a trough (~0.12 m/s), the kick
-      // makes a separate A (~0.32 m/s) that peaks with the LA a wave and falls
-      // below 0.1 m/s ~30 ms before contraction with the atrium still contracting;
-      // LVEDP sits ~2.4 mmHg above the a-wave peak; E/A ~3.3, DT ~110 ms, PV Ar
-      // ~0.4 m/s.)
-      severe: { Emax: 0.60, Emin: 0.0761, V0: 30, Rsys: 1.30, Cao: 1.4, Pla0: 18, ElaMin: 0.35, V0la: 40, aWave: 0.618, laDesc: 8, Rpv: 0.0359, kLv: 0.097, Vk: 221,
-        aAt: 0.946, aW: 0.0307, Lmv: 0.00067 },
+      // peak. A later kick against a limb that rises like a wall (kLv 0.45 above
+      // 222 mL, or 0.097 above 221 mL) met a ventricle that the mid-diastolic
+      // conduit flow had already filled onto the limb: the PW trace showed that
+      // passive flow as a hump of ~0.3 m/s rising from the P-wave onset and
+      // peaking ~60 ms before the a wave, with the kick itself moving < 1 mL or
+      // adding a second small bump behind a notch. So the limb is gradual (kLv
+      // 0.015 above 200 mL): the restrictive ventricle stiffens progressively from
+      // the end of the E wave, the E wave runs into it and stops (flow ~0.04 m/s
+      // in mid-diastole, no conduit hump), and the atrium contracts late and long
+      // (aAt 0.953, aW 0.066; booster 0.69) with a low vein resistance (Rpv
+      // 0.025). The trace has ONE late-diastolic wave, made by the atrial
+      // contraction: A ~0.34 m/s peaking with the LA a wave (phase ~0.92), below
+      // 0.1 m/s ~35 ms before contraction with the atrium still contracting;
+      // LVEDP sits ~2 mmHg above the a-wave peak; E/A ~3.2, DT ~120 ms, PV Ar
+      // ~0.4 m/s ending ~10 ms after the A.)
+      severe: { Emax: 0.60, Emin: 0.0742, V0: 30, Rsys: 1.30, Cao: 1.4, Pla0: 18, ElaMin: 0.35, V0la: 40, aWave: 0.69, laDesc: 8, Rpv: 0.025, kLv: 0.015, Vk: 200,
+        aAt: 0.953, aW: 0.066, Lmv: 0.00063 },
     }[dcmSeverityOf(path)]);
   }
   // DCM: annular dilatation and leaflet tethering leave a central FUNCTIONAL MR
@@ -674,14 +676,14 @@ function rightHeartParams(path, g) {
   if (path.dilated) Object.assign(r, ({
     borderline: { Ermax: 0.5, Ermin: 0.04 }, impaired: { Ermax: 0.4, Ermin: 0.055, V0rv: 40 },
     // (review 13, MOT-2: as in MS, the failing right atrium contracts before the
-    // left — raLead 0.019 on the late LA kick, aAt 0.946: its a wave peaks ~30 ms
-    // before the LA's, the tricuspid A with the mitral A — and relaxes slowly
+    // left — raLead 0.045 on the late, long LA kick, aAt 0.953: its a wave peaks
+    // ~30 ms before the LA's, the tricuspid A with the mitral A — and relaxes slowly
     // through systole, raW2 0.30, behind the stiffer central veins of the normal
     // heart. With a brief kick that had relaxed by the QRS the largest hepatic-vein
     // forward wave was the rebound of that relaxation in isovolumic contraction,
     // 1.2-1.5 x the systolic wave that followed; now the forward flow builds to a
     // low mid-systolic S, about equal to D — the blunted S of a raised RA pressure)
-    severe: { Ermax: 0.235, Ermin: 0.078, V0rv: 36, Era: 0.182, V0ra: 23, aRa: 0.4, raW: 0.07, raW2: 0.30, raLead: 0.019, Csv: 2.5, svLink: 0.43 },
+    severe: { Ermax: 0.235, Ermin: 0.078, V0rv: 36, Era: 0.182, V0ra: 23, aRa: 0.4, raW: 0.07, raW2: 0.30, raLead: 0.045, Csv: 2.5, svLink: 0.43 },
   })[dcmSeverityOf(path)]);
   // (ASD: a vigorous RA kick ~30 ms ahead of the LA's opens the dip in the L->R
   // flow; the volume-loaded atria contract a little later in diastole)
