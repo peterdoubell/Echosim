@@ -1539,8 +1539,10 @@ function erodeSurvivors(S, k, r) {
   // (taper 0 at the segment end) the +-0.25 cm window's maximum is the pericardial line /
   // pericardial fat in front of it, not the pleura
   const wk = ends.length ? pkKind[ends[0][0] + ends[0][1]] : -1;
-  KNOWN = ends.length > 0 && ends[0][2] < 10 && (wk === TISSUE.PERI_LINE || wk === TISSUE.FAT);
-  check('B-mode', 'pleural line: end beam below the segment median (weakest end)', ends.length ? ends[0][2] : null, [10, 60], 'dB', ends.length ? `${ends.length} ends, worst ${ends[0][0]} beam ${ends[0][1]}` + (KNOWN ? `; KNOWN vessels + render: the window maximum there is ${wk === TISSUE.FAT ? 'pericardial fat' : 'the pericardial line'} in front of the faded pleura (render taper 0)` : '') : '');
+  // tagged only in the measured band (3.5-10 dB at a SUBCOSTAL end): merged tree 3.88 dB, SUBCOSTAL beam 101, 9 ends;
+  // b262fd2 26.31 dB (one end, PSAX_MV beam 99)
+  KNOWN = ends.length > 0 && ends[0][0] === 'SUBCOSTAL' && ends[0][2] >= 3.5 && ends[0][2] < 10 && (wk === TISSUE.PERI_LINE || wk === TISSUE.FAT);
+  check('B-mode', 'pleural line: end beam below the segment median (weakest end)', ends.length ? ends[0][2] : null, [10, 60], 'dB', ends.length ? `${ends.length} ends, worst ${ends[0][0]} beam ${ends[0][1]}` + (KNOWN ? `; KNOWN vessels + render: the window maximum there is ${wk === TISSUE.FAT ? 'pericardial fat' : 'the pericardial line'} in front of the faded pleura (render taper 0); merged 3.88 dB at SUBCOSTAL beam 101, b262fd2 26.31 dB (PSAX_MV beam 99)` : '') : '');
   KNOWN = false;
   {
     // The lung margin has no geometric edges: in the views where the acoustic
@@ -2545,13 +2547,13 @@ function yArmRow(grp, vn, tag, ph, st = 3, path = {}, label = '') {
       for (const k of cellsWhere(S2, (l) => l === T.LA)) { const [x, d] = xd(S2, k); if (Math.abs(d - dO) <= 0.051) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); } }
       KNOWN = tag === 'ES';
       check(PL, `A2C: LAA neck width / LA width at the ostium level (${tag})`, t1 > t0 && x1 > x0 ? (t1 - t0 + S2.step) / (x1 - x0 + S2.step) : null, [0.3, 0.55], '',
-        (tag === 'ES' ? 'pending tee (ME2C = ME4C + 90, fixed MELAA plane); ' : '') + `neck ${t1 > t0 ? (t1 - t0 + S2.step).toFixed(2) : '-'} cm (0.2-0.8 cm beyond the ostium, in plane), LA ${x1 > x0 ? (x1 - x0 + S2.step).toFixed(2) : '-'} cm`);
+        (tag === 'ES' ? 'open since b262fd2 (tee: ME2C = ME4C + 90, fixed MELAA plane; not in review 13 tee\'s items); ' : '') + `neck ${t1 > t0 ? (t1 - t0 + S2.step).toFixed(2) : '-'} cm (0.2-0.8 cm beyond the ostium, in plane), LA ${x1 > x0 ? (x1 - x0 + S2.step).toFixed(2) : '-'} cm`);
       KNOWN = tag === 'ES';
-      check(PL, `A2C: LAA ostium centre to plane (${tag})`, Math.abs(dot(sub(os, S2.p.pos), S2.p.normal)), [0, 0.3], 'cm', tag === 'ES' ? 'pending tee (ME2C = ME4C + 90, fixed MELAA plane)' : '');
+      check(PL, `A2C: LAA ostium centre to plane (${tag})`, Math.abs(dot(sub(os, S2.p.pos), S2.p.normal)), [0, 0.3], 'cm', tag === 'ES' ? 'open since b262fd2 (tee: ME2C = ME4C + 90, fixed MELAA plane; not in review 13 tee\'s items)' : '');
       const pm = planeSample(TEE_VIEWS.ME2C, G, {}, 0.5).p;
       KNOWN = tag === 'ED';
       check(PL, `ME2C: LAA ostium centre to plane (${tag})`, Math.abs(dot(sub(os, pm.pos), pm.normal)), [0, 0.4], 'cm',
-        (tag === 'ED' ? 'pending tee (ME2C = ME4C + 90, fixed MELAA plane); ' : '') + 'current ME2C; against the ME4C + 90 deg prototype plane of item 2: 1.24 (ED) / 0.46 (ES) cm');
+        (tag === 'ED' ? 'open since b262fd2 (tee: ME2C = ME4C + 90, fixed MELAA plane; not in review 13 tee\'s items); ' : '') + 'current ME2C; against the ME4C + 90 deg prototype plane of item 2: 1.24 (ED) / 0.46 (ES) cm');
       KNOWN = false;
     }
     // the whole LA, roof included, inside the sector (biplane LA volume)
@@ -4271,9 +4273,13 @@ SECTION = 'Pathology';
       // phase. No roll, tilt or coronary-sinus weight of the plane clears it, and the
       // beam swing that does (60 deg) meets the tricuspid inflow at 23 deg (limit 15):
       // it needs the parasternal lung window near the skin (the vessels group's isLung)
-      KNOWN = vn === 'RVIT' && worst <= 3;
+      // Open after the review-13 merge (heart + vessels): every failing case reads 2.05 cm, the first depth the sweep
+      // tests, on the sector's right edge beams (lung from the skin). vsd passed (4.00) on heart's branch only because
+      // its edge-beam lung ended at ~2.45 cm, 0.4 cm past 2.05; vessels' lung geometry carries it to ~2.75 cm at
+      // 0.25-0.75. Tagged only at 2.05 (below 2.1); any other failing value fails plainly.
+      KNOWN = vn === 'RVIT' && worst < 2.1;
       check(g, `${vn} ${key}: first lung depth on any beam, minimum over 20 phases (4 = none within 4 cm)`, worst, [3.001, 4], 'cm',
-        worst < 4 ? `at ${at.toFixed(2)}` + (KNOWN ? '; the RV inflow window lies at the lung edge at every phase (neither pivoting nor a plane re-search clears it): pending vessels (parasternal lung window)' : '') : '');
+        worst < 4 ? `at ${at.toFixed(2)}` + (KNOWN ? '; KNOWN heart + vessels: the RV inflow window lies at the lung edge (right edge beams in lung from the skin; heart\'s plane, vessels\' parasternal lung); merged 2.05 cm for normal ms as tr rwma vsd' + (key === 'vsd' ? ' (vsd 4.00 on heart\'s branch: edge-beam lung ended at ~2.45 cm, ~2.75 cm merged)' : '') : '') : '');
       KNOWN = false;
     }
     GC.clear();
@@ -4293,8 +4299,9 @@ SECTION = 'Pathology';
     check(g, 'PSAX_AV: RA pixels above grey 40 at 0.30-0.60 (where the lung artefact lay over the RA)', hMid, [0, 20], '%', 'b262fd2 38.6 %');
     check(g, 'PSAX_AV: pleural depth the renderer finds on any beam, minimum over 20 phases (4 = none)', Math.min(4, lMin), [3.001, 4], 'cm', 'b262fd2 1.89 cm at 0.33-0.55');
     // KNOWN-FAIL (20.4-21.6 % at 0.10-0.20 on b262fd2 too): early-systolic blood speckle, not lung
-    KNOWN = hMax > 20;
-    check(g, 'PSAX_AV: RA pixels above grey 40, maximum over 20 phases', hMax, [0, 20], '%', `at ${hAt.toFixed(2)}` + (KNOWN ? '; pending render: early-systolic blood speckle in both atria (0.10-0.20), not lung' : ''));
+    // Open after the review-13 merge (heart + render): render's speckle did not clear it. Tagged only in 20-23 %.
+    KNOWN = hMax > 20 && hMax <= 23;
+    check(g, 'PSAX_AV: RA pixels above grey 40, maximum over 20 phases', hMax, [0, 20], '%', `at ${hAt.toFixed(2)}` + (KNOWN ? '; KNOWN heart + render: early-systolic blood speckle in both atria (0.10-0.20), not lung; merged 22.16 % at 0.20, heart branch 21.29 %, b262fd2 20.4-21.6 %' : ''));
     KNOWN = false;
   }
 }
@@ -4694,10 +4701,11 @@ SECTION = 'TEE';
   {
     // A-lines: on beams meeting the pleura squarely, the brightest echo at 1.6-2.4 x
     // the pleural depth; spacing = (that depth - pleural depth) / pleural depth
-    const dTh = 2 * R.half / R.NA, rat = [];
+    const dTh = 2 * R.half / R.NA, rat = []; let minSl = Infinity;
     for (let a = 1; a < R.NA - 1; a++) {
       const dl = R.lungD[a]; if (dl > 1e8 || R.lungD[a - 1] > 1e8 || R.lungD[a + 1] > 1e8) continue;
-      if (Math.abs((R.lungD[a + 1] - R.lungD[a - 1]) / (2 * dTh * dl)) > 0.1) continue;
+      const sl = Math.abs((R.lungD[a + 1] - R.lungD[a - 1]) / (2 * dTh * dl)); minSl = Math.min(minSl, sl);
+      if (sl > 0.1) continue;
       const th = -R.half + (a + 0.5) * dTh; let best = -1, bd = 0;
       for (let d = 1.6 * dl; d <= 2.4 * dl; d += 0.01) {
         let s = 0, n = 0;
@@ -4709,8 +4717,10 @@ SECTION = 'TEE';
     // merge (tee + render): tee's probe path moves the DESCAO pleura (raw crest ~3.79 cm at beams 64-72, a dip, then a
     // corner up at ~92); render's local linear fit (0.8 cm Gaussian) and d2 limit turn it into one monotonic tilt,
     // min |slope| 0.16 (render's branch: 21 beams, ratio 1.00)
-    KNOWN = rat.length === 0;
-    check('Artefact', 'DESCAO: A-line spacing / pleural depth', medOf(rat), [0.95, 1.05], '', `${rat.length} beams at normal incidence` + (KNOWN ? '; KNOWN tee + render: fitted pleura has no beam at |slope| <= 0.1 (min 0.16)' : ''));
+    // tagged only while the fitted pleura keeps its tilt in the measured band (min |slope| 0.1-0.2): a total loss
+    // of the pleural fit (no beam with a pleural depth, min |slope| Infinity) or a steeper tilt fails plainly
+    KNOWN = rat.length === 0 && minSl > 0.1 && minSl <= 0.2;
+    check('Artefact', 'DESCAO: A-line spacing / pleural depth', medOf(rat), [0.95, 1.05], '', `${rat.length} beams at normal incidence; min fitted |slope| ${Number.isFinite(minSl) ? minSl.toFixed(3) : '-'}` + (KNOWN ? '; KNOWN tee + render: fitted pleura has no beam at |slope| <= 0.1 (merged tree: 0 beams, min |slope| 0.16; render branch 21 beams, ratio 1.00; b262fd2 passes)' : ''));
     KNOWN = false;
   }
   {
@@ -6542,7 +6552,7 @@ SECTION = 'Pathology';
   // diastasis nadir of 0.26-0.47; a compliant bed fed by the mean flow gives
   // Ar <= 0.02. The LA fit has to be redone on a new vein structure.)
   KNOWN = true;
-  check(g, 'normal PV: Ar', pn.Ar, [0.1, 0.35], 'm/s', 'pending circ');
+  check(g, 'normal PV: Ar', pn.Ar, [0.1, 0.35], 'm/s', 'open since b262fd2 (circ: no compliant pulmonary venous bed; outside review 13 circ\'s items, still 0.00 m/s on the merged tree)');
   KNOWN = false;
 
   const go = 'Outflow Doppler from the solved flow and pressure';
@@ -6748,8 +6758,8 @@ SECTION = 'Pathology';
     // this row takes S from 0.05 on, on the spectral trace (0.64), and needs
     // 0.8-2.5; the Ar row needs > 0.08 m/s.
     KNOWN = true;
-    check(gT, 'normal PV PW picked in the ME LAA (LUPV): Ar', Ar, [0.08, 0.5], 'm/s', 'pending circ: no atrial reversal in the solved pulmonary-vein flow');
-    check(gT, 'normal PV PW: S/D', D > 0 ? S / D : null, [0.8, 2.5], '', `pending circ: weak mid-systolic S2 in the solved pulmonary-vein flow; S ${S.toFixed(2)}, D ${D.toFixed(2)} m/s`);
+    check(gT, 'normal PV PW picked in the ME LAA (LUPV): Ar', Ar, [0.08, 0.5], 'm/s', 'open since b262fd2 (circ venous bed, read at tee\'s LUPV site): no atrial reversal in the solved pulmonary-vein flow; 0.00 m/s on the merged tree');
+    check(gT, 'normal PV PW: S/D', D > 0 ? S / D : null, [0.8, 2.5], '', `open since b262fd2 (circ venous bed, read at tee\'s LUPV site): weak mid-systolic S2 in the solved pulmonary-vein flow; S ${S.toFixed(2)}, D ${D.toFixed(2)} m/s`);
     KNOWN = false;
   }
   // deep TG 5C: AV CW is the standard trace; the LVOT PW picked beside it (the

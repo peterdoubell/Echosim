@@ -342,17 +342,24 @@ if (want('mm')) {
   // rows as _mmode sweeps them: max(plot height, one per 0.8 mm) -> 194 at DPR 1 and 2
   for (const [dpr, rows] of [[1, Math.max(78, 194)], [2, Math.max(170, 194)]]) {
     const L = mmLv(mmSweep('lv', MMP.normal, rows));
-    // KNOWN-FAIL (all three fail on b262fd2 too): pending heart: open AML stops ~0.4 cm short of the 2.7 cm line
-    const why = 'pending heart: open AML stops ~0.4 cm short of the 2.7 cm line';
-    KNOWN = true;
-    check(g, `normal PLAX LV (DPR ${dpr}): anterior-leaflet echo in diastolic columns`, L.diaCols ? L.amlCols / L.diaCols : null, [0.9, 1], '', `${L.amlCols}/${L.diaCols}; ${why}`);
-    check(g, `normal PLAX LV (DPR ${dpr}): anterior-leaflet runs in beat 1 diastole`, L.runs, [1, 1], '', why);
-    check(g, `normal PLAX LV (DPR ${dpr}): E-F descent between the E and A peaks`, L.ef, [0.5, 3], 'cm', (L.E ? `E ${L.E.toFixed(2)} A ${L.A.toFixed(2)} cm deep; ` : '') + why);
+    // Open after the review-13 merge (doppler + heart; the column and E-F rows fail on b262fd2 too): the open AML
+    // stops ~0.4 cm short of the 2.7 cm M-mode line, so the line meets it in 6 of 120 diastolic columns (doppler
+    // branch and merged tree alike) and finds no A peak. Tagged only in that state: column share <= 0.1, and the
+    // E-F row only while the column share is that low; the runs row passes and is not tagged.
+    const amlShare = L.diaCols ? L.amlCols / L.diaCols : null, amlShort = amlShare != null && amlShare <= 0.1;
+    const why = 'KNOWN doppler + heart: open AML stops ~0.4 cm short of the 2.7 cm line (merged 6/120 columns, no A peak; doppler branch the same)';
+    KNOWN = amlShort;
+    check(g, `normal PLAX LV (DPR ${dpr}): anterior-leaflet echo in diastolic columns`, amlShare, [0.9, 1], '', `${L.amlCols}/${L.diaCols}` + (KNOWN ? `; ${why}` : ''));
+    KNOWN = false;
+    check(g, `normal PLAX LV (DPR ${dpr}): anterior-leaflet runs in beat 1 diastole`, L.runs, [1, 1], '');
+    KNOWN = amlShort && (L.ef == null || L.ef < 0.5);
+    check(g, `normal PLAX LV (DPR ${dpr}): E-F descent between the E and A peaks`, L.ef, [0.5, 3], 'cm', (L.E ? `E ${L.E.toFixed(2)} A ${L.A.toFixed(2)} cm deep` : '') + (KNOWN ? `; ${why}` : ''));
     KNOWN = false;
     if (dpr === 2) {
       // KNOWN-FAIL (206 columns of LA/vein on b262fd2): pending heart: AV-groove fat behind the basal posterior wall in late systole (a 0.2 cm medial tilt clears it but puts the tamponade LVIDd 3.6 mm under the report)
-      KNOWN = true;
-      check(g, 'normal PLAX LV: columns with LA/RA/vein/fat between the posterior endocardium and the pericardium', L.bad, [0, 0], '', L.badWhat + '; pending heart: AV-groove fat behind the basal posterior wall in late systole');
+      // open after the review-13 merge (doppler + heart): tagged only in 1-60 columns (doppler branch 50, merged 54)
+      KNOWN = L.bad > 0 && L.bad <= 60;
+      check(g, 'normal PLAX LV: columns with LA/RA/vein/fat between the posterior endocardium and the pericardium', L.bad, [0, 0], '', L.badWhat + (KNOWN ? '; KNOWN doppler + heart: AV-groove fat behind the basal posterior wall in late systole (merged 54 columns at 0.33-0.41, doppler branch 50, b262fd2 206 of LA/vein)' : ''));
       KNOWN = false;
       check(g, 'normal PLAX LV: IVS thickening ED -> ES', L.ivsTh, [0.25, 0.5], '');
       check(g, 'normal PLAX LV: posterior-wall thickening ED -> ES', L.pwTh, [0.35, 0.6], '');
@@ -415,9 +422,8 @@ if (want('tdi')) {
       // isovolumic contraction: a positive spike within 60 ms after the R (circ WI16 drives it)
       const v = T.v, n = v.length, i60 = Math.round(0.06 / (60 / 72) * n);
       let pk = 0; for (let i = 0; i <= i60; i++) pk = Math.max(pk, v[i]);
-      KNOWN = true;
-      check(g, 'normal mvLat: isovolumic-contraction spike within 60 ms after the R', pk, [3, 20], 'cm/s', 'pending circ: annular IVC motion (WI16)');
-      KNOWN = false;
+      // (was 'pending circ'; passes with circ's annular IVC motion on the merged tree, 7.55 cm/s: tag removed)
+      check(g, 'normal mvLat: isovolumic-contraction spike within 60 ms after the R', pk, [3, 20], 'cm/s');
     }
   }
 }

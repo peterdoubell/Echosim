@@ -525,9 +525,19 @@ on the merged tree, beyond those listed above:
   - Tamponade report effusion depth: the small LV leaves a wedge-shaped layer,
     so the shortest caliper through its deepest point reads 2.56 cm against a
     2.32 cm inscribed thickness (heart + report).
-- Other open rows: the open anterior mitral leaflet stops 0.4 cm short of the
-  M-mode line at 2.7 cm and the fat behind the posterior wall is missing in the
-  M-mode; the MR jet is judged in PLAX because the orifice lies off the A4C
+  - RV inflow view: the right edge beams run in lung from the skin, so the
+    first lung depth is 2.05 cm (wanted beyond 3 cm) in the normal, MS, AS,
+    TR, RWMA and VSD cases (heart + vessels). VSD read 4.00 cm on the
+    cardiac-anatomy branch only because the edge-beam lung ended at about
+    2.45 cm; the merged lung reaches about 2.75 cm.
+  - PSAX at the aortic valve: early-systolic blood speckle lifts 22.2 % of the
+    RA above grey 40 at phase 0.20, against 20 % (heart + render; 21.3 % on the
+    cardiac-anatomy branch, 20.4–21.6 % before).
+  - Normal PLAX M-mode: the open anterior mitral leaflet stops 0.4 cm short of
+    the M-mode line at 2.7 cm (6 of 120 diastolic columns, no A peak), and
+    AV-groove fat lies between the posterior wall and the pericardium in 54
+    late-systolic columns (doppler + heart).
+- Other open rows: the MR jet is judged in PLAX because the orifice lies off the A4C
   plane; the left lower pulmonary vein ostium is 2.0 cm from the annulus; the
   A3C preset depth leaves 0.45 cm below the LA roof in the normal-size-LA cases
   (the SVC lies beyond it); the tamponade expiratory hepatic-vein reversal
