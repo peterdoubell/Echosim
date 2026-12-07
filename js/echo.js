@@ -2999,10 +2999,12 @@ export function mmodeLine(view, key, path, probe) {
     q = _add(M, [ax[0] / l, ax[1] / l, ax[2] / l], MM_LV);
   }
   // (review 13, MOT-9: 0.9 cm up the root the line ran past the 0.95 cm cusps'
-  // tips. With the cusps lengthened to 1.3 cm, 0.55 cm up the root it cuts both
+  // tips. With the cusps lengthened to 1.4 cm, 0.6 cm up the root it cuts both
   // cusp bodies through ejection and the coaptation line in diastole; nearer
-  // the valve the beam crosses the LA obliquely and reads it > 4.2 cm)
-  else if (key === 'ao') q = _add(A.valves.aortic.c, LM.U_AO, 0.55);
+  // the valve the beam crosses the LA obliquely: 0.55 cm read the normal LA AP
+  // 4.03 cm, 0.6 cm reads 3.93; with 1.3 cm cusps the closure line was lost
+  // above 0.55 cm)
+  else if (key === 'ao') q = _add(A.valves.aortic.c, LM.U_AO, 0.6);
   else if (key === 'ivc') { const v = A.ivc, l = Math.hypot(v.b[0] - v.a[0], v.b[1] - v.a[1], v.b[2] - v.a[2]); q = _add(v.a, [(v.b[0] - v.a[0]) / l, (v.b[1] - v.a[1]) / l, (v.b[2] - v.a[2]) / l], MM_IVC); }
   // The line is aimed at the landmark itself (the operator angles the cursor, and
   // tilts a degree or two, to put it through the structure); theta is where that
